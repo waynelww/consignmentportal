@@ -902,6 +902,19 @@ never from Shopify stock. Migration: `supabase/migrations/20261127_event_pos.sql
 - **Patches given** card on the event page: RM4 patches sold, free patches
   (FREE 6 / 10) and the total, per day and for the whole event, from POS sales
   (voided excluded), to plan how many to bring next time (`lib/pos/patches.ts`).
+- **POS sales section, day filter** (event page, admin and ops manager only: the
+  `/api/events/[id]/pos-sales` API is gated by `requireEventsAccess`). Chips at the top:
+  **All days** (default) plus one per `pos_sales.event_day` that has non-voided sales.
+  The chip drives the summary card (total, number of sales, pairs (`is_pair` only),
+  RM4 patches sold / FREE 6 / 10 patches given, QR / Card / **Cash to count** (= cash total),
+  discounts, last sale time), the per part-timer table (sales, pairs, total, top seller
+  first, plus bonus-eligible / tier / bonus from that day's per-person rows; under All
+  days the tiers show per day and bonuses are summed), a "By day" row (All days only)
+  and the sales list. The list keeps its person filter; CSV exports exactly what the
+  list shows (voided rows marked). All worked out in the browser from the API's sales
+  list, voided excluded, money summed in cents so it matches `pos_sales.total`
+  (`lib/pos/sales-summary.ts`, pinned in `scripts/test-pos.ts`). The Event summary
+  card above (profit, bonuses unlocked) stays whole-event.
 - **Discounts** (`pos_discounts`, `lib/pos/discounts.ts`): rules, not RM amounts;
   one per sale; cheapest pairs go free; % applies after free pairs; a discount
   that stops qualifying is dropped with a note. `event_id` NULL = global (seeded
