@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Download, Trophy, ChevronDown, ChevronRight, Ban, RefreshCcw } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
+import { ALL_DAYS, eventDayLabel, salesDays, summariseSales } from '@/lib/pos/sales-summary'
 
 interface SaleItem { name: string; sku: string; qty: number; stock_qty: number; unit_price: number; is_pair: boolean }
 interface Sale {
@@ -29,7 +30,7 @@ interface Data {
 }
 
 const rm = (n: number) => `RM${n.toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-const dayLabel = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-MY', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })
+const clockMY = (iso: string) => new Date(iso).toLocaleTimeString('en-MY', { timeZone: 'Asia/Kuala_Lumpur', hour: 'numeric', minute: '2-digit' })
 const timeMY = (iso: string) => new Date(iso).toLocaleString('en-MY', { timeZone: 'Asia/Kuala_Lumpur', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
 const PAY = { cash: 'Cash', card: 'Card', qr: 'QR' }
 
@@ -37,7 +38,7 @@ export function PosSalesSection({ eventId, eventName, isActive, refreshKey }: { 
   const [data, setData] = useState<Data | null>(null)
   const [loading, setLoading] = useState(true)
   const [person, setPerson] = useState('all')
-  const [day, setDay] = useState('all')
+  const [day, setDay] = useState<string>(ALL_DAYS)
   const [open, setOpen] = useState<string | null>(null)
 
   const load = useCallback(async () => {
@@ -50,9 +51,24 @@ export function PosSalesSection({ eventId, eventName, isActive, refreshKey }: { 
   }, [eventId])
   useEffect(() => { load() }, [load, refreshKey])
 
-  const filtered = useMemo(() => (data?.sales ?? []).filter((s) => (person === 'all' || s.staff_id === person) && (day === 'all' || s.event_day === day)), [data, person, day])
+  const filtered = useMemo(() => (data?.sales ?? []).filter((s) => (person === 'all' || s.staff_id === person) && (day === ALL_DAYS || s.event_day === day)), [data, person, day])
   const people = useMemo(() => [...new Map((data?.sales ?? []).map((s) => [s.staff_id, s.staff_name])).entries()], [data])
-  const days = useMemo(() => [...new Set((data?.sales ?? []).map((s) => s.event_day))].sort(), [data])
+  const days = useMemo(() => salesDays(data?.sales ?? []), [data])
+  // A day that no longer has sales (e.g. after a void) falls back to All days.
+  useEffect(() => { if (data && day !== ALL_DAYS && !days.includes(day)) setDay(ALL_DAYS) }, [data, day, days])
+  const sum = useMemo(() => summariseSales(data?.sales ?? [], day), [data, day])
+  // Per part-timer for the chip, with bonus info from the API's per-person-per-day rows.
+  const peopleRows = useMemo(() => sum.people.map((p) => {
+    const rows = (data?.by_person_day ?? []).filter((g) => g.staff_id === p.staff_id && (day === ALL_DAYS || g.day === day))
+    const tiers = rows.filter((g) => day !== ALL_DAYS || g.tier > 0).map((g) => ({ day: g.day, tier: g.tier }))
+    const tierTitle = day === ALL_DAYS ? undefined : (rows[0]?.tiers ? `Tiers ${rows[0].tiers.map((t) => `RM${t}`).join(' / ')}` : 'No target for this day')
+    return {
+      ...p,
+      eligible: rows.reduce((a, g) => a + Math.round(g.eligible * 100), 0) / 100,
+      bonus: rows.reduce((a, g) => a + g.bonus, 0),
+      tiers, tierTitle,
+    }
+  }), [sum, data, day])
 
   async function voidSale(s: Sale) {
     const reason = prompt(`Void sale #${s.sale_no} (${rm(s.total)} by ${s.staff_name})? Stock goes back to the event. Reason:`)
@@ -104,8 +120,8 @@ export function PosSalesSection({ eventId, eventName, isActive, refreshKey }: { 
         </div>
       </div>
 
-      {/* Sales */}
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5 space-y-5">
+      {/* Sales — the day chip drives the summary, the part-timer table and the list below. */}
+      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4 sm:p-5 space-y-4">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <h3 className="text-sm font-semibold text-gray-900">POS sales</h3>
           <button onClick={exportCsv} disabled={!filtered.length} className="flex items-center gap-1 text-xs text-gray-600 hover:text-gray-900 border border-gray-200 rounded-lg px-2.5 py-1.5 disabled:opacity-40">
@@ -113,55 +129,108 @@ export function PosSalesSection({ eventId, eventName, isActive, refreshKey }: { 
           </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <Stat label="Cash (count at closing)" value={rm(s.payments.cash)} tone="good" />
-          <Stat label="Card" value={rm(s.payments.card)} />
-          <Stat label="QR" value={rm(s.payments.qr)} />
-          <Stat label="Discounts given" value={rm(s.discounts)} />
+        <div className="flex items-center gap-2 flex-wrap" role="tablist" aria-label="Sales day">
+          {[ALL_DAYS, ...days].map((d) => (
+            <button key={d} role="tab" aria-selected={day === d} onClick={() => setDay(d)}
+              className={cn('px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors whitespace-nowrap',
+                day === d ? 'bg-[#0A0A0A] text-white border-[#0A0A0A]' : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50')}>
+              {d === ALL_DAYS ? 'All days' : eventDayLabel(d)}
+            </button>
+          ))}
         </div>
-        {s.top_seller && (
-          <div className="flex items-center gap-2 text-sm bg-yellow-50 rounded-lg px-4 py-2.5">
-            <Trophy size={16} className="text-[#B8860B]" /> Top seller of the event: <b>{s.top_seller.name}</b> · {rm(s.top_seller.total)}
+
+        <div className="rounded-xl border border-gray-100 bg-gray-50/60 p-3 sm:p-4 space-y-3">
+          <div className="flex items-end justify-between gap-3 flex-wrap">
+            <div className="min-w-0">
+              <p className="text-[11px] text-gray-500 font-medium">Total sales · {day === ALL_DAYS ? 'all days' : eventDayLabel(day)}</p>
+              <p className="text-2xl sm:text-3xl font-bold text-gray-900 tabular-nums break-words">{rm(sum.total)}</p>
+            </div>
+            <p className="text-[11px] text-gray-500">Last sale: <b className="text-gray-800">{sum.last_sale_at ? (day === ALL_DAYS ? timeMY(sum.last_sale_at) : clockMY(sum.last_sale_at)) : '—'}</b></p>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
+            <Stat label="Sales" value={String(sum.sales)} />
+            <Stat label="Pairs sold" value={String(sum.pairs)} sub="pairs only, not patches" />
+            <Stat label="Patches sold / free" value={`${sum.patches_sold} / ${sum.patches_free}`} sub="RM4 patches / FREE 6 / 10" />
+            <Stat label="Discounts given" value={rm(sum.discounts)} />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-3">
+            <div className="rounded-lg p-3 bg-green-50 border-2 border-green-500 sm:order-3">
+              <p className="text-[11px] text-green-800 font-semibold">Cash to count</p>
+              <p className="text-lg font-bold text-gray-900 mt-0.5 tabular-nums">{rm(sum.payments.cash)}</p>
+              <p className="text-[10px] text-green-700 mt-0.5">= cash total{day === ALL_DAYS ? ', all days' : ` for ${eventDayLabel(day)}`}</p>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:gap-3 sm:col-span-2 sm:order-1">
+              <Stat label="QR" value={rm(sum.payments.qr)} />
+              <Stat label="Card" value={rm(sum.payments.card)} />
+            </div>
+          </div>
+        </div>
+
+        {day === ALL_DAYS && sum.days.length > 1 && (
+          <div>
+            <p className="text-[11px] text-gray-500 font-medium mb-1.5">By day</p>
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2">
+              {sum.days.map((d) => (
+                <button key={d.day} onClick={() => setDay(d.day)} className="text-left rounded-lg border border-gray-100 bg-white hover:bg-gray-50 px-3 py-2">
+                  <p className="text-[11px] text-gray-500 font-medium">{eventDayLabel(d.day)}</p>
+                  <p className="text-sm font-bold text-gray-900 tabular-nums">{rm(d.total)}</p>
+                  <p className="text-[10px] text-gray-400">{d.sales} sale{d.sales === 1 ? '' : 's'}</p>
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
-        {data.by_person_day.length > 0 && (
-          <div className="overflow-x-auto">
+        {sum.people[0] && (
+          <div className="flex items-center gap-2 text-sm bg-yellow-50 rounded-lg px-4 py-2.5">
+            <Trophy size={16} className="text-[#B8860B] shrink-0" />
+            <span>Top seller {day === ALL_DAYS ? 'of the event' : `on ${eventDayLabel(day)}`}: <b>{sum.people[0].name}</b> · {rm(sum.people[0].total)}</span>
+          </div>
+        )}
+
+        {peopleRows.length > 0 && (
+          <div className="overflow-x-auto -mx-1">
             <table className="w-full text-sm">
               <thead><tr className="text-xs text-gray-500 border-b border-gray-100">
-                <th className="text-left py-2 px-2 font-medium">Day</th>
                 <th className="text-left py-2 px-2 font-medium">Part-timer</th>
                 <th className="text-right py-2 px-2 font-medium">Sales</th>
                 <th className="text-right py-2 px-2 font-medium">Pairs</th>
                 <th className="text-right py-2 px-2 font-medium">Total</th>
-                <th className="text-right py-2 px-2 font-medium">Discounts</th>
-                <th className="text-right py-2 px-2 font-medium">Bonus-eligible</th>
+                <th className="text-right py-2 px-2 font-medium whitespace-nowrap">Bonus-eligible</th>
                 <th className="text-center py-2 px-2 font-medium">Tier</th>
                 <th className="text-right py-2 px-2 font-medium">Bonus</th>
               </tr></thead>
               <tbody>
-                {data.by_person_day.map((g) => (
-                  <tr key={`${g.staff_id}${g.day}`} className="border-b border-gray-50">
-                    <td className="py-2 px-2 text-gray-600 whitespace-nowrap">{dayLabel(g.day)}</td>
-                    <td className="py-2 px-2 font-medium text-gray-900">{g.name}</td>
-                    <td className="py-2 px-2 text-right">{g.sales}</td>
-                    <td className="py-2 px-2 text-right">{g.pairs}</td>
-                    <td className="py-2 px-2 text-right">{rm(g.total)}</td>
-                    <td className="py-2 px-2 text-right text-gray-500">{rm(g.discounts)}</td>
-                    <td className="py-2 px-2 text-right" title={g.tiers ? `Tiers ${g.tiers.map((t) => `RM${t}`).join(' / ')}` : 'No target for this day'}>{rm(g.eligible)}</td>
-                    <td className="py-2 px-2 text-center">{tierChip(g.tier)}</td>
-                    <td className="py-2 px-2 text-right font-semibold">{g.bonus ? `RM${g.bonus}` : '—'}</td>
+                {peopleRows.map((p) => (
+                  <tr key={p.staff_id} className="border-b border-gray-50">
+                    <td className="py-2 px-2 font-medium text-gray-900 whitespace-nowrap">{p.name}</td>
+                    <td className="py-2 px-2 text-right tabular-nums">{p.sales}</td>
+                    <td className="py-2 px-2 text-right tabular-nums">{p.pairs}</td>
+                    <td className="py-2 px-2 text-right font-semibold tabular-nums whitespace-nowrap">{rm(p.total)}</td>
+                    <td className="py-2 px-2 text-right tabular-nums whitespace-nowrap" title={p.tierTitle}>{rm(p.eligible)}</td>
+                    <td className="py-2 px-2 text-center whitespace-nowrap">
+                      {p.tiers.length === 0 ? <span className="text-gray-400">—</span> : (
+                        <span className="inline-flex gap-1.5 justify-center">
+                          {p.tiers.map((t) => (
+                            <span key={t.day} className="inline-flex items-center gap-0.5">
+                              {day === ALL_DAYS && <span className="text-[10px] text-gray-400">{eventDayLabel(t.day).split(' ')[0]}</span>}
+                              {tierChip(t.tier)}
+                            </span>
+                          ))}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 px-2 text-right font-semibold tabular-nums">{p.bonus ? `RM${p.bonus}` : '—'}</td>
                   </tr>
                 ))}
                 <tr className="font-semibold">
-                  <td className="py-2 px-2" colSpan={2}>Event total</td>
-                  <td className="py-2 px-2 text-right">{s.sales_count}</td>
-                  <td className="py-2 px-2 text-right">{s.pairs}</td>
-                  <td className="py-2 px-2 text-right">{rm(s.total_sales)}</td>
-                  <td className="py-2 px-2 text-right">{rm(s.discounts)}</td>
-                  <td className="py-2 px-2 text-right">{rm(data.by_person_day.reduce((a, g) => a + g.eligible, 0))}</td>
+                  <td className="py-2 px-2">{day === ALL_DAYS ? 'Event total' : 'Day total'}</td>
+                  <td className="py-2 px-2 text-right tabular-nums">{sum.sales}</td>
+                  <td className="py-2 px-2 text-right tabular-nums">{sum.pairs}</td>
+                  <td className="py-2 px-2 text-right tabular-nums whitespace-nowrap">{rm(sum.total)}</td>
+                  <td className="py-2 px-2 text-right tabular-nums whitespace-nowrap">{rm(peopleRows.reduce((a, p) => a + Math.round(p.eligible * 100), 0) / 100)}</td>
                   <td />
-                  <td className="py-2 px-2 text-right">RM{s.bonus_total}</td>
+                  <td className="py-2 px-2 text-right tabular-nums">RM{peopleRows.reduce((a, p) => a + p.bonus, 0)}</td>
                 </tr>
               </tbody>
             </table>
@@ -173,14 +242,10 @@ export function PosSalesSection({ eventId, eventName, isActive, refreshKey }: { 
             <option value="all">Everyone</option>
             {people.map(([id, n]) => <option key={id} value={id}>{n}</option>)}
           </select>
-          <select value={day} onChange={(e) => setDay(e.target.value)} className="rounded-lg border border-gray-200 px-2 py-1.5 text-xs">
-            <option value="all">All days</option>
-            {days.map((d) => <option key={d} value={d}>{dayLabel(d)}</option>)}
-          </select>
-          <span className="text-xs text-gray-400">{filtered.length} sale{filtered.length === 1 ? '' : 's'}</span>
+          <span className="text-xs text-gray-400">{filtered.length} sale{filtered.length === 1 ? '' : 's'}{day === ALL_DAYS ? '' : ` on ${eventDayLabel(day)}`}{filtered.some((x) => x.voided_at) ? ' (incl. voided)' : ''}</span>
         </div>
 
-        {filtered.length === 0 ? <p className="text-sm text-gray-400">No POS sales yet.</p> : (
+        {filtered.length === 0 ? <p className="text-sm text-gray-400">{data.sales.length ? 'No sales for this filter.' : 'No POS sales yet.'}</p> : (
           <div className="divide-y divide-gray-50 border border-gray-100 rounded-lg">
             {filtered.map((sale) => (
               <div key={sale.id} className={cn(sale.voided_at && 'bg-gray-50')}>

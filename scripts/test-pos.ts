@@ -4,6 +4,7 @@ import { evaluateDiscount, cartTotals, type DiscountLine, type DiscountType } fr
 import { eligibleAmounts, tierHit, tiersForDay, nextTier } from '../lib/pos/bonus'
 import { isAddon, isExcludedFromPos, isPatch, buildPosProducts, remainingFor, chipMatches, POS_CHIPS } from '../lib/pos/catalog'
 import { summarisePatches } from '../lib/pos/patches'
+import { summariseSales, salesDays, eventDayLabel, type SummarySale } from '../lib/pos/sales-summary'
 
 const plain = (qty: number): DiscountLine => ({ unit_price: 13.99, qty, is_pair: true, is_patch: false, design: false })
 const d = (type: DiscountType, params: Record<string, unknown>) => ({ type, params })
@@ -117,5 +118,41 @@ assert.equal(cartTotals([kids(2), plain(1)], null).pairs, 3)
 // "RM11.99 per pair" (RM2 off RM13.99 pairs) never touches RM11.99 Kids pairs.
 assert.equal(off('per_pair_off', { amount: 2, unit_price: 13.99 }, [kids(3), plain(2)]), 4.0)
 assert.equal(evaluateDiscount(d('per_pair_off', { amount: 2, unit_price: 13.99 }), [kids(3)]).qualifies, false)
+
+// Admin Sales section day filter (lib/pos/sales-summary.ts): voided excluded,
+// money summed in cents, pairs = is_pair only, patches by the patches rule.
+{
+  const pr = (qty: number, price = 13.99) => ({ sku: 'A27', qty, stock_qty: qty, unit_price: price, is_pair: true })
+  const patch = (qty: number, price = 4) => ({ sku: 'Patches', qty, stock_qty: qty, unit_price: price, is_pair: false })
+  const free6 = { sku: 'Patches', qty: 1, stock_qty: 6, unit_price: 0, is_pair: false }
+  const sale = (o: Partial<SummarySale>): SummarySale => ({ staff_id: 'a', staff_name: 'Aina', event_day: '2026-11-27', payment_method: 'cash', total: 0, discount_amount: 0, voided_at: null, created_at: '2026-11-27T04:00:00Z', items: [], ...o })
+  const sales: SummarySale[] = [
+    sale({ total: 0.1, items: [pr(1)], created_at: '2026-11-27T03:00:00Z' }),
+    sale({ total: 0.2, payment_method: 'qr', discount_amount: 13.99, items: [pr(2), patch(3), free6], created_at: '2026-11-27T09:15:00Z' }),
+    sale({ staff_id: 'b', staff_name: 'Ben', total: 50, payment_method: 'card', items: [pr(4)], created_at: '2026-11-27T05:00:00Z' }),
+    sale({ total: 999, items: [pr(9)], voided_at: '2026-11-27T06:00:00Z', created_at: '2026-11-27T10:00:00Z' }), // voided
+    sale({ event_day: '2026-11-28', staff_id: 'b', staff_name: 'Ben', total: 27.98, items: [pr(2)], created_at: '2026-11-28T02:00:00Z' }),
+    sale({ event_day: '2026-11-29', total: 5, items: [pr(1)], voided_at: '2026-11-29T03:00:00Z' }), // only voided that day
+  ]
+  assert.deepEqual(salesDays(sales), ['2026-11-27', '2026-11-28'])
+  const fri = summariseSales(sales, '2026-11-27')
+  assert.equal(fri.total, 50.3) // 0.1 + 0.2 exact (cents)
+  assert.equal(fri.sales, 3)
+  assert.equal(fri.pairs, 7)
+  assert.equal(fri.patches_sold, 3)
+  assert.equal(fri.patches_free, 6)
+  assert.deepEqual(fri.payments, { cash: 0.1, card: 50, qr: 0.2 })
+  assert.equal(fri.discounts, 13.99)
+  assert.equal(fri.last_sale_at, '2026-11-27T09:15:00Z') // voided 10:00 sale ignored
+  assert.deepEqual(fri.people.map((p) => [p.name, p.sales, p.pairs, p.total]), [['Ben', 1, 4, 50], ['Aina', 2, 3, 0.3]])
+  const all = summariseSales(sales)
+  assert.equal(all.total, 78.28)
+  assert.equal(all.sales, 4)
+  assert.deepEqual(all.days, [{ day: '2026-11-27', sales: 3, total: 50.3 }, { day: '2026-11-28', sales: 1, total: 27.98 }])
+  assert.equal(all.payments.cash + all.payments.card + all.payments.qr, all.total)
+  assert.equal(summariseSales(sales, '2026-11-29').sales, 0)
+  assert.equal(eventDayLabel('2026-11-27'), 'Fri 27 Nov')
+  assert.equal(eventDayLabel('2026-11-29'), 'Sun 29 Nov')
+}
 
 console.log('test-pos: all passed')
