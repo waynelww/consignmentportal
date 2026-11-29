@@ -920,6 +920,12 @@ never from Shopify stock. Migration: `supabase/migrations/20261127_event_pos.sql
   or a settings change. Tiers: that day's per-person tier 1/2/3, highest hit
   only, bonus from settings. No target saved = bonuses off. **Part-timers never
   see event profit or unlock status** — the POS API doesn't return them.
+- **Part-timer screens** (🧾 My sales, 📊 My shift): the total is a full-width
+  "Total sales" card (big, never cut off); Sales / Pairs / Discounts sit
+  under it. On My sales, tapping the card shows Cash / Card / QR for the
+  selected day filter, worked out in the browser from the sales list
+  (voided excluded), so no extra API. Amounts on these screens wrap or
+  shrink, never "…". Only the signed-in part-timer's own sales.
 - **Closing an event that used the POS**: Sold is pre-filled from POS sales
   (already out of event stock); only a number above it is deducted as
   "Sold at event (outside POS)".

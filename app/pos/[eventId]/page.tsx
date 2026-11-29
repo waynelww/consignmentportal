@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'next/navigation'
 import Image from 'next/image'
-import { Search, ScanLine, X, Minus, Plus, Delete, ChevronLeft, Check, Lock } from 'lucide-react'
+import { Search, ScanLine, X, Minus, Plus, Delete, ChevronLeft, ChevronDown, Check, Lock } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import BarcodeScanner, { primeScannerAudio } from '@/components/scanner/BarcodeScanner'
@@ -666,6 +666,18 @@ function MySales({ base, onBack }: { base: string; onBack: () => void }) {
   }, [base, day])
 
   const current = data?.day ?? ''
+  // Cash / Card / QR split for the selected filter, from the sales already
+  // loaded (voided excluded, same as the API's totals). UI only.
+  const breakdown = useMemo(() => {
+    const b: Record<Pay, { total: number; count: number }> = { cash: { total: 0, count: 0 }, card: { total: 0, count: 0 }, qr: { total: 0, count: 0 } }
+    for (const s of data?.sales ?? []) {
+      if (s.voided) continue
+      b[s.payment_method].total += s.total
+      b[s.payment_method].count += 1
+    }
+    for (const k of Object.keys(b) as Pay[]) b[k].total = Math.round(b[k].total * 100) / 100
+    return b
+  }, [data])
   const filters = data ? [
     { key: data.today, label: 'Today' },
     ...data.days.filter((d) => d !== data.today).map((d) => ({ key: d, label: dayLabel(d) })),
@@ -684,29 +696,35 @@ function MySales({ base, onBack }: { base: string; onBack: () => void }) {
       </div>
       {!data ? <p className="text-center text-sm text-gray-400 py-10">Loading…</p> : (
         <>
-          <div className="mx-3 grid grid-cols-4 gap-2">
-            <Tile label="Sales" value={String(data.totals.count)} />
-            <Tile label="Pairs" value={String(data.totals.pairs)} />
-            <Tile label="Total" value={rm(data.totals.total)} />
-            <Tile label="Discounts" value={rm(data.totals.discounts)} />
+          <div className="mx-3 space-y-2">
+            <TotalCard
+              label={`Total sales · ${filters.find((f) => f.key === current)?.label ?? (current === 'all' ? 'Whole event' : dayLabel(current))}`}
+              total={data.totals.total}
+              breakdown={(['cash', 'card', 'qr'] as Pay[]).map((k) => ({ label: PAY_LABEL[k], total: breakdown[k].total, count: breakdown[k].count }))}
+            />
+            <div className="grid grid-cols-3 gap-2">
+              <Tile label="Sales" value={String(data.totals.count)} />
+              <Tile label="Pairs" value={String(data.totals.pairs)} />
+              <Tile label="Discounts" value={rm(data.totals.discounts)} money />
+            </div>
           </div>
           <div className="mt-3 bg-white divide-y divide-gray-100">
             {data.sales.length === 0 && <p className="text-center text-sm text-gray-400 py-10">No sales yet</p>}
             {data.sales.map((s) => (
               <div key={s.id}>
-                <button onClick={() => setOpen(open === s.id ? null : s.id)} className="w-full flex items-center justify-between px-4 py-3 text-left">
-                  <div>
+                <button onClick={() => setOpen(open === s.id ? null : s.id)} className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left">
+                  <div className="min-w-0">
                     <p className={cn('text-sm font-semibold text-gray-900', s.voided && 'line-through text-gray-400')}>#{s.sale_no} · {PAY_LABEL[s.payment_method]}{s.voided ? ' · voided' : ''}</p>
-                    <p className="text-xs text-gray-400">{current === 'all' ? `${dayLabel(s.event_day)} ` : ''}{timeMY(s.created_at)} · {s.items.reduce((a, i) => a + (i.is_pair ? i.qty : 0), 0)} pairs{s.discount_label ? ` · ${s.discount_label}` : ''}</p>
+                    <p className="text-xs text-gray-400">{current === 'all' ? `${dayLabel(s.event_day)} ` : ''}{timeMY(s.created_at)} · {pairsLabel(s.items.reduce((a, i) => a + (i.is_pair ? i.qty : 0), 0))}{s.discount_label ? ` · ${s.discount_label}` : ''}</p>
                   </div>
-                  <span className={cn('font-semibold', s.voided && 'line-through text-gray-400')}>{rm(s.total)}</span>
+                  <span className={cn('shrink-0 font-semibold tabular-nums', s.voided && 'line-through text-gray-400')}>{rm(s.total)}</span>
                 </button>
                 {open === s.id && (
                   <div className="px-4 pb-3 space-y-1">
                     {s.items.map((i, k) => (
-                      <div key={k} className="flex justify-between text-xs text-gray-600"><span>{i.qty} × {splitName(i.name).title}</span><span>{rm(i.qty * i.unit_price)}</span></div>
+                      <div key={k} className="flex justify-between gap-3 text-xs text-gray-600"><span className="min-w-0">{i.qty} × {splitName(i.name).title}</span><span className="shrink-0 tabular-nums">{rm(i.qty * i.unit_price)}</span></div>
                     ))}
-                    {s.discount_amount > 0 && <div className="flex justify-between text-xs text-[#008060]"><span>{s.discount_label}</span><span>−{rm(s.discount_amount)}</span></div>}
+                    {s.discount_amount > 0 && <div className="flex justify-between gap-3 text-xs text-[#008060]"><span className="min-w-0">{s.discount_label}</span><span className="shrink-0 tabular-nums">−{rm(s.discount_amount)}</span></div>}
                   </div>
                 )}
               </div>
@@ -731,23 +749,23 @@ function MyShift({ base, name, onBack }: { base: string; name: string; onBack: (
       {!data ? <p className="text-center text-sm text-gray-400 py-10">Loading…</p> : (
         <div className="p-3 space-y-3">
           <p className="text-sm text-gray-500 px-1">{name} · today</p>
-          <div className="grid grid-cols-2 gap-2">
+          <TotalCard label="Total sales · Today" total={data.total} />
+          <div className="grid grid-cols-3 gap-2">
             <Tile label="Sales" value={String(data.sales_count)} />
             <Tile label="Pairs" value={String(data.pairs)} />
-            <Tile label="Total" value={rm(data.total)} />
-            <Tile label="Discounts given" value={rm(data.discounts)} />
+            <Tile label="Discounts given" value={rm(data.discounts)} money />
           </div>
           <div className="grid grid-cols-3 gap-2">
-            <Tile label="💵 Cash" value={rm(data.split.cash)} />
-            <Tile label="💳 Card" value={rm(data.split.card)} />
-            <Tile label="📱 QR" value={rm(data.split.qr)} />
+            <Tile label="💵 Cash" value={rm(data.split.cash)} money />
+            <Tile label="💳 Card" value={rm(data.split.card)} money />
+            <Tile label="📱 QR" value={rm(data.split.qr)} money />
           </div>
 
           {b ? (
             <div className="bg-white rounded-xl p-4">
-              <div className="flex justify-between items-baseline">
+              <div className="flex flex-wrap justify-between items-baseline gap-x-3">
                 <p className="text-sm font-semibold text-gray-900">Bonus · {b.day_label}</p>
-                <p className="text-sm text-gray-500">{rm(b.progress)} toward bonus</p>
+                <p className="text-sm text-gray-500 tabular-nums">{rm(b.progress)} toward bonus</p>
               </div>
               <div className="relative h-4 bg-gray-100 rounded-full mt-6 mb-8">
                 <div className="absolute inset-y-0 left-0 bg-[#008060] rounded-full" style={{ width: `${Math.min(100, (b.progress / top) * 100)}%` }} />
@@ -782,11 +800,59 @@ function MyShift({ base, name, onBack }: { base: string; name: string; onBack: (
   )
 }
 
-function Tile({ label, value }: { label: string; value: string }) {
+const pairsLabel = (n: number) => `${n} pair${n === 1 ? '' : 's'}`
+
+/** "RM1234.50" with a smaller "RM" so amounts fit narrow tiles. Never truncated. */
+function Money({ value }: { value: string }) {
+  const m = value.match(/^(−?)RM(.*)$/)
+  if (!m) return <>{value}</>
+  return <>{m[1]}<span className="text-[0.7em] font-semibold mr-px">RM</span>{m[2]}</>
+}
+
+/** Small stat box. Values wrap rather than being cut off with "…". */
+function Tile({ label, value, money }: { label: string; value: string; money?: boolean }) {
   return (
-    <div className="bg-white rounded-xl px-3 py-2.5">
-      <p className="text-[11px] text-gray-500">{label}</p>
-      <p className="text-base font-bold text-gray-900 truncate">{value}</p>
+    <div className="bg-white rounded-xl px-2.5 py-2.5 min-w-0">
+      <p className="text-[11px] text-gray-500 leading-tight">{label}</p>
+      <p className="mt-0.5 text-[15px] leading-tight font-bold text-gray-900 tabular-nums [overflow-wrap:anywhere]">
+        {money ? <Money value={value} /> : value}
+      </p>
     </div>
+  )
+}
+
+/** Full-width total. With a breakdown it taps open to show Cash / Card / QR. */
+function TotalCard({ label, total, breakdown }: { label: string; total: number; breakdown?: { label: string; total: number; count: number }[] }) {
+  const [open, setOpen] = useState(false)
+  const body = (
+    <>
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-xs font-medium text-gray-500">{label}</p>
+        {breakdown && (
+          <span className="shrink-0 flex items-center gap-0.5 text-[11px] text-gray-400">
+            {open ? 'Hide breakdown' : 'Tap for breakdown'}
+            <ChevronDown className={cn('w-4 h-4 transition-transform', open && 'rotate-180')} />
+          </span>
+        )}
+      </div>
+      <p className="mt-1 text-3xl font-extrabold text-gray-900 tabular-nums [overflow-wrap:anywhere]">{rm(total)}</p>
+      {breakdown && open && (
+        <div className="mt-3 pt-3 border-t border-gray-100 space-y-1.5">
+          {breakdown.map((b) => (
+            <div key={b.label} className="flex justify-between gap-3 text-sm">
+              <span className="text-gray-600">{b.label} <span className="text-gray-400">· {b.count} sale{b.count === 1 ? '' : 's'}</span></span>
+              <span className="shrink-0 font-semibold text-gray-900 tabular-nums">{rm(b.total)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  )
+  if (!breakdown) return <div className="bg-white rounded-xl px-4 py-3.5">{body}</div>
+  return (
+    <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open}
+      className="w-full text-left bg-white rounded-xl px-4 py-3.5 active:bg-gray-50">
+      {body}
+    </button>
   )
 }
