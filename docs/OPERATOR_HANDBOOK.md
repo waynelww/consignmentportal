@@ -924,7 +924,8 @@ never from Shopify stock. Migration: `supabase/migrations/20261127_event_pos.sql
   "Total sales" card (big, never cut off); Sales / Pairs / Discounts sit
   under it. On My sales, tapping the card shows Cash / Card / QR for the
   selected day filter, worked out in the browser from the sales list
-  (voided excluded), so no extra API. Amounts on these screens wrap or
+  (voided excluded), so no extra API. My shift has no Cash / Card / QR
+  boxes (the `my-shift` API still returns `split`; UI only). Amounts on these screens wrap or
   shrink, never "…". Only the signed-in part-timer's own sales.
 - **Closing an event that used the POS**: Sold is pre-filled from POS sales
   (already out of event stock); only a number above it is deducted as

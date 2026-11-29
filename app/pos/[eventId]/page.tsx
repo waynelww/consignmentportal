@@ -755,11 +755,6 @@ function MyShift({ base, name, onBack }: { base: string; name: string; onBack: (
             <Tile label="Pairs" value={String(data.pairs)} />
             <Tile label="Discounts given" value={rm(data.discounts)} money />
           </div>
-          <div className="grid grid-cols-3 gap-2">
-            <Tile label="💵 Cash" value={rm(data.split.cash)} money />
-            <Tile label="💳 Card" value={rm(data.split.card)} money />
-            <Tile label="📱 QR" value={rm(data.split.qr)} money />
-          </div>
 
           {b ? (
             <div className="bg-white rounded-xl p-4">
