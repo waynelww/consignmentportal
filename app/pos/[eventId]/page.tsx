@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'next/navigation'
 import Image from 'next/image'
-import { Search, ScanLine, X, Minus, Plus, Delete, ChevronLeft, Check, Lock } from 'lucide-react'
+import { Search, ScanLine, X, Minus, Plus, Delete, ChevronLeft, ChevronDown, Check, Lock } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import BarcodeScanner, { primeScannerAudio } from '@/components/scanner/BarcodeScanner'
@@ -21,8 +21,6 @@ type Staff = { id: string; name: string }
 type Phase = 'loading' | 'notfound' | 'closed' | 'who' | 'pin' | 'sell'
 type Pay = 'cash' | 'card' | 'qr'
 
-// The API still returns payment split / discount fields; part-timer screens
-// don't show them (admin-only figures, see the admin event page).
 interface ShiftData {
   sales_count: number; pairs: number; total: number; discounts: number
   split: { cash: number; card: number; qr: number }
@@ -40,6 +38,7 @@ interface MySale {
 interface MySalesData { today: string; day: string; days: string[]; totals: { count: number; pairs: number; total: number; discounts: number }; sales: MySale[] }
 
 const rm = (n: number) => `RM${n.toFixed(2)}`
+const PAY_LABEL: Record<Pay, string> = { cash: 'Cash', card: 'Card', qr: 'QR' }
 const dayLabel = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-MY', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })
 const timeMY = (iso: string) => new Date(iso).toLocaleTimeString('en-MY', { timeZone: 'Asia/Kuala_Lumpur', hour: 'numeric', minute: '2-digit' })
 const newKey = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`)
@@ -574,7 +573,7 @@ function CheckoutSheet({ total, onClose, onSubmit, onDone }: {
     <div className="fixed inset-0 z-50 bg-white flex flex-col items-center justify-center px-6 text-center">
       <span className="w-20 h-20 rounded-full bg-[#008060] flex items-center justify-center"><Check className="w-10 h-10 text-white" strokeWidth={3} /></span>
       <h2 className="text-2xl font-bold text-gray-900 mt-5">Sale complete</h2>
-      <p className="text-gray-500 mt-1">Sale #{done.sale_no} · {rm(done.total)}</p>
+      <p className="text-gray-500 mt-1">Sale #{done.sale_no} · {rm(done.total)} · {PAY_LABEL[method]}</p>
       {method === 'cash' && done.change != null && (
         <div className="mt-6 rounded-2xl bg-yellow-50 px-8 py-4">
           <p className="text-sm text-gray-600">Change to give</p>
@@ -667,6 +666,18 @@ function MySales({ base, onBack }: { base: string; onBack: () => void }) {
   }, [base, day])
 
   const current = data?.day ?? ''
+  // Cash / Card / QR split for the selected filter, from the sales already
+  // loaded (voided excluded, same as the API's totals). UI only.
+  const breakdown = useMemo(() => {
+    const b: Record<Pay, { total: number; count: number }> = { cash: { total: 0, count: 0 }, card: { total: 0, count: 0 }, qr: { total: 0, count: 0 } }
+    for (const s of data?.sales ?? []) {
+      if (s.voided) continue
+      b[s.payment_method].total += s.total
+      b[s.payment_method].count += 1
+    }
+    for (const k of Object.keys(b) as Pay[]) b[k].total = Math.round(b[k].total * 100) / 100
+    return b
+  }, [data])
   const filters = data ? [
     { key: data.today, label: 'Today' },
     ...data.days.filter((d) => d !== data.today).map((d) => ({ key: d, label: dayLabel(d) })),
@@ -689,10 +700,12 @@ function MySales({ base, onBack }: { base: string; onBack: () => void }) {
             <TotalCard
               label={`Total sales · ${filters.find((f) => f.key === current)?.label ?? (current === 'all' ? 'Whole event' : dayLabel(current))}`}
               total={data.totals.total}
+              breakdown={(['cash', 'card', 'qr'] as Pay[]).map((k) => ({ label: PAY_LABEL[k], total: breakdown[k].total, count: breakdown[k].count }))}
             />
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               <Tile label="Sales" value={String(data.totals.count)} />
               <Tile label="Pairs" value={String(data.totals.pairs)} />
+              <Tile label="Discounts" value={rm(data.totals.discounts)} money />
             </div>
           </div>
           <div className="mt-3 bg-white divide-y divide-gray-100">
@@ -701,8 +714,8 @@ function MySales({ base, onBack }: { base: string; onBack: () => void }) {
               <div key={s.id}>
                 <button onClick={() => setOpen(open === s.id ? null : s.id)} className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left">
                   <div className="min-w-0">
-                    <p className={cn('text-sm font-semibold text-gray-900', s.voided && 'line-through text-gray-400')}>#{s.sale_no}{s.voided ? ' · voided' : ''}</p>
-                    <p className="text-xs text-gray-400">{current === 'all' ? `${dayLabel(s.event_day)} ` : ''}{timeMY(s.created_at)} · {pairsLabel(s.items.reduce((a, i) => a + (i.is_pair ? i.qty : 0), 0))}</p>
+                    <p className={cn('text-sm font-semibold text-gray-900', s.voided && 'line-through text-gray-400')}>#{s.sale_no} · {PAY_LABEL[s.payment_method]}{s.voided ? ' · voided' : ''}</p>
+                    <p className="text-xs text-gray-400">{current === 'all' ? `${dayLabel(s.event_day)} ` : ''}{timeMY(s.created_at)} · {pairsLabel(s.items.reduce((a, i) => a + (i.is_pair ? i.qty : 0), 0))}{s.discount_label ? ` · ${s.discount_label}` : ''}</p>
                   </div>
                   <span className={cn('shrink-0 font-semibold tabular-nums', s.voided && 'line-through text-gray-400')}>{rm(s.total)}</span>
                 </button>
@@ -711,6 +724,7 @@ function MySales({ base, onBack }: { base: string; onBack: () => void }) {
                     {s.items.map((i, k) => (
                       <div key={k} className="flex justify-between gap-3 text-xs text-gray-600"><span className="min-w-0">{i.qty} × {splitName(i.name).title}</span><span className="shrink-0 tabular-nums">{rm(i.qty * i.unit_price)}</span></div>
                     ))}
+                    {s.discount_amount > 0 && <div className="flex justify-between gap-3 text-xs text-[#008060]"><span className="min-w-0">{s.discount_label}</span><span className="shrink-0 tabular-nums">−{rm(s.discount_amount)}</span></div>}
                   </div>
                 )}
               </div>
@@ -736,9 +750,10 @@ function MyShift({ base, name, onBack }: { base: string; name: string; onBack: (
         <div className="p-3 space-y-3">
           <p className="text-sm text-gray-500 px-1">{name} · today</p>
           <TotalCard label="Total sales · Today" total={data.total} />
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-3 gap-2">
             <Tile label="Sales" value={String(data.sales_count)} />
             <Tile label="Pairs" value={String(data.pairs)} />
+            <Tile label="Discounts given" value={rm(data.discounts)} money />
           </div>
 
           {b ? (
@@ -801,12 +816,38 @@ function Tile({ label, value, money }: { label: string; value: string; money?: b
   )
 }
 
-/** Full-width total. Not tappable; part-timers see no payment breakdown. */
-function TotalCard({ label, total }: { label: string; total: number }) {
-  return (
-    <div className="bg-white rounded-xl px-4 py-3.5">
-      <p className="text-xs font-medium text-gray-500">{label}</p>
+/** Full-width total. With a breakdown it taps open to show Cash / Card / QR. */
+function TotalCard({ label, total, breakdown }: { label: string; total: number; breakdown?: { label: string; total: number; count: number }[] }) {
+  const [open, setOpen] = useState(false)
+  const body = (
+    <>
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-xs font-medium text-gray-500">{label}</p>
+        {breakdown && (
+          <span className="shrink-0 flex items-center gap-0.5 text-[11px] text-gray-400">
+            {open ? 'Hide breakdown' : 'Tap for breakdown'}
+            <ChevronDown className={cn('w-4 h-4 transition-transform', open && 'rotate-180')} />
+          </span>
+        )}
+      </div>
       <p className="mt-1 text-3xl font-extrabold text-gray-900 tabular-nums [overflow-wrap:anywhere]">{rm(total)}</p>
-    </div>
+      {breakdown && open && (
+        <div className="mt-3 pt-3 border-t border-gray-100 space-y-1.5">
+          {breakdown.map((b) => (
+            <div key={b.label} className="flex justify-between gap-3 text-sm">
+              <span className="text-gray-600">{b.label} <span className="text-gray-400">· {b.count} sale{b.count === 1 ? '' : 's'}</span></span>
+              <span className="shrink-0 font-semibold text-gray-900 tabular-nums">{rm(b.total)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  )
+  if (!breakdown) return <div className="bg-white rounded-xl px-4 py-3.5">{body}</div>
+  return (
+    <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open}
+      className="w-full text-left bg-white rounded-xl px-4 py-3.5 active:bg-gray-50">
+      {body}
+    </button>
   )
 }

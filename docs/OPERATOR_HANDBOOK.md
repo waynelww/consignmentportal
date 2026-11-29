@@ -921,16 +921,11 @@ never from Shopify stock. Migration: `supabase/migrations/20261127_event_pos.sql
   only, bonus from settings. No target saved = bonuses off. **Part-timers never
   see event profit or unlock status** — the POS API doesn't return them.
 - **Part-timer screens** (🧾 My sales, 📊 My shift): the total is a full-width
-  "Total sales" card (big, never cut off, not tappable); Sales / Pairs sit
-  under it, and My shift keeps the bonus/tier section. **Payment methods and
-  discounts are admin-only**: these screens never show Cash / Card / QR
-  splits, discount totals, or a sale's method / discount label (a sale line
-  reads `#47 · 2:52 PM · 2 pairs`; tapping it lists its items only), and the
-  "Sale complete" screen shows sale no. + total (+ cash change), not the
-  method. The `my-sales` / `my-shift` APIs still return those fields — UI
-  only. Selling is unchanged (Combos, Add discount, cart/checkout discount
-  line, Cash/Card/QR choice, QR code, cash change). The admin event page keeps
-  all payment-method and discount figures. Amounts on these screens wrap or
+  "Total sales" card (big, never cut off); Sales / Pairs / Discounts sit
+  under it. On My sales, tapping the card shows Cash / Card / QR for the
+  selected day filter, worked out in the browser from the sales list
+  (voided excluded), so no extra API. My shift has no Cash / Card / QR
+  boxes (the `my-shift` API still returns `split`; UI only). Amounts on these screens wrap or
   shrink, never "…". Only the signed-in part-timer's own sales.
 - **Closing an event that used the POS**: Sold is pre-filled from POS sales
   (already out of event stock); only a number above it is deducted as
