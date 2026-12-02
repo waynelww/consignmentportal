@@ -8,8 +8,12 @@ import { Download, Trophy, ChevronDown, ChevronRight, Ban, RefreshCcw } from 'lu
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { ALL_DAYS, eventDayLabel, salesDays, summariseSales } from '@/lib/pos/sales-summary'
+import { ProductsSoldSection } from './products-sold-section'
 
-interface SaleItem { name: string; sku: string; qty: number; stock_qty: number; unit_price: number; is_pair: boolean }
+interface SaleItem {
+  product_id: string; name: string; sku: string; qty: number; stock_qty: number; unit_price: number; is_pair: boolean
+  category: string | null; image_url: string | null
+}
 interface Sale {
   id: string; sale_no: number; staff_id: string; staff_name: string; event_day: string; payment_method: 'cash' | 'card' | 'qr'
   subtotal: number; discount_label: string | null; discount_amount: number; total: number; cash_received: number | null; change: number | null
@@ -281,6 +285,9 @@ export function PosSalesSection({ eventId, eventName, isActive, refreshKey }: { 
           </div>
         )}
       </div>
+
+      {/* Products sold by type — follows the same day chip as the Sales section. */}
+      <ProductsSoldSection sales={data.sales} day={day} days={days} onDay={setDay} />
     </>
   )
 }

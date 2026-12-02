@@ -940,6 +940,17 @@ never from Shopify stock. Migration: `supabase/migrations/20261127_event_pos.sql
   (voided excluded), so no extra API. My shift has no Cash / Card / QR
   boxes (the `my-shift` API still returns `split`; UI only). Amounts on these screens wrap or
   shrink, never "…". Only the signed-in part-timer's own sales.
+- **Products sold** (admin event page, super_admin / ops_manager only — data
+  from the admin `pos-sales` API): non-voided `pos_sale_items` grouped by type,
+  rule only in `lib/pos/products-sold.ts` (pinned in `scripts/test-pos.ts`).
+  Order: SKU "Patches" → Patches (RM4) / FREE 6 / FREE 10 (checked first: the
+  patch product's category is "ankle"); a whole A/H/C/V/K code (`parseCutCode`
+  in `lib/products/cut.ts`, codes only — category never makes a cut, since
+  hundreds of word-SKU products carry category "ankle"); category `design` →
+  Design; else Other (listed by product name). Items = line qty; gross = qty ×
+  unit price **before discounts** (the note under the table shows the filter's
+  discounts so gross − discounts = Sales total). Colours merge by SKU (a collab
+  A55 counts with Plain A55). Follows the Sales day chip (shared state). UI only.
 - **Closing an event that used the POS**: Sold is pre-filled from POS sales
   (already out of event stock); only a number above it is deducted as
   "Sold at event (outside POS)".
