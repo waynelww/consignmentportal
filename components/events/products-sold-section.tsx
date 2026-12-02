@@ -8,7 +8,7 @@ import { Fragment, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { ALL_DAYS, eventDayLabel } from '@/lib/pos/sales-summary'
-import { summariseProductsSold, type SoldSale, type TypeKey, type TypeRow } from '@/lib/pos/products-sold'
+import { summariseDiscounts, summariseProductsSold, type SoldSale, type TypeKey, type TypeRow } from '@/lib/pos/products-sold'
 
 const rm = (n: number) => `RM${n.toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const pct = (n: number) => `${n.toLocaleString('en-MY', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`
@@ -34,6 +34,7 @@ function Thumb({ src, size = 'md' }: { src: string | null; size?: 'md' | 'sm' })
 export function ProductsSoldSection({ sales, day, days, onDay }: { sales: SoldSale[]; day: string; days: string[]; onDay: (d: string) => void }) {
   const [open, setOpen] = useState<Set<TypeKey>>(new Set())
   const data = useMemo(() => summariseProductsSold(sales, day), [sales, day])
+  const disc = useMemo(() => summariseDiscounts(sales, day), [sales, day])
   const toggle = (k: TypeKey) => setOpen((prev) => {
     const next = new Set(prev)
     if (next.has(k)) next.delete(k)
@@ -126,6 +127,34 @@ export function ProductsSoldSection({ sales, day, days, onDay }: { sales: SoldSa
             Gross is before discounts — total discounts for this filter: <b className="text-gray-800">{rm(data.discounts)}</b>
             <span className="text-gray-400"> (gross − discounts = {rm(Math.round(data.gross * 100 - data.discounts * 100) / 100)})</span>
           </p>
+
+          {/* Combos & discounts used — same filter; its total equals the note above. */}
+          <div className="pt-1">
+            <h4 className="text-xs font-semibold text-gray-900 mb-1.5">Combos &amp; discounts used</h4>
+            <div className="overflow-x-auto -mx-1">
+              <table className="w-full text-sm">
+                <thead><tr className="text-xs text-gray-500 border-b border-gray-100">
+                  <th className="text-left py-2 px-1.5 sm:px-2 font-medium">Combo / discount</th>
+                  <th className="text-right py-2 px-1.5 sm:px-2 font-medium whitespace-nowrap"><span className="sm:hidden">Used</span><span className="hidden sm:inline">Times used</span></th>
+                  <th className="text-right py-2 px-1.5 sm:px-2 font-medium whitespace-nowrap"><span className="sm:hidden">Discount</span><span className="hidden sm:inline">Total discount</span></th>
+                </tr></thead>
+                <tbody>
+                  {disc.rows.map((r) => (
+                    <tr key={r.label} className="border-b border-gray-50">
+                      <td className={cn('py-2 px-1.5 sm:px-2', r.none ? 'text-gray-500 italic' : 'font-medium text-gray-900')}>{r.label}</td>
+                      <td className="py-2 px-1.5 sm:px-2 text-right tabular-nums">{r.times}</td>
+                      <td className="py-2 px-1.5 sm:px-2 text-right tabular-nums whitespace-nowrap">{r.none ? '—' : rm(r.amount)}</td>
+                    </tr>
+                  ))}
+                  <tr className="font-semibold">
+                    <td className="py-2 px-1.5 sm:px-2">Total</td>
+                    <td className="py-2 px-1.5 sm:px-2 text-right tabular-nums">{disc.times} sale{disc.times === 1 ? '' : 's'}</td>
+                    <td className="py-2 px-1.5 sm:px-2 text-right tabular-nums whitespace-nowrap">{rm(disc.amount)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </>
       )}
     </div>

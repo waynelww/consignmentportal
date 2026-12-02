@@ -41,7 +41,7 @@ export interface SoldItem {
   category?: string | null
   image_url?: string | null
 }
-export interface SoldSale { event_day: string; voided_at: string | null; discount_amount: number; items: SoldItem[] }
+export interface SoldSale { event_day: string; voided_at: string | null; discount_amount: number; discount_label?: string | null; items: SoldItem[] }
 
 export interface ColourRow { key: string; sku: string; colour: string; qty: number; gross: number; image_url: string | null }
 export interface TypeRow {
@@ -121,4 +121,31 @@ export function summariseProductsSold(sales: SoldSale[], day: string = ALL_DAYS)
   }).sort((a, b) => byQty(a, b) || a.label.localeCompare(b.label))
 
   return { types: rows, qty: totalQty, gross: totalGross / 100, discounts: discounts / 100 }
+}
+
+// "Combos & discounts used": one row per pos_sales.discount_label used by the
+// non-voided sales in the filter, plus "No discount". Times used = sales;
+// discount = sum of discount_amount, so the rows add up to the same discount
+// total as summariseProductsSold. A sale with an amount but no label (should
+// not happen) is kept as "Discount (no label)" so the total still matches.
+export const NO_DISCOUNT = 'No discount'
+export const UNLABELLED_DISCOUNT = 'Discount (no label)'
+export interface DiscountRow { label: string; times: number; amount: number; none: boolean }
+export interface DiscountsUsed { rows: DiscountRow[]; times: number; amount: number }
+
+export function summariseDiscounts(sales: SoldSale[], day: string = ALL_DAYS): DiscountsUsed {
+  const live = sales.filter((s) => !s.voided_at && (day === ALL_DAYS || s.event_day === day))
+  const by = new Map<string, { label: string; times: number; amount: number; none: boolean }>()
+  for (const s of live) {
+    const label = (s.discount_label ?? '').trim()
+    const amt = cents(s.discount_amount)
+    const key = label || (amt > 0 ? UNLABELLED_DISCOUNT : NO_DISCOUNT)
+    const r = by.get(key) ?? { label: key, times: 0, amount: 0, none: key === NO_DISCOUNT }
+    r.times++; r.amount += amt
+    by.set(key, r)
+  }
+  const rows = [...by.values()]
+    .map((r) => ({ ...r, amount: r.amount / 100 }))
+    .sort((a, b) => b.times - a.times || b.amount - a.amount || a.label.localeCompare(b.label))
+  return { rows, times: live.length, amount: rows.reduce((a, r) => a + Math.round(r.amount * 100), 0) / 100 }
 }

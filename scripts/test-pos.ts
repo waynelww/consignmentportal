@@ -5,7 +5,7 @@ import { eligibleAmounts, tierHit, tiersForDay, nextTier } from '../lib/pos/bonu
 import { isAddon, isExcludedFromPos, isPatch, buildPosProducts, remainingFor, chipMatches, POS_CHIPS } from '../lib/pos/catalog'
 import { summarisePatches } from '../lib/pos/patches'
 import { summariseSales, salesDays, eventDayLabel, type SummarySale } from '../lib/pos/sales-summary'
-import { summariseProductsSold, typeOfLine, colourOf, type SoldItem, type SoldSale } from '../lib/pos/products-sold'
+import { summariseProductsSold, summariseDiscounts, typeOfLine, colourOf, type SoldItem, type SoldSale } from '../lib/pos/products-sold'
 
 const plain = (qty: number): DiscountLine => ({ unit_price: 13.99, qty, is_pair: true, is_patch: false, design: false })
 const d = (type: DiscountType, params: Record<string, unknown>) => ({ type, params })
@@ -198,6 +198,28 @@ assert.equal(evaluateDiscount(d('per_pair_off', { amount: 2, unit_price: 13.99 }
   assert.equal(all.types.find((t) => t.key === 'half')!.colours[0].colour, 'Classic Black')
   assert.equal(all.types.find((t) => t.key === 'free6')!.patches, 6)
   assert.equal(Math.round(all.types.reduce((a, t) => a + t.share, 0)), 100)
+  // Design socks have word SKUs + category 'design' → Design, not Other.
+  assert.equal(typeOfLine(it('RAYAGUCCI', 'Raya Series - Gucci', 1, 19.99, { category: 'design' })), 'design')
+  assert.equal(typeOfLine(it('RAYAGUCCI', 'Raya Series - Gucci', 1, 19.99, { category: 'ankle' })), 'other')
+
+  // Combos & discounts used: totals equal the products-sold discount note.
+  const ds: SoldSale[] = [
+    { event_day: '2026-11-27', voided_at: null, discount_amount: 13.99, discount_label: 'BUY 4 FREE 1', items: [] },
+    { event_day: '2026-11-27', voided_at: null, discount_amount: 1.4, discount_label: '10% OFF', items: [] },
+    { event_day: '2026-11-28', voided_at: null, discount_amount: 2.8, discount_label: '10% OFF', items: [] },
+    { event_day: '2026-11-28', voided_at: null, discount_amount: 0, discount_label: null, items: [] },
+    { event_day: '2026-11-28', voided_at: null, discount_amount: 0, discount_label: null, items: [] },
+    { event_day: '2026-11-28', voided_at: null, discount_amount: 0, discount_label: null, items: [] },
+    { event_day: '2026-11-28', voided_at: '2026-11-28T10:00:00Z', discount_amount: 13.99, discount_label: 'BUY 4 FREE 1', items: [] },
+  ]
+  const du = summariseDiscounts(ds)
+  assert.deepEqual(du.rows.map((r) => [r.label, r.times, r.amount]), [['No discount', 3, 0], ['10% OFF', 2, 4.2], ['BUY 4 FREE 1', 1, 13.99]])
+  assert.equal(du.times, 6); assert.equal(du.amount, 18.19)
+  assert.equal(du.amount, summariseProductsSold(ds).discounts)
+  assert.deepEqual(summariseDiscounts(ds, '2026-11-28').rows.map((r) => [r.label, r.times]), [['No discount', 3], ['10% OFF', 1]])
+  assert.equal(summariseDiscounts([{ event_day: 'd', voided_at: null, discount_amount: 2, discount_label: ' ', items: [] }]).rows[0].label, 'Discount (no label)')
+  assert.equal(summariseDiscounts(sales).amount, all.discounts)
+
   const sat = summariseProductsSold(sales, '2026-11-28')
   assert.equal(sat.qty, 3); assert.equal(sat.gross, 27.98); assert.equal(sat.discounts, 0)
 }

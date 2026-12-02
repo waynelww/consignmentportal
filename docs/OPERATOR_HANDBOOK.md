@@ -951,6 +951,10 @@ never from Shopify stock. Migration: `supabase/migrations/20261127_event_pos.sql
   unit price **before discounts** (the note under the table shows the filter's
   discounts so gross − discounts = Sales total). Colours merge by SKU (a collab
   A55 counts with Plain A55). Follows the Sales day chip (shared state). UI only.
+  Under it, **Combos & discounts used** (`summariseDiscounts`, same file): one
+  row per `pos_sales.discount_label` (times used = sales, total discount RM),
+  plus "No discount", voided excluded, same day filter; its total always equals
+  the discount note above it.
 - **Closing an event that used the POS**: Sold is pre-filled from POS sales
   (already out of event stock); only a number above it is deducted as
   "Sold at event (outside POS)".
