@@ -20,7 +20,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
 
   const [{ data: rows, error }, target, settings, { data: staffRows }] = await Promise.all([
     db.from('pos_sales')
-      .select('id, sale_no, staff_id, event_day, payment_method, subtotal, discount_label, discount_amount, total, cash_received, change, bonus_eligible_amount, voided_at, void_reason, created_at, pos_sale_items(name, sku, qty, stock_qty, unit_price, is_pair)')
+      .select('id, sale_no, staff_id, event_day, payment_method, subtotal, discount_label, discount_amount, total, cash_received, change, bonus_eligible_amount, voided_at, void_reason, created_at, pos_sale_items(product_id, name, sku, qty, stock_qty, unit_price, is_pair, products(category, image_url))')
       .eq('event_id', eventId).order('created_at', { ascending: true }),
     loadEventTarget(db, eventId),
     loadBonusSettings(db),
@@ -31,9 +31,15 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   const names = new Map<string, string>()
   for (const s of (staffRows ?? []) as unknown as { pos_staff: { id: string; name: string } | null }[]) if (s.pos_staff) names.set(s.pos_staff.id, s.pos_staff.name)
 
-  type Item = { name: string; sku: string; qty: number; stock_qty: number; unit_price: number; is_pair: boolean }
+  type Item = {
+    product_id: string; name: string; sku: string; qty: number; stock_qty: number; unit_price: number; is_pair: boolean
+    products: { category: string | null; image_url: string | null } | null
+  }
   const sales = (rows ?? []).map((r) => {
-    const items = ((r.pos_sale_items ?? []) as Item[]).map((i) => ({ ...i, unit_price: Number(i.unit_price) }))
+    // category + image_url feed the "Products sold" section (type grouping, thumbnails).
+    const items = ((r.pos_sale_items ?? []) as unknown as Item[]).map(({ products, ...i }) => ({
+      ...i, unit_price: Number(i.unit_price), category: products?.category ?? null, image_url: products?.image_url ?? null,
+    }))
     return {
       id: r.id, sale_no: r.sale_no, staff_id: r.staff_id, staff_name: names.get(r.staff_id) ?? '—', event_day: r.event_day,
       payment_method: r.payment_method as 'cash' | 'card' | 'qr', subtotal: Number(r.subtotal), discount_label: r.discount_label,
