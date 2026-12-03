@@ -5,10 +5,18 @@
  * the service-role client (no RLS involved) then registers the metadata row.
  * All in one request; no signed-URL dance needed.
  *
+ * Who can upload:
+ *   - store owners, for their own store's invoices only;
+ *   - admins / ops managers, on a store's behalf (e.g. the store sent the slip
+ *     on WhatsApp). The store is always taken from the commission period, never
+ *     from the request. uploaded_by records who actually uploaded it.
+ *
  * FormData fields:
  *   file            — the image/PDF blob
  *   period_id       — UUID of commission_periods row
  *   bank_reference  — optional string
+ *   transfer_date   — optional YYYY-MM-DD
+ *   notes           — optional string (saved as store_notes)
  */
 import { type NextRequest } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
@@ -40,8 +48,10 @@ export async function POST(request: NextRequest) {
     .eq('id', user.id)
     .single()
   if (!profile) return Response.json({ error: 'Profile not found' }, { status: 403 })
-  if (profile.role !== 'store_owner' || !profile.store_id) {
-    return Response.json({ error: 'Store owners only' }, { status: 403 })
+  const isAdmin = profile.role === 'super_admin' || profile.role === 'ops_manager'
+  const isStoreOwner = profile.role === 'store_owner' && !!profile.store_id
+  if (!isAdmin && !isStoreOwner) {
+    return Response.json({ error: 'Not allowed' }, { status: 403 })
   }
 
   // Parse multipart
@@ -51,7 +61,13 @@ export async function POST(request: NextRequest) {
 
   const file = formData.get('file') as File | null
   const periodId = formData.get('period_id') as string | null
-  const bankReference = (formData.get('bank_reference') as string | null)?.trim() || null
+  const bankReference = (formData.get('bank_reference') as string | null)?.trim().slice(0, 100) || null
+  const transferDateRaw = (formData.get('transfer_date') as string | null)?.trim() || null
+  const notes = (formData.get('notes') as string | null)?.trim().slice(0, 500) || null
+  if (transferDateRaw && (!/^\d{4}-\d{2}-\d{2}$/.test(transferDateRaw) || isNaN(Date.parse(transferDateRaw)))) {
+    return Response.json({ error: 'Transfer date must be a valid date' }, { status: 400 })
+  }
+  const transferDate = transferDateRaw
 
   if (!file || typeof file === 'string') {
     return Response.json({ error: 'No file uploaded' }, { status: 400 })
@@ -72,20 +88,22 @@ export async function POST(request: NextRequest) {
 
   const svc = await createServiceClient()
 
-  // Verify the period belongs to this store and is not already paid
+  // Verify the period exists and is not already paid. Store owners may only
+  // upload for their own store; admins upload for the period's store.
   const { data: period } = await svc
     .from('commission_periods')
     .select('id, store_id, status, period_month, period_year, xocks_revenue')
     .eq('id', periodId)
     .single()
   if (!period) return Response.json({ error: 'Invoice not found' }, { status: 404 })
-  if (period.store_id !== profile.store_id) return Response.json({ error: 'Forbidden' }, { status: 403 })
+  if (!isAdmin && period.store_id !== profile.store_id) return Response.json({ error: 'Forbidden' }, { status: 403 })
+  const storeId: string = period.store_id
   if (period.status === 'paid') return Response.json({ error: 'Invoice already paid' }, { status: 400 })
 
   const { data: store } = await svc
     .from('stores')
     .select('store_code, store_name')
-    .eq('id', profile.store_id)
+    .eq('id', storeId)
     .single()
   if (!store) return Response.json({ error: 'Store not found' }, { status: 404 })
 
@@ -108,14 +126,14 @@ export async function POST(request: NextRequest) {
     .upsert(
       {
         commission_period_id: period.id,
-        store_id: profile.store_id,
+        store_id: storeId,
         file_path: path,
         file_name: safeFilename,
         mime_type: contentType,
         file_size: file.size,
         bank_reference: bankReference,
-        transfer_date: null,
-        store_notes: null,
+        transfer_date: transferDate,
+        store_notes: notes,
         status: 'submitted',
         admin_notes: null,
         reviewed_by: null,
@@ -132,10 +150,11 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: 'Failed to save receipt', details: upsertErr?.message }, { status: 500 })
   }
 
-  // Notify admin roles
+  // Notify admin roles — only when the store uploaded it. An admin uploading on
+  // the store's behalf goes straight to the Verify Payment modal instead.
   const periodLabel = `${period.period_month}/${period.period_year}`
   const amountStr = `RM ${Number(period.xocks_revenue).toFixed(2)}`
-  await Promise.all(
+  if (!isAdmin) await Promise.all(
     (['super_admin', 'ops_manager'] as const).map((role) =>
       svc.from('notifications').insert({
         recipient_role: role,
@@ -153,7 +172,7 @@ export async function POST(request: NextRequest) {
   // Google Drive copy: queue it, then upload it right after the response.
   // Test and inactive stores are skipped by the queue. The file replaces the
   // same Drive file on every re-upload (same receipt row id).
-  await queueOneDriveUpload(svc, 'payment_receipt', receipt.id, profile.store_id)
+  await queueOneDriveUpload(svc, 'payment_receipt', receipt.id, storeId)
   uploadDriveAfterResponse('payment_receipt', [receipt.id], requestStartedAt)
 
   return Response.json({ success: true, receipt })

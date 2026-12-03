@@ -986,6 +986,18 @@ language switch)
 Drive status under it: **Open in Drive**, **Drive: pending**, **Drive: failed — retry**,
 or **Not in Drive — queue**.
 
+**Admin upload on the store's behalf** (e.g. the store sent the slip on WhatsApp):
+admins and ops managers get **Upload receipt** on every unpaid row in Payments (also in
+the Receipt column when there is none, and **Replace receipt** after a rejection;
+replacing a receipt still waiting for review asks first). Same file rules as the store
+(`lib/receipts/prepare-file.ts`), plus optional bank reference, transfer date and notes
+(saved in `store_notes`). It uses the same `POST /api/payments/receipts`: the store is
+taken from the commission period (never the request), `uploaded_by` = the admin's user
+id, status `submitted`, same storage naming and Drive copy. No "receipt submitted"
+notification is sent for admin uploads; instead the Verify Payment modal opens straight
+away to Confirm or Reject (unchanged). The table and modal show **Uploaded by <name>
+(admin)** whenever the uploader is not the store's own user.
+
 **Google Drive copy:** every upload or replacement is copied to Drive right away (see
 "Google Drive copies"). Test and inactive stores are not copied.
 
