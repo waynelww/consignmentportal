@@ -9,6 +9,8 @@
 //  - A delivery order is only queued once it is 'acknowledged' (received). Any
 //    other status is ignored here, and the worker only uploads its signed copy.
 //  - Invoices are queued as they are created.
+//  - A payment receipt is only queued once it is 'confirmed' (payment approved).
+//    Submitted and rejected receipts are never queued.
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { loadTestStoreIds } from '@/lib/stores/test-accounts'
@@ -24,6 +26,7 @@ export interface QueueResult {
   skippedTest: number
   skippedInactive: number
   skippedNotAcknowledged: number
+  skippedNotConfirmed: number
 }
 
 const BATCH = 200
@@ -43,14 +46,20 @@ export async function queueDriveUploads(
   const unique = new Map<string, QueueItem>()
   for (const item of items) unique.set(item.recordId, item)
   const list = [...unique.values()]
-  if (list.length === 0) return { queued: 0, skippedTest: 0, skippedInactive: 0, skippedNotAcknowledged: 0 }
+  if (list.length === 0) {
+    return { queued: 0, skippedTest: 0, skippedInactive: 0, skippedNotAcknowledged: 0, skippedNotConfirmed: 0 }
+  }
 
   let candidates = list
   if (kind === 'delivery_order') {
     const wanted = await acknowledgedDeliveryOrderIds(svc, list.map((i) => i.recordId))
     candidates = list.filter((i) => wanted.has(i.recordId))
+  } else if (kind === 'payment_receipt') {
+    const wanted = await confirmedReceiptIds(svc, list.map((i) => i.recordId))
+    candidates = list.filter((i) => wanted.has(i.recordId))
   }
-  const skippedNotAcknowledged = list.length - candidates.length
+  const skippedNotAcknowledged = kind === 'delivery_order' ? list.length - candidates.length : 0
+  const skippedNotConfirmed = kind === 'payment_receipt' ? list.length - candidates.length : 0
 
   const testIds = await loadTestStoreIds(svc)
   const activeIds = await activeStoreIds(svc, [...new Set(candidates.map((i) => i.storeId))])
@@ -76,7 +85,29 @@ export async function queueDriveUploads(
     skippedTest,
     skippedInactive: candidates.length - eligible.length - skippedTest,
     skippedNotAcknowledged,
+    skippedNotConfirmed,
   }
+}
+
+/** A payment receipt gets a Drive copy only once the payment is confirmed (approved). */
+export function receiptCopyWanted(status: string | null | undefined): boolean {
+  return status === 'confirmed'
+}
+
+/** IDs (of the given list) whose payment receipt is confirmed. Missing receipts are not included. */
+export async function confirmedReceiptIds(svc: SupabaseClient, ids: string[]): Promise<Set<string>> {
+  const out = new Set<string>()
+  for (let i = 0; i < ids.length; i += BATCH) {
+    const { data, error } = await svc
+      .from('payment_receipts')
+      .select('id, status')
+      .in('id', ids.slice(i, i + BATCH))
+    if (error) throw new Error(`Could not read payment receipt status: ${error.message}`)
+    for (const row of data ?? []) {
+      if (receiptCopyWanted(row.status as string)) out.add(row.id as string)
+    }
+  }
+  return out
 }
 
 /** IDs (of the given list) whose store is 'active'. Other statuses (inactive, closed, ...) are not queued. */

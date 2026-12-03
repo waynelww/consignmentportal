@@ -485,7 +485,11 @@ export default function AdminPaymentsPage() {
                               <Upload size={12} /> Replace receipt
                             </button>
                           )}
-                          {rid && (
+                          {/* Receipts are copied to Drive only once the payment is confirmed. */}
+                          {rid && r.receipt.status !== 'confirmed' && (
+                            <span className="text-[11px] text-gray-400">Drive: copied when approved</span>
+                          )}
+                          {rid && r.receipt.status === 'confirmed' && (
                             <DriveStatus
                               row={driveReceipts.rows.get(rid)}
                               busy={driveReceipts.busyId === rid}

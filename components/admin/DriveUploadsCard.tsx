@@ -8,12 +8,12 @@ type Counts = { pending: number; done: number; failed: number }
 interface FailedRow { kind: string; record_id: string; attempts: number; last_error: string | null }
 interface RenameResponse {
   error?: string
-  checked: number; renamed: number; missing: number; failed: number
+  checked: number; renamed: number; missing: number; failed: number; skipped?: number
   errors: { kind: string; record_id: string; message: string }[]
   finished: boolean; next_after: string | null
 }
 interface RenameTotals {
-  checked: number; renamed: number; missing: number; failed: number
+  checked: number; renamed: number; missing: number; failed: number; skipped: number
   errors: { kind: string; record_id: string; message: string }[]
 }
 interface BackfillResult {
@@ -86,7 +86,7 @@ export default function DriveUploadsCard() {
     if (!window.confirm('Rename every Drive copy to the new file names? Only the names change. Nothing is re-uploaded and file contents are not touched.')) return
     setRenaming(true)
     setRenameResult(null)
-    const totals: RenameTotals = { checked: 0, renamed: 0, missing: 0, failed: 0, errors: [] }
+    const totals: RenameTotals = { checked: 0, renamed: 0, missing: 0, failed: 0, skipped: 0, errors: [] }
     let after: string | null = null
     try {
       for (let batch = 0; batch < 1000; batch++) {
@@ -101,6 +101,7 @@ export default function DriveUploadsCard() {
         totals.renamed += data.renamed
         totals.missing += data.missing
         totals.failed += data.failed
+        totals.skipped += data.skipped ?? 0
         totals.errors = [...totals.errors, ...data.errors].slice(0, 20)
         setRenameProgress(`${totals.renamed} renamed so far…`)
         if (data.finished) break
@@ -182,6 +183,7 @@ export default function DriveUploadsCard() {
               <p>
                 Checked {renameResult.checked} · <span className="font-medium text-green-700">renamed {renameResult.renamed}</span>
                 {' '}· missing in Drive {renameResult.missing} · <span className="font-medium text-red-700">failed {renameResult.failed}</span>
+                {renameResult.skipped > 0 && <> · skipped {renameResult.skipped} (receipt not approved)</>}
               </p>
               {renameResult.errors.map((e, i) => (
                 <p key={i} className="font-mono break-all text-red-700">

@@ -9,6 +9,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { renameDriveFile } from '@/lib/google/drive'
+import { confirmedReceiptIds } from './queue'
 import { doFileName, invoiceFileName, receiptFileName, type DriveKind } from './layout'
 
 export const RENAME_BUDGET_MS = 40_000
@@ -25,6 +26,7 @@ export interface RenameBatchResult {
   renamed: number       // name changed in Drive
   missing: number       // Drive file no longer exists: nothing to rename
   failed: number        // Drive or lookup error: left as it was
+  skipped: number       // payment receipt not confirmed: left untouched
   errors: RenameError[] // first 20 failures
   next_after: string | null // pass back as `after` to continue
   finished: boolean
@@ -118,7 +120,7 @@ export async function renameDoneDriveFilesBatch(
   const started = Date.now()
   const budgetMs = options.budgetMs ?? RENAME_BUDGET_MS
   const result: RenameBatchResult = {
-    checked: 0, renamed: 0, missing: 0, failed: 0, errors: [],
+    checked: 0, renamed: 0, missing: 0, failed: 0, skipped: 0, errors: [],
     next_after: options.after ?? null, finished: false, elapsed_ms: 0,
   }
 
@@ -141,11 +143,22 @@ export async function renameDoneDriveFilesBatch(
     names.set(kind, await desiredNames(svc, kind, ids))
   }
 
+  // Payment receipts are only handled once the payment is confirmed.
+  const confirmed = await confirmedReceiptIds(
+    svc,
+    rows.filter((r) => r.kind === 'payment_receipt').map((r) => r.record_id),
+  )
+
   let processedAll = true
   for (const row of rows) {
     if (Date.now() - started > budgetMs) { processedAll = false; break }
     result.checked++
     result.next_after = row.id
+
+    if (row.kind === 'payment_receipt' && !confirmed.has(row.record_id)) {
+      result.skipped++
+      continue
+    }
 
     const wanted = names.get(row.kind)?.get(row.record_id)
     if (!wanted || typeof wanted !== 'string') {
