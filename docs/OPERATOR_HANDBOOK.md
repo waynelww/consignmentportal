@@ -993,18 +993,32 @@ replacing a receipt still waiting for review asks first). Same file rules as the
 (`lib/receipts/prepare-file.ts`), plus optional bank reference, transfer date and notes
 (saved in `store_notes`). It uses the same `POST /api/payments/receipts`: the store is
 taken from the commission period (never the request), `uploaded_by` = the admin's user
-id, status `submitted`, same storage naming and Drive copy. No "receipt submitted"
+id, status `submitted`, same storage naming. No "receipt submitted"
 notification is sent for admin uploads; instead the Verify Payment modal opens straight
 away to Confirm or Reject (unchanged). The table and modal show **Uploaded by <name>
 (admin)** whenever the uploader is not the store's own user.
 
-**Google Drive copy:** every upload or replacement is copied to Drive right away (see
-"Google Drive copies"). Test and inactive stores are not copied.
+**Google Drive copy: only once the payment is approved.** Uploading (store or admin)
+never copies to Drive and creates no `drive_uploads` row. **Confirm Payment** queues the
+copy and uploads it right after the response (`after()`), with the scheduled worker as
+backup. **Reject** never copies. If a rejected receipt already has a Drive copy (made
+under the old copy-on-upload rule), the file is moved to the Drive **trash** (not deleted)
+and its `drive_uploads` row is marked `removed` (Drive file id noted in `last_error`), so
+it is never retried. This runs right after the reject and at the start of every worker
+run (`removeRejectedReceiptCopies` in `lib/drive/purge.ts`). The Payments page shows
+**Drive: copied when approved** until then. The queue (`lib/drive/queue.ts`), the worker
+(`renderPaymentReceipt` returns nothing for an unconfirmed receipt), retry/queue
+(`/api/drive/requeue`) and **Rename Drive files** all skip receipts that are not
+confirmed; receipts are not part of the backfill. Test and inactive stores are not copied.
+Needs migration `20261203_drive_uploads_removed_status.sql` (adds status `removed`).
+One-off cleanup (Dec 2026): the two rejected receipts already in Drive, Montanic Adventure
+Store Suria Sabah and Montanic Adventure Store SS2 PJ (both Nov 2026), are trashed by this
+rule on the first worker run after deploy.
 
 **Status and history:** the receipt row (`payment_receipts`) keeps `status`
 (`submitted` / `confirmed` / `rejected`), `admin_notes` and `reviewed_by`. Confirming
 marks the invoice paid. Nothing is deleted by a re-upload: the file in storage (bucket
-`payment-receipts`) is kept under a new path, and the Drive copy is replaced.
+`payment-receipts`) is kept under a new path, and the Drive copy (made on confirm) is replaced.
 
 **Migration:** `supabase/migrations/20261116_drive_payment_receipts.sql` must be applied
 before receipt copies can be queued. Until then the upload still works and the copy is
@@ -1024,8 +1038,9 @@ to the XCMS Shared Drive, so the files can be found and opened without XCMS.
   dispatched and delivered DOs are not uploaded.
 - **Monthly invoices (`XCSM-###`).** The same PDF the store sees: the stored copy if
   one exists, otherwise generated from the data now.
-- **Payment receipts.** The file the store uploaded, unchanged, with its own type
-  (JPG, PNG, WEBP, HEIC or PDF). The record is the receipt (`payment_receipts.id`), so
+- **Payment receipts: once the payment is confirmed.** The file the store (or an
+  admin) uploaded, unchanged, with its own type (JPG, PNG, WEBP, HEIC or PDF). Submitted
+  and rejected receipts are not copied; a rejected one already in Drive is trashed. The record is the receipt (`payment_receipts.id`), so
   each invoice has one Drive file that a re-upload replaces. See "Payment receipts".
 - **Not saved:** daily sales reports, any store flagged as a test account, and any
   store that is not `active` (for example inactive or closed).
@@ -1064,8 +1079,8 @@ XCMS/<store_code> <store_name>/Payment Receipts/<store_name> – <Month YYYY>.<e
   admin edit that leaves a DO acknowledged, a new store's initial DO (created
   acknowledged), by an invoice being generated (Commissions → generate) or created
   on view (`/api/commissions/ensure`), or by an admin retry / queue
-  (`/api/drive/requeue`), or a store uploading or replacing a payment receipt
-  (`/api/payments/receipts`), that row is uploaded just after the response is sent
+  (`/api/drive/requeue`), or an admin confirming a payment receipt
+  (`/api/payments/receipts/[receiptId]/review`), that row is uploaded just after the response is sent
   (Next.js `after()`, `lib/drive/now.ts`). The user never waits for Google. It uses
   the same upload code as the worker, including "only mark done if not re-queued".
   Any error there is only logged (`[drive-now]`): the row stays `pending` with no
@@ -1077,7 +1092,9 @@ XCMS/<store_code> <store_name>/Payment Receipts/<store_name> – <Month YYYY>.<e
   still wait for the scheduled worker.
 - **Clean-up runs first in every worker run.** Any `delivery_order` copy whose DO is
   no longer `acknowledged` (or no longer exists) is moved to the Drive trash and its
-  queue row deleted. A failed trash keeps the row for the next run.
+  queue row deleted. Any `payment_receipt` copy whose receipt is `rejected` is moved to
+  the Drive trash and its row marked `removed` (kept as the record). A failed trash
+  keeps the row for the next run.
 - **Backup schedule:** `drive-uploads.yml` calls `POST /api/cron/drive-uploads`
   (scheduled every 15 minutes, but GitHub often runs it only every few hours). It
   picks up anything still pending: failed immediate uploads, retries, and rows
@@ -1093,7 +1110,8 @@ XCMS/<store_code> <store_name>/Payment Receipts/<store_name> – <Month YYYY>.<e
 - DO details modal, the store page's delivery orders, and the store page's and the
   Commissions page's invoice rows show one of: **Open in Drive**, **Drive: pending**,
   **Drive: failed — retry**, or **Not in Drive — queue**.
-- Admin Payments page: the same status under each receipt's **View** link.
+- Admin Payments page: the same status under each confirmed receipt's **View** link;
+  **Drive: copied when approved** for receipts not confirmed yet.
 - Settings → General → **Google Drive copies** shows the pending / done / failed
   counts and the last five failures with their messages.
 
@@ -1136,8 +1154,8 @@ or ops manager) queues every **acknowledged** DO and every invoice created on or
   table, admin-only read). It must be applied before the worker or the status
   columns work. Payment receipts also need `20261116_drive_payment_receipts.sql`
   (widens the `kind` check).
-- Receipts are not part of the backfill. Use the **queue** link on each receipt in
-  Payments to copy an older one.
+- Receipts are not part of the backfill. Use the **queue** link on a confirmed receipt in
+  Payments to copy an older one (unconfirmed receipts are skipped).
 
 **Common failures**
 

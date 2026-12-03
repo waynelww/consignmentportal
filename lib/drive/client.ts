@@ -6,7 +6,7 @@ import type { DriveKind } from './layout'
 
 export interface DriveRow {
   record_id: string
-  status: 'pending' | 'done' | 'failed'
+  status: 'pending' | 'done' | 'failed' | 'removed'
   attempts: number
   last_error: string | null
   drive_url: string | null

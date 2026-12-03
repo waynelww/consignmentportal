@@ -12,7 +12,7 @@ import { generateDOPdf } from '@/lib/pdf/generate-do'
 import { generateStatementPdf } from '@/lib/pdf/generate-statement'
 import { BANK_SETTING_KEYS } from '@/lib/pdf/bank-details'
 import { assignInvoiceNo, formatInvoiceNo } from '@/lib/invoice-number'
-import { deliveryOrderCopyWanted, selectAll } from './queue'
+import { deliveryOrderCopyWanted, receiptCopyWanted, selectAll } from './queue'
 import {
   doFileName, invoiceFileName, receiptFileName, storeFolderName, subfolderFor, type DriveKind,
 } from './layout'
@@ -45,13 +45,16 @@ const RECEIPT_BUCKET = 'payment-receipts'
  * name uses the invoice's period (the month the payment is for). A re-upload
  * keeps the same payment_receipts row id, so the same Drive file is replaced.
  */
-export async function renderPaymentReceipt(svc: SupabaseClient, receiptId: string): Promise<RenderedFile> {
+export async function renderPaymentReceipt(svc: SupabaseClient, receiptId: string): Promise<RenderedFile | null> {
   const { data: r, error } = await svc
     .from('payment_receipts')
-    .select('id, store_id, commission_period_id, file_path, mime_type')
+    .select('id, store_id, commission_period_id, file_path, mime_type, status')
     .eq('id', receiptId)
     .single()
   if (error || !r) throw new Error('Payment receipt not found')
+  // Only confirmed (approved) payments are copied. A pending row for a receipt
+  // that is not confirmed is left alone (no attempt counted) and never uploaded.
+  if (!receiptCopyWanted(r.status as string)) return null
 
   const { data: p, error: pErr } = await svc
     .from('commission_periods')

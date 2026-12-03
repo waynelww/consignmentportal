@@ -7,10 +7,20 @@
  *           notified with a thank-you.
  * reject  → receipt 'rejected' with admin notes, period left unpaid, store
  *           notified so they can re-submit.
+ *
+ * Google Drive: a receipt is copied to Drive only here, on confirm (queued, then
+ * uploaded right after the response; the scheduled worker is the backup). A
+ * rejected receipt is never copied; an older copy of it is moved to the Drive
+ * trash right after the response (lib/drive/purge.ts), with the worker as backup.
  */
-import { type NextRequest } from 'next/server'
+import { after, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { queueOneDriveUpload } from '@/lib/drive/queue'
+import { uploadDriveAfterResponse } from '@/lib/drive/now'
+import { removeRejectedReceiptCopies } from '@/lib/drive/purge'
+
+export const maxDuration = 60 // room for the Google Drive step after the response
 
 const Schema = z.object({
   action: z.enum(['confirm', 'reject']),
@@ -21,6 +31,7 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ receiptId: string }> },
 ) {
+  const requestStartedAt = Date.now()
   const { receiptId } = await params
 
   const supabase = await createClient()
@@ -109,6 +120,11 @@ export async function POST(
       reference_type: 'commission_period',
       is_read: false,
     })
+
+    // Google Drive copy, now that the payment is approved. Test and inactive
+    // stores are skipped by the queue. Same file naming as before.
+    await queueOneDriveUpload(svc, 'payment_receipt', receiptId, receipt.store_id)
+    uploadDriveAfterResponse('payment_receipt', [receiptId], requestStartedAt)
   } else {
     await svc.from('notifications').insert({
       recipient_role: null,
@@ -119,6 +135,15 @@ export async function POST(
       reference_id: period.id,
       reference_type: 'commission_period',
       is_read: false,
+    })
+
+    // A rejected receipt never stays in Drive (older copies go to the trash).
+    after(async () => {
+      try {
+        await removeRejectedReceiptCopies(await createServiceClient(), [receiptId])
+      } catch (err) {
+        console.error('[drive-purge] rejected receipt left for the worker:', err instanceof Error ? err.message : err)
+      }
     })
   }
 

@@ -17,7 +17,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { driveFileUrl, driveRootFolderId, findOrCreateFolder, uploadOrReplaceFile } from '@/lib/google/drive'
 import { renderRecord } from './render'
 import { type DriveKind } from './layout'
-import { purgeUnwantedDeliveryOrderCopies, type PurgeResult } from './purge'
+import { purgeUnwantedDeliveryOrderCopies, removeRejectedReceiptCopies, type PurgeResult, type ReceiptPurgeResult } from './purge'
 
 export const BUDGET_MS = 40_000
 export const MAX_ATTEMPTS = 5
@@ -33,6 +33,7 @@ interface UploadRow {
 
 export interface WorkerResult {
   purge: PurgeResult | { error: string }
+  receipt_purge: ReceiptPurgeResult | { error: string }
   processed: number
   waiting: number     // delivery orders not signed yet: left pending
   done: number
@@ -68,7 +69,7 @@ type RowOutcome = 'waiting' | 'done' | 'superseded'
 /** Render and upload one pending row. Throws on any failure; the caller decides what to record. */
 async function uploadRow(svc: SupabaseClient, row: UploadRow, folderFor: FolderFor): Promise<RowOutcome> {
   const rendered = await renderRecord(svc, row.kind, row.record_id)
-  if (!rendered) return 'waiting' // not acknowledged: stays pending, no attempt counted
+  if (!rendered) return 'waiting' // DO not acknowledged / receipt not confirmed: stays pending, no attempt counted
   const folderId = await folderFor(rendered.folderName, rendered.subfolder)
   const fileId = await uploadOrReplaceFile({
     folderId,
@@ -107,6 +108,15 @@ export async function runDriveWorker(options: { budgetMs?: number } = {}): Promi
   } catch (err) {
     purge = { error: err instanceof Error ? err.message : 'purge failed' }
     console.error('[drive-purge]', purge.error)
+  }
+
+  // Rejected payment receipts never stay in Drive.
+  let receiptPurge: ReceiptPurgeResult | { error: string }
+  try {
+    receiptPurge = await removeRejectedReceiptCopies(svc)
+  } catch (err) {
+    receiptPurge = { error: err instanceof Error ? err.message : 'receipt purge failed' }
+    console.error('[drive-purge]', receiptPurge.error)
   }
 
   const { data: rows, error } = await svc
@@ -158,6 +168,7 @@ export async function runDriveWorker(options: { budgetMs?: number } = {}): Promi
 
   return {
     purge,
+    receipt_purge: receiptPurge,
     processed,
     waiting,
     done,
