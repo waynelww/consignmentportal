@@ -20,7 +20,7 @@ interface RegisterResult {
   prizes: GangPrize[]
   stats: MemberStats | null
   ticket: { ticket_no: number; draw_month: string } | null
-  first_timer: { freepair_code: string | null; lifetime_code: string | null } | null
+  first_timer: { freepair_code: string | null; lifetime_code: string | null; buy5_code: string | null } | null
 }
 
 // '2026-09' → 'SEPTEMBER'
@@ -30,10 +30,40 @@ function drawMonthLabel(drawMonth: string): string {
 }
 
 interface TicketListResult {
-  member: { name: string; lifetime_code: string | null }
+  member: {
+    name: string
+    lifetime_code: string | null
+    buy5_code: string | null
+    member_since: string | null
+  }
   draw_month: string
   tickets: { ticket_no: number; order_number: string; platform: string }[]
   pending_count: number
+  verified_count: number
+}
+
+// Gang status ladder — chops (verified orders) upgrade the badge.
+function tierFor(count: number): string {
+  if (count >= 10) return 'LEGEND'
+  if (count >= 5) return 'VIP'
+  if (count >= 3) return 'REGULAR'
+  return 'JOINED'
+}
+
+function tierProgress(count: number): ReactNode {
+  if (count >= 10) return <>You&apos;re a Xocks <b>LEGEND</b> 🏆</>
+  if (count >= 5) return <><b>{10 - count} more buy{10 - count > 1 ? 's' : ''}</b> → LEGEND</>
+  if (count >= 3) return <><b>{5 - count} more buy{5 - count > 1 ? 's' : ''}</b> → VIP · event invites unlock</>
+  return <><b>{3 - count} more buy{3 - count > 1 ? 's' : ''}</b> → REGULAR · early access unlocks</>
+}
+
+function Chop() {
+  return (
+    <svg viewBox="0 0 48 48" fill="none">
+      <circle cx="24" cy="24" r="20" stroke="#F4D75E" strokeWidth="3" />
+      <path d="M15 15L33 33M33 15L15 33" stroke="#F4D75E" strokeWidth="4" strokeLinecap="round" />
+    </svg>
+  )
 }
 
 function fmtTicketNo(n: number): string {
@@ -475,52 +505,89 @@ export function GangRegister({ initialPrizes }: { initialPrizes: GangPrize[] }) 
             {viewingTickets && ticketList && (
               <div className={styles.step}>
                 <div style={{ textAlign: 'center' }}>
-                  <p className={`${styles.eyebrow} ${styles.center}`}>
-                    {drawMonthLabel(ticketList.draw_month)} LUCKY DRAW
-                  </p>
-                  <h1 className={`${styles.stepTitle} ${styles.center}`}>
-                    Your Tickets 🎟️
-                  </h1>
-                  <p className={`${styles.stepSub} ${styles.center}`}>
-                    {ticketList.tickets.length
-                      ? <><b>{ticketList.tickets.length} ticket{ticketList.tickets.length > 1 ? 's' : ''}</b> in this month&apos;s draw.</>
-                      : <>No tickets yet — register an order to get your first.</>}
-                  </p>
-
-                  <div className={styles.miniTickets}>
-                    {ticketList.tickets.map((t) => (
-                      <div key={t.ticket_no} className={styles.miniTicket}>
-                        <span className={styles.miniNo}>{fmtTicketNo(t.ticket_no)}</span>
-                        <span className={styles.miniMeta}>
-                          {t.platform} · order ···{t.order_number.slice(-4)}
-                        </span>
-                      </div>
-                    ))}
+                  {/* v2 member wallet: one card, one coupon. */}
+                  <div className={styles.wcard}>
+                    <div className={styles.wcardTop}>
+                      <span className={styles.wcardLabel}>Xocks Gang</span>
+                      <span className={styles.wcardTier}>{tierFor(ticketList.verified_count)}</span>
+                    </div>
+                    <div className={styles.wcardName}>{ticketList.member.name}</div>
+                    <div className={styles.wcardPairs}>
+                      {ticketList.verified_count} order{ticketList.verified_count === 1 ? '' : 's'} with us
+                      {ticketList.member.member_since && (
+                        <> · since {new Date(ticketList.member.member_since).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })}</>
+                      )}
+                    </div>
+                    <div className={styles.wdots}>
+                      {[0, 1, 2, 3, 4].map((i) => (
+                        <div key={i} className={i < Math.min(ticketList.verified_count, 5) ? `${styles.wdot} ${styles.wdotOn}` : styles.wdot}>
+                          <span className={styles.wchop}><Chop /></span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className={styles.wcardFoot}>{tierProgress(ticketList.verified_count)}</div>
+                    <div className={styles.wcardHint}>each verified order = 1 chop · chops upgrade your status</div>
                   </div>
 
-                  {ticketList.pending_count > 0 && (
-                    <p className={styles.ticketExpiry}>
-                      ⏳ {ticketList.pending_count} order{ticketList.pending_count > 1 ? 's' : ''} verifying — more tickets coming.
-                    </p>
-                  )}
-
-                  {ticketList.member.lifetime_code && (
-                    <div className={styles.perkcard} style={{ textAlign: 'left' }}>
-                      <div className={styles.perkhead}>💛 Your lifetime code — 15% off every order</div>
-                      <div className={styles.perkcoderow}>
-                        <span className={styles.perkcode}>{ticketList.member.lifetime_code}</span>
-                        <button className={styles.perkcopy} onClick={() => copyPerkCode(ticketList.member.lifetime_code!)}>
-                          {perkCopied === ticketList.member.lifetime_code ? 'Copied ✓' : 'Copy code'}
+                  {ticketList.member.buy5_code && (
+                    <div className={styles.coupon}>
+                      <div className={styles.couponKicker}>Your member deal</div>
+                      <div className={styles.couponTitle}>BUY 5 FREE 1</div>
+                      <div className={styles.couponSub}>Add 6 pairs, cheapest one free</div>
+                      <div className={styles.couponCodeRow}>
+                        <span className={styles.couponCode}>{ticketList.member.buy5_code}</span>
+                        <button className={styles.couponCopy} onClick={() => copyPerkCode(ticketList.member.buy5_code!)}>
+                          {perkCopied === ticketList.member.buy5_code ? '✓' : 'Copy'}
                         </button>
                       </div>
-                      <a className={styles.redeemLink} href={redeemUrl(ticketList.member.lifetime_code)} target="_blank" rel="noopener noreferrer">
-                        REDEEM HERE →
+                      <div className={styles.couponShip}>🚚 Free shipping included</div>
+                      <a className={styles.couponBtn} href={redeemUrl(ticketList.member.buy5_code)} target="_blank" rel="noopener noreferrer">
+                        Use it on xocks.co →
                       </a>
                     </div>
                   )}
-                  <p className={styles.ticketExpiry}>
-                    Valid for {drawMonthLabel(ticketList.draw_month).toLowerCase()} only — resets monthly. Winners announced on WhatsApp; show this screen to claim.
-                  </p>
+
+                  {ticketList.member.lifetime_code && (
+                    <div className={styles.lifetimeRow}>
+                      <div className={styles.lifetimeTxt}>
+                        💛 15% off every order — <code>{ticketList.member.lifetime_code}</code>
+                      </div>
+                      <button className={styles.lifetimeCopy} onClick={() => copyPerkCode(ticketList.member.lifetime_code!)}>
+                        {perkCopied === ticketList.member.lifetime_code ? 'Copied ✓' : 'Copy'}
+                      </button>
+                    </div>
+                  )}
+
+                  <div className={styles.wsection}>
+                    <div className={styles.wsectionHead}>
+                      🎟️ {drawMonthLabel(ticketList.draw_month)} lucky draw
+                      {ticketList.tickets.length > 0 && <> — {ticketList.tickets.length} ticket{ticketList.tickets.length > 1 ? 's' : ''}</>}
+                    </div>
+                    {ticketList.tickets.length > 0 ? (
+                      <div className={styles.miniTickets}>
+                        {ticketList.tickets.map((t) => (
+                          <div key={t.ticket_no} className={styles.miniTicket}>
+                            <span className={styles.miniNo}>{fmtTicketNo(t.ticket_no)}</span>
+                            <span className={styles.miniMeta}>
+                              {t.platform} · order ···{t.order_number.slice(-4)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className={`${styles.stepSub} ${styles.center}`}>
+                        No tickets yet — register an order to get your first.
+                      </p>
+                    )}
+                    {ticketList.pending_count > 0 && (
+                      <p className={styles.ticketExpiry}>
+                        ⏳ {ticketList.pending_count} order{ticketList.pending_count > 1 ? 's' : ''} verifying — more tickets coming.
+                      </p>
+                    )}
+                    <p className={styles.ticketExpiry}>
+                      Valid for {drawMonthLabel(ticketList.draw_month).toLowerCase()} only — resets monthly. Winners announced on WhatsApp; show this screen to claim.
+                    </p>
+                  </div>
 
                   <div className={styles.btnrow} style={{ marginTop: 16 }}>
                     <button className={styles.btnPrimary} onClick={registerFromTicketView}>
@@ -713,7 +780,9 @@ export function GangRegister({ initialPrizes }: { initialPrizes: GangPrize[] }) 
                         <div className={styles.idcardName}>{result.member.name}</div>
                         <div className={styles.idcardId}>{maskPhone(phone.replace(/\D/g, ''))}</div>
                       </div>
-                      <div className={styles.idcardTier}>JOINED</div>
+                      <div className={styles.idcardTier}>
+                        {ticketList ? tierFor(ticketList.verified_count) : 'JOINED'}
+                      </div>
                     </div>
                     <div className={styles.idcardFoot}>
                       <div className={styles.idcardSince}>
@@ -779,6 +848,26 @@ export function GangRegister({ initialPrizes }: { initialPrizes: GangPrize[] }) 
                         <b>{STATUS_COPY.invalid.title}</b>
                         <span>{STATUS_COPY.invalid.desc}</span>
                       </div>
+                    </div>
+                  )}
+
+                  {/* The standing member deal — their reusable Buy 5 Free 1
+                      code, front and centre. */}
+                  {result.first_timer?.buy5_code && (
+                    <div className={styles.coupon}>
+                      <div className={styles.couponKicker}>Your member deal</div>
+                      <div className={styles.couponTitle}>BUY 5 FREE 1</div>
+                      <div className={styles.couponSub}>Add 6 pairs, cheapest one free</div>
+                      <div className={styles.couponCodeRow}>
+                        <span className={styles.couponCode}>{result.first_timer.buy5_code}</span>
+                        <button className={styles.couponCopy} onClick={() => copyPerkCode(result.first_timer!.buy5_code!)}>
+                          {perkCopied === result.first_timer.buy5_code ? '✓' : 'Copy'}
+                        </button>
+                      </div>
+                      <div className={styles.couponShip}>🚚 Free shipping included</div>
+                      <a className={styles.couponBtn} href={redeemUrl(result.first_timer.buy5_code)} target="_blank" rel="noopener noreferrer">
+                        Use it on xocks.co →
+                      </a>
                     </div>
                   )}
 
