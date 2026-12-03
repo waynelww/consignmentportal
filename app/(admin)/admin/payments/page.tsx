@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback, useMemo } from 'react'
 import {
   Wallet, CheckCircle2, XCircle, Loader2, Receipt, AlertTriangle,
-  FileText, Download, BadgeCheck, ArrowUpDown,
+  FileText, Download, BadgeCheck, ArrowUpDown, ExternalLink,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { createClient } from '@/lib/supabase/client'
@@ -219,8 +219,17 @@ export default function AdminPaymentsPage() {
     toast.success(`Downloading ${targets.length} invoice${targets.length > 1 ? 's' : ''}…`)
   }
 
-  const receiptIsImage = (r: PaymentReceipt | null | undefined) =>
-    !!r?.mime_type && r.mime_type.startsWith('image/')
+  // How the Verify Payment modal previews a receipt. The file route maps the
+  // stored mime_type to an allowlist (images / application/pdf, anything else
+  // is served as an attachment), so embedding these is safe. HEIC/HEIF can't
+  // render in <img> outside Safari, so those get the open-in-new-tab fallback.
+  const receiptPreviewKind = (r: PaymentReceipt | null | undefined): 'image' | 'pdf' | 'none' => {
+    const t = r?.mime_type?.toLowerCase() ?? ''
+    if (t === 'application/pdf') return 'pdf'
+    if (t === 'image/heic' || t === 'image/heif') return 'none'
+    if (t.startsWith('image/')) return 'image'
+    return 'none'
+  }
 
   const TABS: { key: Tab; label: string; count?: number }[] = [
     { key: 'unpaid',  label: 'Unpaid' },
@@ -460,13 +469,36 @@ export default function AdminPaymentsPage() {
                 <div className="space-y-3">
                   <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Uploaded Receipt</p>
                   <div className="border border-gray-200 rounded-lg overflow-hidden bg-gray-50">
-                    {receiptIsImage(reviewing.receipt) ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={`/api/payments/receipts/${reviewing.receipt.id}/file`} alt="Payment receipt" className="w-full max-h-[420px] object-contain" />
-                    ) : (
-                      <iframe src={`/api/payments/receipts/${reviewing.receipt.id}/file`} className="w-full h-[420px]" title="Payment receipt" sandbox="allow-same-origin" />
-                    )}
+                    {(() => {
+                      const fileUrl = `/api/payments/receipts/${reviewing.receipt.id}/file`
+                      const kind = receiptPreviewKind(reviewing.receipt)
+                      const fallback = (
+                        <div className="flex flex-col items-center justify-center gap-2 h-[200px] p-4 text-center text-sm text-gray-500">
+                          <p>Can&apos;t preview this file here.</p>
+                          <a href={fileUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-blue-600 hover:underline">
+                            Open in new tab <ExternalLink size={13} />
+                          </a>
+                        </div>
+                      )
+                      if (kind === 'image') {
+                        // eslint-disable-next-line @next/next/no-img-element
+                        return <img src={fileUrl} alt="Payment receipt" className="w-full max-h-[420px] object-contain" />
+                      }
+                      if (kind === 'pdf') {
+                        // <object>, not a sandboxed iframe: Chrome won't run its PDF viewer in a sandbox.
+                        return (
+                          <object data={fileUrl} type="application/pdf" className="w-full h-[420px]" aria-label="Payment receipt PDF">
+                            {fallback}
+                          </object>
+                        )
+                      }
+                      return fallback
+                    })()}
                   </div>
+                  <a href={`/api/payments/receipts/${reviewing.receipt.id}/file`} target="_blank" rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline">
+                    Open in new tab <ExternalLink size={12} />
+                  </a>
                   <div className="text-xs text-gray-500 space-y-1">
                     {reviewing.receipt.bank_reference && <p>Bank ref: <span className="font-mono font-semibold text-gray-700">{reviewing.receipt.bank_reference}</span></p>}
                     {reviewing.receipt.transfer_date && <p>Transfer date: {reviewing.receipt.transfer_date}</p>}
