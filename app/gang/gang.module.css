@@ -16,6 +16,9 @@
 
   position: relative;
   min-height: 100vh;
+  /* Brand look is beige/black/lemon in all conditions — never follow the
+     device's dark mode, and keep native form controls light too. */
+  color-scheme: light;
   color: var(--ink);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, system-ui, sans-serif;
   background:
@@ -23,15 +26,6 @@
     radial-gradient(ellipse 700px 420px at 100% 10%, color-mix(in srgb, var(--amber) 18%, transparent), transparent),
     var(--cream);
   overflow-x: hidden;
-}
-
-@media (prefers-color-scheme: dark) {
-  .page {
-    --cream: #191507; --creamDeep: #221D0C; --ink: #F5EEDE;
-    --brown: #D9C468; --brownDeep: #A8912F; --amber: #F7E074; --tierTop: #8E1F5B;
-    --stripe: #E86A3F; --ok: #6FAE6C; --line: rgba(245, 238, 222, 0.16);
-    --cardShadow: 0 1px 0 rgba(0, 0, 0, 0.4), 0 14px 32px -14px rgba(0, 0, 0, 0.6);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -66,10 +60,6 @@
 
 .brandbar { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 18px 20px 8px; position: relative; z-index: 2; animation: pop 0.6s cubic-bezier(.2, 1.4, .4, 1) both; }
 .brandLogoImg { height: 26px; width: auto; display: block; }
-
-@media (prefers-color-scheme: dark) {
-  .brandLogoImg { filter: invert(1); }
-}
 
 .urgency {
   margin: 10px 16px 6px; padding: 10px 14px; border-radius: 14px; position: relative; z-index: 2;
