@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback, useMemo } from 'react'
 import {
   Wallet, CheckCircle2, XCircle, Loader2, Receipt, AlertTriangle,
-  FileText, Download, BadgeCheck, ArrowUpDown, ExternalLink,
+  FileText, Download, BadgeCheck, ArrowUpDown, ExternalLink, Upload,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { createClient } from '@/lib/supabase/client'
@@ -11,11 +11,15 @@ import { formatCurrency, formatMonthYear, cn } from '@/lib/utils'
 import type { CommissionPeriod, PaymentReceipt } from '@/types'
 import DriveStatus from '@/components/drive/DriveStatus'
 import { useDriveRows } from '@/lib/drive/use-drive-rows'
+import { RECEIPT_ACCEPT, prepareReceiptFile } from '@/lib/receipts/prepare-file'
 
 interface Row extends CommissionPeriod {
   store?: { store_name: string; store_code: string } & CommissionPeriod['store']
   receipt?: PaymentReceipt | null
 }
+
+/** Who uploaded a receipt (profiles row), to tell store uploads from admin ones. */
+interface Uploader { full_name: string | null; role: string; store_id: string | null }
 
 type Tab    = 'unpaid' | 'review' | 'overdue' | 'paid' | 'all'
 type SortBy = 'period-desc' | 'period-asc' | 'amount-desc' | 'amount-asc' | 'store'
@@ -45,6 +49,16 @@ export default function AdminPaymentsPage() {
   const [adminNotes, setAdminNotes] = useState('')
   const [submitting, setSubmitting] = useState<'confirm' | 'reject' | null>(null)
 
+  // Upload a receipt on the store's behalf (admin / ops manager)
+  const [canUpload, setCanUpload] = useState(false)
+  const [uploaders, setUploaders] = useState<Map<string, Uploader>>(new Map())
+  const [uploadFor, setUploadFor] = useState<Row | null>(null)
+  const [uploadFile, setUploadFile] = useState<File | null>(null)
+  const [uploadBankRef, setUploadBankRef] = useState('')
+  const [uploadTransferDate, setUploadTransferDate] = useState('')
+  const [uploadNotes, setUploadNotes] = useState('')
+  const [uploading, setUploading] = useState(false)
+
   // Invoice PDF popup
   const [invoiceViewing, setInvoiceViewing] = useState<Row | null>(null)
 
@@ -60,7 +74,7 @@ export default function AdminPaymentsPage() {
 
   const now = getMYNow()
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<Row[] | null> => {
     setLoading(true)
     const supabase = createClient()
     const { data, error } = await supabase
@@ -68,13 +82,37 @@ export default function AdminPaymentsPage() {
       .select('*, store:stores(store_name, store_code), receipt:payment_receipts(*)')
       .order('period_year', { ascending: false })
       .order('period_month', { ascending: false })
-    if (error) { toast.error(`Failed to load: ${error.message}`); setLoading(false); return }
+    if (error) { toast.error(`Failed to load: ${error.message}`); setLoading(false); return null }
     const normalized = ((data as Row[]) ?? []).map((p) => ({
       ...p,
       receipt: Array.isArray(p.receipt) ? ((p.receipt[0] as PaymentReceipt) ?? null) : (p.receipt ?? null),
     }))
+    // Who uploaded each receipt, so admin uploads can be labelled.
+    const uploaderIds = [...new Set(normalized.map((r) => r.receipt?.uploaded_by).filter((id): id is string => !!id))]
+    const map = new Map<string, Uploader>()
+    if (uploaderIds.length > 0) {
+      const { data: people } = await supabase
+        .from('profiles')
+        .select('id, full_name, role, store_id')
+        .in('id', uploaderIds)
+      for (const p of (people ?? []) as (Uploader & { id: string })[]) map.set(p.id, p)
+    }
+    setUploaders(map)
     setRows(normalized)
     setLoading(false)
+    return normalized
+  }, [])
+
+  // Only admins and ops managers may upload on a store's behalf.
+  useEffect(() => {
+    (async () => {
+      const supabase = createClient()
+      const { data: auth } = await supabase.auth.getUser()
+      if (!auth.user) return
+      const { data: me } = await supabase.from('profiles').select('role').eq('id', auth.user.id).single()
+      const role = (me as { role?: string } | null)?.role
+      setCanUpload(role === 'super_admin' || role === 'ops_manager')
+    })()
   }, [])
 
   useEffect(() => { load() }, [load])
@@ -155,6 +193,48 @@ export default function AdminPaymentsPage() {
     const late = daysOverdue(r, now)
     if (late > 0 && Number(r.xocks_revenue) > 0) return { label: `LATE ${late}d`, classes: 'bg-red-600 text-white' }
     return { label: 'Awaiting payment', classes: 'bg-amber-100 text-amber-700' }
+  }
+
+  /** "Uploaded by <name> (admin)" when someone other than the store uploaded it, else null. */
+  function adminUploaderLabel(rc: PaymentReceipt | null | undefined): string | null {
+    if (!rc?.uploaded_by) return null
+    const u = uploaders.get(rc.uploaded_by)
+    if (!u) return null
+    if (u.role === 'store_owner' && u.store_id === rc.store_id) return null
+    return `Uploaded by ${u.full_name?.trim() || 'staff'} (admin)`
+  }
+
+  function openUpload(r: Row) {
+    if (r.receipt?.status === 'submitted' &&
+        !window.confirm(`${r.store?.store_name ?? 'This store'} already has a receipt waiting for review. Replace it?`)) return
+    setUploadFor(r); setUploadFile(null); setUploadBankRef(''); setUploadTransferDate(''); setUploadNotes('')
+  }
+
+  async function submitUpload() {
+    if (!uploadFor) return
+    if (!uploadFile) { toast.error('Choose a photo or PDF of the receipt'); return }
+    setUploading(true)
+    try {
+      let ready: File
+      try { ready = await prepareReceiptFile(uploadFile) }
+      catch (e) { toast.error(e instanceof Error ? e.message : 'Could not use this file'); return }
+      const form = new FormData()
+      form.append('file', ready)
+      form.append('period_id', uploadFor.id)
+      if (uploadBankRef.trim()) form.append('bank_reference', uploadBankRef.trim())
+      if (uploadTransferDate) form.append('transfer_date', uploadTransferDate)
+      if (uploadNotes.trim()) form.append('notes', uploadNotes.trim())
+      const res = await fetch('/api/payments/receipts', { method: 'POST', body: form })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) { toast.error(body.error ?? 'Upload failed'); return }
+      toast.success('Receipt uploaded — check the amount and confirm')
+      const periodId = uploadFor.id
+      setUploadFor(null)
+      // Open Verify Payment for this row straight away.
+      const fresh = await load()
+      const row = fresh?.find((x) => x.id === periodId)
+      if (row?.receipt) { setReviewing(row); setAdminNotes('') }
+    } finally { setUploading(false) }
   }
 
   async function review(action: 'confirm' | 'reject') {
@@ -396,6 +476,15 @@ export default function AdminPaymentsPage() {
                             className="text-xs text-blue-600 hover:underline inline-flex items-center gap-1">
                             <Receipt size={12} /> View
                           </a>
+                          {adminUploaderLabel(r.receipt) && (
+                            <span className="text-[11px] text-gray-500">{adminUploaderLabel(r.receipt)}</span>
+                          )}
+                          {canUpload && !isPaid(r) && r.receipt.status === 'rejected' && (
+                            <button onClick={() => openUpload(r)}
+                              className="text-xs text-gray-600 hover:text-gray-900 hover:underline inline-flex items-center gap-1">
+                              <Upload size={12} /> Replace receipt
+                            </button>
+                          )}
                           {rid && (
                             <DriveStatus
                               row={driveReceipts.rows.get(rid)}
@@ -404,6 +493,11 @@ export default function AdminPaymentsPage() {
                             />
                           )}
                         </div>
+                      ) : canUpload && !isPaid(r) ? (
+                        <button onClick={() => openUpload(r)}
+                          className="text-xs text-gray-600 hover:text-gray-900 hover:underline inline-flex items-center gap-1">
+                          <Upload size={12} /> Upload receipt
+                        </button>
                       ) : <span className="text-xs text-gray-300">—</span>}
                     </td>
                     <td className="px-4 py-3 text-right">
@@ -412,6 +506,12 @@ export default function AdminPaymentsPage() {
                           className="text-xs text-gray-500 hover:text-gray-900 inline-flex items-center gap-1 transition-colors">
                           <FileText size={12} /> Invoice
                         </button>
+                        {canUpload && !isPaid(r) && (
+                          <button onClick={() => openUpload(r)}
+                            className="text-xs px-3 py-1.5 border border-gray-200 text-gray-700 rounded-lg font-semibold hover:bg-gray-50 transition-colors inline-flex items-center gap-1 whitespace-nowrap">
+                            <Upload size={12} /> {r.receipt ? 'Replace receipt' : 'Upload receipt'}
+                          </button>
+                        )}
                         {needsReview(r) && (
                           <button onClick={() => { setReviewing(r); setAdminNotes('') }}
                             className="text-xs px-3 py-1.5 bg-[#0A0A0A] text-[#FFD700] rounded-lg font-semibold hover:bg-gray-800 transition-colors">
@@ -503,7 +603,8 @@ export default function AdminPaymentsPage() {
                     {reviewing.receipt.bank_reference && <p>Bank ref: <span className="font-mono font-semibold text-gray-700">{reviewing.receipt.bank_reference}</span></p>}
                     {reviewing.receipt.transfer_date && <p>Transfer date: {reviewing.receipt.transfer_date}</p>}
                     <p>Uploaded: {new Date(reviewing.receipt.created_at).toLocaleString('en-MY', { timeZone: 'Asia/Kuala_Lumpur' })}</p>
-                    {reviewing.receipt.store_notes && <p>Store notes: {reviewing.receipt.store_notes}</p>}
+                    {adminUploaderLabel(reviewing.receipt) && <p className="font-semibold text-gray-700">{adminUploaderLabel(reviewing.receipt)}</p>}
+                    {reviewing.receipt.store_notes && <p>{adminUploaderLabel(reviewing.receipt) ? 'Notes' : 'Store notes'}: {reviewing.receipt.store_notes}</p>}
                   </div>
                 </div>
                 <div className="space-y-4">
@@ -535,6 +636,46 @@ export default function AdminPaymentsPage() {
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Upload receipt on the store's behalf ──────────────────────────────── */}
+      {uploadFor && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm">
+            <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+              <h3 className="text-base font-semibold text-gray-900">{uploadFor.receipt ? 'Replace receipt' : 'Upload receipt'}</h3>
+              <button onClick={() => !uploading && setUploadFor(null)} className="text-gray-400 hover:text-gray-700"><XCircle size={18} /></button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div>
+                <p className="text-sm font-semibold text-gray-800">{uploadFor.store?.store_name}</p>
+                <p className="text-xs text-gray-400">{formatMonthYear(uploadFor.period_month, uploadFor.period_year)} · {uploadFor.store?.store_code} · expected <span className="font-semibold text-gray-700">{formatCurrency(uploadFor.xocks_revenue)}</span></p>
+              </div>
+              <p className="text-xs text-gray-500">For a slip the store sent on WhatsApp. It is saved as this store&apos;s receipt, marked as uploaded by you.</p>
+              <div>
+                <label className="text-xs font-medium text-gray-600 block mb-1">Receipt (photo or PDF)</label>
+                <input type="file" accept={RECEIPT_ACCEPT} onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
+                  className="w-full text-sm file:mr-3 file:px-3 file:py-1.5 file:rounded-lg file:border-0 file:bg-gray-100 file:text-gray-700 file:text-xs file:font-semibold" />
+              </div>
+              <input type="text" value={uploadBankRef} onChange={(e) => setUploadBankRef(e.target.value)} maxLength={100}
+                placeholder="Bank reference (optional)"
+                className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFD700]" />
+              <div>
+                <label className="text-xs font-medium text-gray-600 block mb-1">Transfer date (optional)</label>
+                <input type="date" value={uploadTransferDate} onChange={(e) => setUploadTransferDate(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFD700]" />
+              </div>
+              <textarea rows={2} value={uploadNotes} onChange={(e) => setUploadNotes(e.target.value)} maxLength={500}
+                placeholder="Notes (optional), e.g. sent by owner on WhatsApp 3 Dec"
+                className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFD700]" />
+              <button onClick={submitUpload} disabled={uploading || !uploadFile}
+                className="w-full py-2.5 rounded-xl bg-[#0A0A0A] text-[#FFD700] text-sm font-bold hover:bg-gray-800 disabled:opacity-50 flex items-center justify-center gap-2 transition-colors">
+                {uploading ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
+                Upload and verify
+              </button>
             </div>
           </div>
         </div>
