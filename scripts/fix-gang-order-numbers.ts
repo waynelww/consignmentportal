@@ -69,17 +69,21 @@ async function main() {
   }
   console.log(`gang_valid_orders: ${valid.length} rows — ${fixed} normalized, ${deleted} dirty duplicates removed`)
 
-  // ── 2. Clean gang_order_items ──────────────────────────────────────
+  // ── 2. Clean gang_order_items (table may not exist on live yet) ────
   type ItemRow = { id: string; order_number: string }
-  const items = await fetchAll<ItemRow>('gang_order_items', 'id, order_number')
-  let itemsFixed = 0
-  for (const r of items) {
-    const clean = normalizeOrderNumber(r.order_number)
-    if (clean === r.order_number) continue
-    const { error } = await sb.from('gang_order_items').update({ order_number: clean }).eq('id', r.id)
-    if (!error) itemsFixed++
+  try {
+    const items = await fetchAll<ItemRow>('gang_order_items', 'id, order_number')
+    let itemsFixed = 0
+    for (const r of items) {
+      const clean = normalizeOrderNumber(r.order_number)
+      if (clean === r.order_number) continue
+      const { error } = await sb.from('gang_order_items').update({ order_number: clean }).eq('id', r.id)
+      if (!error) itemsFixed++
+    }
+    console.log(`gang_order_items: ${itemsFixed} normalized`)
+  } catch (e) {
+    console.log(`gang_order_items: skipped (${e instanceof Error ? e.message : e})`)
   }
-  console.log(`gang_order_items: ${itemsFixed} normalized`)
 
   // ── 3. Clean PENDING submissions (customer-typed spaces/dashes) ────
   type SubRow = { id: string; order_number: string }
