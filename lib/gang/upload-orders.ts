@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { assignTickets } from './tickets'
 import { grantFirstTimerCodes } from './first-timer'
+import { normalizeOrderNumber } from './order-number'
 
 export interface UploadOrdersResult {
   uploaded: number
@@ -31,7 +32,7 @@ export async function uploadGangOrderNumbers(
 ): Promise<UploadOrdersResult> {
   const date = batchDate ?? new Date().toISOString().slice(0, 10)
   const rows = orderNumbers.map((o) => ({
-    order_number: o.order_number.trim(),
+    order_number: normalizeOrderNumber(o.order_number),
     platform: o.platform ?? null,
     batch_date: date,
   }))
@@ -48,12 +49,12 @@ export async function uploadGangOrderNumbers(
     const { error: delErr } = await supabase
       .from('gang_order_items')
       .delete()
-      .in('order_number', withItems.map((o) => o.order_number.trim()))
+      .in('order_number', withItems.map((o) => normalizeOrderNumber(o.order_number)))
     if (delErr) throw new Error(delErr.message)
 
     const itemRows = withItems.flatMap((o) =>
       (o.items ?? []).map((item) => ({
-        order_number: o.order_number.trim(),
+        order_number: normalizeOrderNumber(o.order_number),
         product_name: item.product_name.trim(),
         quantity: item.quantity,
       })),

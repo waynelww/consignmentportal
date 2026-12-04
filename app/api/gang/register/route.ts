@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { checkRateLimit, recordAttempt } from '@/lib/rate-limit'
 import { normalizePhone } from '@/lib/gang/phone'
+import { normalizeOrderNumber } from '@/lib/gang/order-number'
 import { getActivePrizes } from '@/lib/gang/prizes'
 import { getMemberStats } from '@/lib/gang/member-stats'
 import { assignTickets } from '@/lib/gang/tickets'
@@ -55,7 +56,7 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: 'Please complete your details first.' }, { status: 400 })
   }
 
-  const orderNumber = parsed.data.order_number.trim().replace(/^#/, '')
+  const orderNumber = normalizeOrderNumber(parsed.data.order_number)
 
   const { data: duplicate, error: dupErr } = await supabase
     .from('gang_order_submissions')
