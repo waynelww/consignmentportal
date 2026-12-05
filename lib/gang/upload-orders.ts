@@ -102,6 +102,25 @@ export async function uploadGangOrderNumbers(
     if (codes?.lifetime_code || codes?.freepair_code) perksGranted++
   }
 
+  // Self-heal: members verified on an earlier run whose grant failed then
+  // (Shopify hiccup, email/phone conflict) still have null code columns —
+  // retry a capped batch each upload so the backlog drains automatically.
+  const RETRY_CAP = 25
+  const { data: missingCodes } = await supabase
+    .from('gang_members')
+    .select('id')
+    .or('freepair_code.is.null,lifetime_code.is.null,buy5_code.is.null')
+  const attemptedThisRun = new Set(firstTimerIds)
+  const validMembers = new Set([...alreadyValidMembers, ...(matched ?? []).map((m) => m.member_id)])
+  const retryIds = (missingCodes ?? [])
+    .map((m) => m.id)
+    .filter((id) => validMembers.has(id) && !attemptedThisRun.has(id))
+    .slice(0, RETRY_CAP)
+  for (const memberId of retryIds) {
+    const codes = await grantFirstTimerCodes(supabase, memberId)
+    if (codes?.lifetime_code || codes?.freepair_code) perksGranted++
+  }
+
   return { uploaded: rows.length, matched: matched?.length ?? 0, stillPending: stillPending ?? 0, perksGranted }
 }
 

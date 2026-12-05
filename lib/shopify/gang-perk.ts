@@ -48,13 +48,7 @@ function splitName(name: string): { firstName: string; lastName: string } {
   return { firstName: parts[0] || name, lastName: parts.slice(1).join(' ') || '' }
 }
 
-export async function findOrCreateCustomerByPhone(
-  phone: string,
-  name: string,
-  email: string,
-): Promise<string> {
-  const e164 = toE164(phone)
-
+async function searchCustomer(query: string): Promise<string | null> {
   const searchData = await shopifyGraphQL<{
     customers: { nodes: { id: string }[] }
   }>(
@@ -63,13 +57,12 @@ export async function findOrCreateCustomerByPhone(
         nodes { id }
       }
     }`,
-    { query: `phone:${e164}` },
+    { query },
   )
+  return searchData.customers.nodes[0]?.id ?? null
+}
 
-  const existing = searchData.customers.nodes[0]
-  if (existing) return existing.id
-
-  const { firstName, lastName } = splitName(name)
+async function createCustomer(input: Record<string, unknown>): Promise<{ id: string | null; errors: string }> {
   const createData = await shopifyGraphQL<{
     customerCreate: { customer: { id: string } | null; userErrors: { field: string[]; message: string }[] }
   }>(
@@ -79,14 +72,43 @@ export async function findOrCreateCustomerByPhone(
         userErrors { field message }
       }
     }`,
-    { input: { phone: e164, email, firstName, lastName } },
+    { input },
   )
-
   const { customer, userErrors } = createData.customerCreate
-  if (userErrors.length || !customer) {
-    throw new Error(`customerCreate failed: ${userErrors.map((e) => e.message).join('; ') || 'no customer returned'}`)
+  return { id: customer?.id ?? null, errors: userErrors.map((e) => e.message).join('; ') }
+}
+
+export async function findOrCreateCustomerByPhone(
+  phone: string,
+  name: string,
+  email: string,
+): Promise<string> {
+  const e164 = toE164(phone)
+
+  const byPhone = await searchCustomer(`phone:${e164}`)
+  if (byPhone) return byPhone
+
+  // The member may already be a Shopify customer under this email with a
+  // different (or no) phone — creating would then fail with "Email has
+  // already been taken", so attach the perk to the existing profile.
+  const cleanEmail = email.trim().toLowerCase()
+  if (cleanEmail) {
+    const byEmail = await searchCustomer(`email:${JSON.stringify(cleanEmail)}`)
+    if (byEmail) return byEmail
   }
-  return customer.id
+
+  const { firstName, lastName } = splitName(name)
+  const first = await createCustomer({ phone: e164, email: cleanEmail || undefined, firstName, lastName })
+  if (first.id) return first.id
+
+  // Shopify rejects some real numbers ("Phone is invalid") — the discount
+  // codes only need a customer id, so create the profile without the phone.
+  if (/phone/i.test(first.errors)) {
+    const retry = await createCustomer({ email: cleanEmail || undefined, firstName, lastName })
+    if (retry.id) return retry.id
+    throw new Error(`customerCreate failed: ${retry.errors || 'no customer returned'}`)
+  }
+  throw new Error(`customerCreate failed: ${first.errors || 'no customer returned'}`)
 }
 
 export interface GangPerkConfig {

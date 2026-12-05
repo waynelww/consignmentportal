@@ -4,6 +4,10 @@ import { verifyBotAuth } from '@/lib/bot-auth'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { uploadGangOrderNumbers, closeOutGangOrders } from '@/lib/gang/upload-orders'
 
+// Matching plus the Shopify grant loop (fresh first-timers + retry batch)
+// can exceed the default function window on a big daily file.
+export const maxDuration = 120
+
 const UploadSchema = z.object({
   type: z.literal('upload'),
   orderNumbers: z
