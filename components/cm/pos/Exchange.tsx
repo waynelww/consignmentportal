@@ -14,6 +14,7 @@ import { exchangeProblem, isCmSock } from '@/lib/cm/writeoffs'
 import { PhotoCapture } from '@/components/photos/PhotoCapture'
 import type { Outcome } from './useCmSession'
 import { SkuPicker, type PickItem } from './SkuPicker'
+import { ReturnedPicker } from './ReturnedPicker'
 import { Banner, FullScreen, Stepper, TilePhoto, splitName } from './ui'
 
 type Input = Omit<ExchangePayload, 'client_id' | 'shift_id' | 'staff_id' | 'offline'>
@@ -115,12 +116,20 @@ export function Exchange({ zones, returnable, online, onBack, onSubmit }: {
         </button>
       </div>
 
-      {picking && (
+      {picking === 'returned' && (
+        <ReturnedPicker
+          title="What did the customer bring back?"
+          items={returnList}
+          exclude={new Set(given.map((l) => l.item.product_id))}
+          onPick={(i) => addLine('returned', i)}
+          onClose={() => setPicking(null)} />
+      )}
+      {picking === 'given' && (
         <SkuPicker
-          title={picking === 'returned' ? 'What did the customer bring back?' : 'What are you giving?'}
-          items={picking === 'returned' ? returnList : givable}
-          exclude={new Set((picking === 'returned' ? given : returned).map((l) => l.item.product_id))}
-          onPick={(i) => addLine(picking, i)}
+          title="What are you giving?"
+          items={givable}
+          exclude={new Set(returned.map((l) => l.item.product_id))}
+          onPick={(i) => addLine('given', i)}
           onClose={() => setPicking(null)} />
       )}
     </FullScreen>
