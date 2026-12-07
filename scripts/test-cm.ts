@@ -13,6 +13,7 @@ import { sumRm, toSen, fromSen, formatRm } from '../lib/cm/money'
 import { ptTiles, ptZones, ptBelowPar, ptHandover } from '../lib/cm/pt-view'
 import type { CmZone } from '../lib/cm/catalog'
 import { exchangeProblem, flagByShift, isCmSock, totalsBy, cmPhotoPath, writeoffReasonLabel } from '../lib/cm/writeoffs'
+import { colourName, isSinglePairSock, pickReturnable, returnType } from '../lib/cm/returnable'
 
 let passed = 0
 const ok = (label: string) => { passed++; console.log(`ok  ${label}`) }
@@ -209,6 +210,55 @@ const tiles = buildPosProducts([
   assert.equal(cmDbError('CM:SHORT_ZONE:back').error, 'Not enough on back')
   assert.doesNotMatch(short.error, /\d/, 'the PT never sees a stock number')
   ok('write-offs and exchanges: sock-only, 1-to-1 pairs, flags, totals, no numbers in refusals')
+}
+
+// ── Online exchange "Returned" list ─────────────────────────────────────────
+{
+  // Bundles, packs, sets and multi-pair SKUs are not single pairs.
+  for (const [name, sku] of [
+    ['Color Bundle', 'ABLUE'], ['Color Bundle', 'ABLUE9P'], ['Black & White Bundle - Clean White', 'A26X10'],
+    ['Hustler Pack - Classic Black', 'A27X3'], ['The Plain Series - Trial Bundle - Aqua Blue', 'TB6'],
+    ['Essential Socks Bundle', 'BUNDLE-ES-12'], ['Muslimah Socks Bundle', 'MB-NF1'],
+  ] as const) assert.equal(isSinglePairSock(name, sku), false, `${name} ${sku} is not a single pair`)
+  for (const [name, sku] of [
+    ['Plain Series - Ankle - Black', 'A27'], ['Plain Series - Ankle - Sunset Red', 'A5'],
+    ['Run Socks', 'Run-Black-Grey-1P'], ['Two-Tone Series - MX1 Shadow Flame', 'MX1'],
+  ] as const) assert.equal(isSinglePairSock(name, sku), true, `${name} ${sku} is a single pair`)
+
+  assert.equal(returnType('Plain Series - Ankle - Grey Black', 'A18', 'ankle'), 'Ankle')
+  assert.equal(returnType('Plain Series - Half - Black', 'H27', 'half'), 'Half')
+  assert.equal(returnType('Plain Series - Crew - Black', 'C27', 'crew'), 'Crew')
+  assert.equal(returnType('Plain Series - No Show Socks - Classic Black', 'V27', 'no_show'), 'No Show')
+  assert.equal(returnType('Plain Series - For Kids (4YO to 12 YO) - Aqua Blue', 'K1', 'kids'), 'Kids')
+  assert.equal(returnType('Xocks Muslimah Socks [100% Non See Through] - Classy Black', 'M6', 'muslimah'), 'Muslimah')
+  assert.equal(returnType('Raya Series - Corak Green', 'RAYACORALG', 'design'), 'Design')
+  assert.equal(returnType('Two-Tone Series - MX1 Shadow Flame', 'MX1', 'ankle'), 'Two-Tone')
+  assert.equal(returnType('Xocks Boom+ 2026', 'XOCKS-X-BOOM-2026', 'ankle'), 'Other')
+
+  assert.equal(colourName('Plain Series - Ankle - Grey Black'), 'Grey Black')
+  assert.equal(colourName('Ankle (Offline) - Blueple'), 'Blueple')
+  assert.equal(colourName('Two-Tone Series - MX1 Shadow Flame'), 'Shadow Flame')
+  assert.equal(colourName('Local Lagi Boom'), 'Local Lagi Boom')
+
+  // One tile per SKU code: the CM-listed product wins, else Plain Series; bundles,
+  // collabs and patches never appear; order is type then code.
+  const prods = [
+    { id: 'off', sku: 'A51', name: 'Ankle (Offline) - Bright Purple', image_url: null, category: 'ankle' },
+    { id: 'plain', sku: 'A51', name: 'Plain Series - Ankle - Bright Purple', image_url: null, category: 'ankle' },
+    { id: 'off2', sku: 'A52', name: 'Ankle (Offline) - Blueple', image_url: null, category: 'ankle' },
+    { id: 'plain2', sku: 'A52', name: 'Plain Series - Ankle - Blueple', image_url: null, category: 'ankle' },
+    { id: 'b1', sku: 'A27X10', name: 'Black & White Bundle - Classic Black', image_url: null, category: 'ankle' },
+    { id: 'c1', sku: 'C27', name: 'Plain Series - Crew - Classic Black', image_url: null, category: 'crew' },
+    { id: 'col', sku: 'AX1', name: 'Xocks x Luwis - Socks', image_url: null, category: 'ankle' },
+    { id: 'pt', sku: 'PATCHES', name: '(RM4) Per Patches', image_url: null, category: 'ankle' },
+    { id: 'm1', sku: 'M1', name: 'Xocks Muslimah Socks [100% Non See Through] - Light Beige', image_url: null, category: 'muslimah' },
+  ]
+  const out = pickReturnable(prods, new Set(['off2']))
+  assert.deepEqual(out.map((p) => p.id), ['plain', 'off2', 'c1', 'm1'], 'type order (Ankle, Crew, Muslimah), then code')
+  assert.equal(out.find((p) => p.sku === 'A52')?.id, 'off2', 'the product CM sells wins')
+  assert.equal(out.find((p) => p.sku === 'A51')?.id, 'plain', 'Plain Series wins when CM does not sell the other')
+  assert.equal(out.length, 4, 'one tile per SKU; bundles, collab and patches dropped')
+  ok('online exchange: single pairs only, one tile per colour code, grouped by type')
 }
 
 console.log(`\n${passed} CM checks passed`)
