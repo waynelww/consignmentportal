@@ -699,7 +699,7 @@ BEGIN
   SELECT * INTO v_settings FROM public.cm_settings WHERE id = 1 FOR UPDATE;
   v_shift := public.cm_open_shift_of(p_shift_id, p_staff_id);
 
-  SELECT COUNT(*) INTO v_active FROM public.cm_stock_zones WHERE active;
+  SELECT COUNT(*) INTO v_active FROM public.cm_stock_zones z JOIN public.products p ON p.id = z.product_id WHERE z.active AND p.is_active AND public.cm_is_eligible(p.name, p.sku);
   IF (SELECT COUNT(DISTINCT (i->>'product_id')) FROM jsonb_array_elements(COALESCE(p_display, '[]'::jsonb)) i)
      <> v_active THEN
     RAISE EXCEPTION 'CM:COUNT_INCOMPLETE:display';
@@ -725,7 +725,8 @@ BEGIN
     ORDER BY z.product_id, z.zone
   LOOP
     IF r.counted IS NULL OR r.counted < 0 THEN RAISE EXCEPTION 'CM:BAD_COUNT:%', r.product_id; END IF;
-    PERFORM 1 FROM public.cm_stock_zones WHERE product_id = r.product_id AND active FOR UPDATE;
+    PERFORM 1 FROM public.cm_stock_zones z JOIN public.products p ON p.id = z.product_id
+    WHERE z.product_id = r.product_id AND z.active AND p.is_active AND public.cm_is_eligible(p.name, p.sku) FOR UPDATE OF z;
     IF NOT FOUND THEN RAISE EXCEPTION 'CM:NOT_ON_LIST:%', r.product_id; END IF;
 
     SELECT CASE WHEN r.zone = 'display' THEN display_qty ELSE back_qty END INTO v_expected
@@ -793,6 +794,8 @@ DECLARE
   v_current INT;
 BEGIN
   IF length(btrim(COALESCE(p_reason, ''))) = 0 THEN RAISE EXCEPTION 'CM:REASON_REQUIRED:'; END IF;
+  SELECT * INTO v_settings FROM public.cm_settings WHERE id = 1 FOR UPDATE;
+  IF v_settings.baseline_at IS NULL THEN RAISE EXCEPTION 'CM:NOT_LIVE:'; END IF;
   IF p_zone NOT IN ('display', 'back') THEN RAISE EXCEPTION 'CM:BAD_ZONE:'; END IF;
   IF p_delta IS NULL OR p_delta = 0 THEN RAISE EXCEPTION 'CM:BAD_QTY:'; END IF;
   SELECT * INTO v_settings FROM public.cm_settings WHERE id = 1 FOR UPDATE;
@@ -851,7 +854,7 @@ BEGIN
   SELECT * INTO v_settings FROM public.cm_settings WHERE id = 1 FOR UPDATE;
   IF v_settings.baseline_at IS NOT NULL THEN RAISE EXCEPTION 'CM:BASELINE_DONE:'; END IF;
 
-  SELECT COUNT(*) INTO v_active FROM public.cm_stock_zones WHERE active;
+  SELECT COUNT(*) INTO v_active FROM public.cm_stock_zones z JOIN public.products p ON p.id = z.product_id WHERE z.active AND p.is_active AND public.cm_is_eligible(p.name, p.sku);
   IF (SELECT COUNT(DISTINCT (i->>'product_id')) FROM jsonb_array_elements(COALESCE(p_rows, '[]'::jsonb)) i) < v_active THEN
     RAISE EXCEPTION 'CM:COUNT_INCOMPLETE:opening';
   END IF;

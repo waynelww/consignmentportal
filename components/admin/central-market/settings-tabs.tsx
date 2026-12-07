@@ -1,0 +1,582 @@
+'use client'
+
+// The six Settings tabs for Central Market. Each tab loads its own data and reports
+// every failure from the API in a banner or toast.
+import { useState, type FormEvent } from 'react'
+import { toast } from 'sonner'
+import { Copy, KeyRound } from 'lucide-react'
+import {
+  BTN, BTN_DARK, BTN_LINE, Badge, Card, CsvLink, Empty, ErrorBanner, INPUT, TABLE_WRAP, TD, TH, cmFetch, fmtTime, rm, useCmData,
+} from './ui'
+import { DISCOUNT_PARAM_FIELDS, DISCOUNT_TYPES, type CmDiscountType } from '@/lib/cm/discount-rules'
+import { cn } from '@/lib/utils'
+
+// ─── Opening count ──────────────────────────────────────────────────────────
+
+interface OpeningRow {
+  product_id: string; sku: string; name: string; category: string; on_list: boolean
+  xcms_qty: number; display: number; back: number
+}
+
+export function OpeningTab() {
+  const { data, error, loading, reload } = useCmData<{ live: boolean; baseline_at: string | null; rows: OpeningRow[] }>('/api/admin/cm/opening')
+  const [draft, setDraft] = useState<Record<string, { display: string; back: string }>>({})
+  const [busy, setBusy] = useState(false)
+
+  if (loading && !data) return <div className="h-40 bg-gray-100 animate-pulse rounded-lg" />
+  if (!data) return <ErrorBanner message={error ?? 'Could not load the opening count'} />
+
+  const onList = data.rows.filter((r) => r.on_list)
+  const filled = onList.filter((r) => {
+    const d = draft[r.product_id]
+    return d && d.display.trim() !== '' && d.back.trim() !== ''
+  }).length
+  const allFilled = onList.length > 0 && filled === onList.length
+
+  function set(id: string, key: 'display' | 'back', value: string) {
+    setDraft((prev) => ({ ...prev, [id]: { display: prev[id]?.display ?? '', back: prev[id]?.back ?? '', [key]: value } }))
+  }
+
+  async function confirm() {
+    const rows = onList.map((r) => {
+      const d = draft[r.product_id]
+      return { product_id: r.product_id, display: Number(d.display), back: Number(d.back) }
+    })
+    if (rows.some((r) => !Number.isInteger(r.display) || !Number.isInteger(r.back) || r.display < 0 || r.back < 0)) {
+      toast.error('Every count must be a whole number, 0 or more')
+      return
+    }
+    if (!window.confirm(`Confirm the go-live opening count for ${rows.length} SKUs?\n\nThis runs ONCE. After it, PTs can sell and this count cannot be changed here.`)) return
+    setBusy(true)
+    try {
+      await cmFetch('/api/admin/cm/opening', { method: 'POST', body: JSON.stringify({ rows }) })
+      toast.success('Opening count confirmed. Central Market is live.')
+      setDraft({})
+      reload()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <ErrorBanner message={error} />
+      {data.live ? (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-sm px-4 py-3">
+          Go-live opening count confirmed {fmtTime(data.baseline_at)}. Central Market is live. Changes now go through Stock → Manual adjustment.
+        </div>
+      ) : (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 text-amber-800 text-sm px-4 py-3">
+          <p className="font-medium">Run this once, when the shop stock is counted.</p>
+          <p className="mt-1">Count every listed SKU into Display and Back. Confirming sets both zones and makes the shop live. It cannot be run again.</p>
+        </div>
+      )}
+
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <p className="text-sm text-gray-600">{data.live ? 'Opening counts as confirmed.' : `Counted ${filled} of ${onList.length} listed SKUs`}</p>
+        <div className="flex gap-2">
+          <CsvLink href="/api/admin/cm/opening?format=csv" />
+          {!data.live && (
+            <button onClick={confirm} disabled={!allFilled || busy} className={BTN_DARK}>
+              {busy ? 'Confirming…' : 'Confirm opening count'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className={TABLE_WRAP}>
+        <table className="min-w-full divide-y divide-gray-100">
+          <thead className="bg-gray-50">
+            <tr>
+              <th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>On list</th>
+              <th className={TH}>XCMS qty</th><th className={TH}>Display</th><th className={TH}>Back</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {data.rows.map((r) => {
+              const d = draft[r.product_id]
+              const editable = r.on_list && !data.live
+              return (
+                <tr key={r.product_id} className={cn(!r.on_list && 'text-gray-400')}>
+                  <td className={TD + ' font-medium'}>{r.sku}</td>
+                  <td className={TD}>{r.name}</td>
+                  <td className={TD}>{r.on_list ? 'Yes' : 'No'}</td>
+                  <td className={TD + ' tabular-nums'}>{r.xcms_qty}</td>
+                  <td className={TD}>
+                    {editable ? <CountInput value={d?.display ?? ''} onChange={(v) => set(r.product_id, 'display', v)} /> : <span className="tabular-nums">{data.live ? r.display : '—'}</span>}
+                  </td>
+                  <td className={TD}>
+                    {editable ? <CountInput value={d?.back ?? ''} onChange={(v) => set(r.product_id, 'back', v)} /> : <span className="tabular-nums">{data.live ? r.back : '—'}</span>}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+      {data.rows.length === 0 && <Empty>No products are set up for Central Market yet.</Empty>}
+    </div>
+  )
+}
+
+function CountInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return <input type="number" min={0} value={value} onChange={(e) => onChange(e.target.value)} className={cn(INPUT, 'w-24 tabular-nums')} />
+}
+
+// ─── SKU list ───────────────────────────────────────────────────────────────
+
+interface SkuRow { product_id: string; sku: string; name: string; category: string; selling_price: number; on_list: boolean }
+
+export function SkusTab() {
+  const { data, error, loading, reload } = useCmData<{ rows: SkuRow[] }>('/api/admin/cm/skus')
+  const [q, setQ] = useState('')
+  const [busy, setBusy] = useState<string | null>(null)
+
+  async function toggle(r: SkuRow) {
+    setBusy(r.product_id)
+    try {
+      await cmFetch('/api/admin/cm/skus', { method: 'POST', body: JSON.stringify({ product_id: r.product_id, on: !r.on_list }) })
+      toast.success(`${r.sku} ${r.on_list ? 'taken off' : 'put on'} the Central Market list`)
+      reload()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const rows = (data?.rows ?? []).filter((r) => !q || `${r.sku} ${r.name}`.toLowerCase().includes(q.toLowerCase()))
+
+  return (
+    <div className="space-y-4">
+      <ErrorBanner message={error} />
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search SKU or name" className={cn(INPUT, 'w-64')} />
+        <CsvLink href="/api/admin/cm/skus?format=csv" />
+      </div>
+      <p className="text-xs text-gray-500">Only active products that can be sold at Central Market are listed. Taking a SKU off keeps its stock so it still reconciles.</p>
+      {loading && !data ? <div className="h-40 bg-gray-100 animate-pulse rounded-lg" /> : (
+        <div className={TABLE_WRAP}>
+          <table className="min-w-full divide-y divide-gray-100">
+            <thead className="bg-gray-50"><tr>
+              <th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>Category</th><th className={TH}>Price</th><th className={TH}>On list</th>
+            </tr></thead>
+            <tbody className="divide-y divide-gray-100">
+              {rows.map((r) => (
+                <tr key={r.product_id}>
+                  <td className={TD + ' font-medium'}>{r.sku}</td>
+                  <td className={TD}>{r.name}</td>
+                  <td className={TD}>{r.category || '—'}</td>
+                  <td className={TD + ' tabular-nums'}>{rm(r.selling_price)}</td>
+                  <td className={TD}>
+                    <button onClick={() => toggle(r)} disabled={busy === r.product_id}
+                      className={cn(BTN, r.on_list ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-gray-100 text-gray-600 hover:bg-gray-200')}>
+                      {r.on_list ? 'On' : 'Off'}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {!loading && data && rows.length === 0 && <Empty>No SKUs match.</Empty>}
+    </div>
+  )
+}
+
+// ─── Par and defaults ───────────────────────────────────────────────────────
+
+interface StockRowLite { product_id: string; sku: string; name: string; on_list: boolean; display: number; par: number }
+
+export function ParTab() {
+  const settings = useCmData<{ default_float: number; default_par: number }>('/api/admin/cm/settings')
+  const stock = useCmData<{ rows: StockRowLite[] }>('/api/admin/cm/stock')
+  const [float, setFloat] = useState<string | null>(null)
+  const [par, setPar] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const floatValue = float ?? String(settings.data?.default_float ?? '')
+  const parValue = par ?? String(settings.data?.default_par ?? '')
+
+  async function saveDefaults(e: FormEvent) {
+    e.preventDefault()
+    const f = Number(floatValue)
+    const p = Number(parValue)
+    if (!(f >= 0) || !Number.isInteger(p) || p < 0) { toast.error('Float must be 0 or more and par a whole number'); return }
+    setBusy(true)
+    try {
+      await cmFetch('/api/admin/cm/settings', { method: 'PUT', body: JSON.stringify({ default_float: f, default_par: p }) })
+      toast.success('Defaults saved')
+      setFloat(null); setPar(null)
+      settings.reload()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function savePar(r: StockRowLite, value: string) {
+    const n = Number(value)
+    if (!Number.isInteger(n) || n < 0 || n > 999) { toast.error('Par must be a whole number from 0 to 999'); return }
+    try {
+      await cmFetch('/api/admin/cm/stock', { method: 'PATCH', body: JSON.stringify({ product_id: r.product_id, par: n }) })
+      toast.success(`Par for ${r.sku} saved`)
+      stock.reload()
+    } catch (err) {
+      toast.error((err as Error).message)
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <ErrorBanner message={settings.error ?? stock.error} />
+      <Card title="Defaults">
+        <form onSubmit={saveDefaults} className="flex items-end gap-4 flex-wrap">
+          <label className="text-xs text-gray-500">Default opening float (RM)
+            <input type="number" min={0} step="0.01" value={floatValue} onChange={(e) => setFloat(e.target.value)} className={cn(INPUT, 'block mt-1 w-36 tabular-nums')} />
+          </label>
+          <label className="text-xs text-gray-500">Default par for new SKUs
+            <input type="number" min={0} step={1} value={parValue} onChange={(e) => setPar(e.target.value)} className={cn(INPUT, 'block mt-1 w-28 tabular-nums')} />
+          </label>
+          <button type="submit" disabled={busy || settings.loading} className={BTN_DARK}>{busy ? 'Saving…' : 'Save defaults'}</button>
+        </form>
+        <p className="text-xs text-gray-500 mt-3">The float is the cash a PT starts the first shift of the day with. Later shifts use the counted cash from the shift before.</p>
+      </Card>
+
+      <Card title="Par per SKU" action={<CsvLink href="/api/admin/cm/stock?format=csv" />}>
+        <p className="text-xs text-gray-500 mb-3">Par is the display level a SKU should be refilled to. Set every SKU at once on the Stock page.</p>
+        {stock.loading && !stock.data ? <div className="h-32 bg-gray-100 animate-pulse rounded-lg" /> : (
+          <div className={TABLE_WRAP}>
+            <table className="min-w-full divide-y divide-gray-100">
+              <thead className="bg-gray-50"><tr>
+                <th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>Display</th><th className={TH}>Par</th>
+              </tr></thead>
+              <tbody className="divide-y divide-gray-100">
+                {(stock.data?.rows ?? []).filter((r) => r.on_list).map((r) => (
+                  <ParRow key={r.product_id} row={r} onSave={savePar} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  )
+}
+
+function ParRow({ row, onSave }: { row: StockRowLite; onSave: (r: StockRowLite, v: string) => void }) {
+  const [value, setValue] = useState(String(row.par))
+  const dirty = value !== String(row.par)
+  return (
+    <tr>
+      <td className={TD + ' font-medium'}>{row.sku}</td>
+      <td className={TD}>{row.name}</td>
+      <td className={TD + ' tabular-nums'}>{row.display}</td>
+      <td className={TD}>
+        <div className="flex items-center gap-1.5">
+          <input type="number" min={0} max={999} value={value} onChange={(e) => setValue(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && dirty) onSave(row, value) }} className={cn(INPUT, 'w-20 tabular-nums')} />
+          {dirty && <button onClick={() => onSave(row, value)} className={BTN_DARK}>Save</button>}
+        </div>
+      </td>
+    </tr>
+  )
+}
+
+// ─── Staff and PINs ─────────────────────────────────────────────────────────
+
+interface StaffRow { id: string; name: string; phone: string | null; active: boolean; has_pin: boolean }
+
+export function StaffTab() {
+  const { data, error, loading, reload } = useCmData<{ rows: StaffRow[] }>('/api/admin/cm/staff')
+  const [name, setName] = useState('')
+  const [phone, setPhone] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [shown, setShown] = useState<{ name: string; pin: string } | null>(null)
+
+  async function add(e: FormEvent) {
+    e.preventDefault()
+    if (!name.trim()) { toast.error('Name is required'); return }
+    setBusy(true)
+    try {
+      await cmFetch('/api/admin/cm/staff', { method: 'POST', body: JSON.stringify({ name: name.trim(), phone: phone.trim() || null }) })
+      toast.success(`${name.trim()} added. Reset their PIN to give them one.`)
+      setName(''); setPhone('')
+      reload()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function toggleActive(r: StaffRow) {
+    try {
+      await cmFetch('/api/admin/cm/staff', { method: 'PATCH', body: JSON.stringify({ id: r.id, active: !r.active }) })
+      reload()
+    } catch (err) {
+      toast.error((err as Error).message)
+    }
+  }
+
+  async function resetPin(r: StaffRow) {
+    if (!window.confirm(`Reset the PIN for ${r.name}? Their current PIN stops working straight away.`)) return
+    try {
+      const res = await cmFetch<{ pin: string }>('/api/admin/cm/staff/pin', { method: 'PUT', body: JSON.stringify({ staff_id: r.id }) })
+      setShown({ name: r.name, pin: res.pin })
+      reload()
+    } catch (err) {
+      toast.error((err as Error).message)
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <ErrorBanner message={error} />
+
+      {shown && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-5">
+          <p className="text-sm font-medium text-amber-900">New PIN for {shown.name}</p>
+          <p className="text-xs text-amber-800 mt-1">Shown once. Give it to them now, or write it down. It cannot be seen again; reset again if it is lost.</p>
+          <div className="mt-3 flex items-center gap-3">
+            <span className="font-mono text-3xl tracking-[0.3em] bg-white rounded-lg px-4 py-2 border border-amber-200">{shown.pin}</span>
+            <button onClick={() => { navigator.clipboard.writeText(shown.pin).then(() => toast.success('PIN copied'), () => toast.error('Could not copy. Write it down.')) }}
+              className={BTN_LINE}><Copy size={14} className="inline mr-1" />Copy</button>
+            <button onClick={() => setShown(null)} className={BTN_DARK}>Done</button>
+          </div>
+        </div>
+      )}
+
+      <Card title="PTs" action={<CsvLink href="/api/admin/cm/staff?format=csv" />}>
+        {loading && !data ? <div className="h-32 bg-gray-100 animate-pulse rounded-lg" /> :
+          !data || data.rows.length === 0 ? <Empty>No PTs yet. Add one below.</Empty> : (
+            <div className={TABLE_WRAP}>
+              <table className="min-w-full divide-y divide-gray-100">
+                <thead className="bg-gray-50"><tr>
+                  <th className={TH}>Name</th><th className={TH}>Phone</th><th className={TH}>PIN</th><th className={TH}>Active</th><th className={TH}></th>
+                </tr></thead>
+                <tbody className="divide-y divide-gray-100">
+                  {data.rows.map((r) => (
+                    <tr key={r.id} className={cn(!r.active && 'text-gray-400')}>
+                      <td className={TD + ' font-medium'}>{r.name}</td>
+                      <td className={TD}>{r.phone || '—'}</td>
+                      <td className={TD}>{r.has_pin ? <Badge tone="ok">Set</Badge> : <Badge tone="warn">No PIN</Badge>}</td>
+                      <td className={TD}>
+                        <button onClick={() => toggleActive(r)} className={cn(BTN, r.active ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-gray-100 text-gray-600 hover:bg-gray-200')}>
+                          {r.active ? 'Active' : 'Inactive'}
+                        </button>
+                      </td>
+                      <td className={TD}>
+                        <button onClick={() => resetPin(r)} className={BTN_LINE}><KeyRound size={13} className="inline mr-1" />Reset PIN</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+      </Card>
+
+      <Card title="Add a PT">
+        <form onSubmit={add} className="flex items-end gap-3 flex-wrap">
+          <label className="text-xs text-gray-500">Name
+            <input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} className={cn(INPUT, 'block mt-1 w-56')} />
+          </label>
+          <label className="text-xs text-gray-500">Phone (optional)
+            <input value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={30} className={cn(INPUT, 'block mt-1 w-44')} />
+          </label>
+          <button type="submit" disabled={busy} className={BTN_DARK}>{busy ? 'Adding…' : 'Add PT'}</button>
+        </form>
+      </Card>
+    </div>
+  )
+}
+
+// ─── Discounts ──────────────────────────────────────────────────────────────
+
+interface DiscountRow { id: string; label: string; type: CmDiscountType; params: Record<string, number>; active: boolean; sort: number }
+
+const TYPE_LABEL: Record<CmDiscountType, string> = {
+  free_cheapest: 'Free cheapest pair(s)',
+  percent: 'Percent off',
+  free_then_percent: 'Free pair(s), then percent off',
+  bundle_price: 'Bundle price',
+  group_percent: 'Percent off Design socks',
+  addon_free: 'Free with patches',
+  per_pair_off: 'RM off each pair',
+}
+
+function describe(type: CmDiscountType, p: Record<string, number>): string {
+  switch (type) {
+    case 'free_cheapest': return `Buy ${p.min_pairs}, ${p.free} free`
+    case 'percent': return `${p.pct}% off`
+    case 'free_then_percent': return `Buy ${p.min_pairs}, ${p.free} free, then ${p.pct}% off`
+    case 'bundle_price': return `${p.pairs} pairs for RM${p.price}`
+    case 'group_percent': return `${p.pct}% off Design socks`
+    case 'addon_free': return `${p.patches} patches, the cheapest free`
+    case 'per_pair_off': return `RM${p.amount} off each RM${p.unit_price} pair`
+  }
+}
+
+export function DiscountsTab() {
+  const { data, error, loading, reload } = useCmData<{ rows: DiscountRow[] }>('/api/admin/cm/discounts')
+  const [label, setLabel] = useState('')
+  const [type, setType] = useState<CmDiscountType>('percent')
+  const [params, setParams] = useState<Record<string, string>>({})
+  const [sort, setSort] = useState('0')
+  const [busy, setBusy] = useState(false)
+
+  const fields = DISCOUNT_PARAM_FIELDS[type]
+  const valueOf = (key: string, fallback: number) => params[key] ?? String(fallback)
+
+  async function add(e: FormEvent) {
+    e.preventDefault()
+    const body: Record<string, unknown> = {
+      label: label.trim(),
+      type,
+      params: Object.fromEntries(fields.map((f) => [f.key, Number(valueOf(f.key, f.defaultValue))])),
+      sort: Number(sort) || 0,
+      active: true,
+    }
+    setBusy(true)
+    try {
+      await cmFetch('/api/admin/cm/discounts', { method: 'POST', body: JSON.stringify(body) })
+      toast.success('Discount added')
+      setLabel(''); setParams({}); setSort('0')
+      reload()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function toggle(r: DiscountRow) {
+    try {
+      await cmFetch('/api/admin/cm/discounts', { method: 'PATCH', body: JSON.stringify({ id: r.id, active: !r.active }) })
+      reload()
+    } catch (err) {
+      toast.error((err as Error).message)
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <ErrorBanner message={error} />
+      <Card title="Discounts" action={<CsvLink href="/api/admin/cm/discounts?format=csv" />}>
+        <p className="text-xs text-gray-500 mb-3">One discount per sale, the PT picks it. Switch one off rather than deleting it.</p>
+        {loading && !data ? <div className="h-32 bg-gray-100 animate-pulse rounded-lg" /> :
+          !data || data.rows.length === 0 ? <Empty>No discounts yet.</Empty> : (
+            <div className={TABLE_WRAP}>
+              <table className="min-w-full divide-y divide-gray-100">
+                <thead className="bg-gray-50"><tr>
+                  <th className={TH}>Order</th><th className={TH}>Label</th><th className={TH}>Type</th><th className={TH}>Rule</th><th className={TH}>Active</th>
+                </tr></thead>
+                <tbody className="divide-y divide-gray-100">
+                  {data.rows.map((r) => (
+                    <tr key={r.id} className={cn(!r.active && 'text-gray-400')}>
+                      <td className={TD + ' tabular-nums'}>{r.sort}</td>
+                      <td className={TD + ' font-medium'}>{r.label}</td>
+                      <td className={TD}>{TYPE_LABEL[r.type] ?? r.type}</td>
+                      <td className={TD}>{describe(r.type, r.params)}</td>
+                      <td className={TD}>
+                        <button onClick={() => toggle(r)} className={cn(BTN, r.active ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-gray-100 text-gray-600 hover:bg-gray-200')}>
+                          {r.active ? 'On' : 'Off'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+      </Card>
+
+      <Card title="Add a discount">
+        <form onSubmit={add} className="grid gap-3 md:grid-cols-3">
+          <label className="text-xs text-gray-500">Label
+            <input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={60} className={cn(INPUT, 'block mt-1 w-full')} />
+          </label>
+          <label className="text-xs text-gray-500">Type
+            <select value={type} onChange={(e) => { setType(e.target.value as CmDiscountType); setParams({}) }} className={cn(INPUT, 'block mt-1 w-full')}>
+              {DISCOUNT_TYPES.map((t) => <option key={t} value={t}>{TYPE_LABEL[t]}</option>)}
+            </select>
+          </label>
+          <label className="text-xs text-gray-500">Order in the list
+            <input type="number" min={0} value={sort} onChange={(e) => setSort(e.target.value)} className={cn(INPUT, 'block mt-1 w-full tabular-nums')} />
+          </label>
+          {fields.map((f) => (
+            <label key={f.key} className="text-xs text-gray-500">{f.label}
+              <input type="number" min={0} step={f.step} value={valueOf(f.key, f.defaultValue)}
+                onChange={(e) => setParams((p) => ({ ...p, [f.key]: e.target.value }))}
+                className={cn(INPUT, 'block mt-1 w-full tabular-nums')} />
+            </label>
+          ))}
+          <div className="md:col-span-3">
+            <button type="submit" disabled={busy || !label.trim()} className={BTN_DARK}>{busy ? 'Adding…' : 'Add discount'}</button>
+          </div>
+        </form>
+      </Card>
+    </div>
+  )
+}
+
+// ─── Flags ──────────────────────────────────────────────────────────────────
+
+interface FlagRow { id: string; sale_no: number | null; business_day: string | null; sku: string; name: string; shortfall: number; created_at: string }
+
+export function FlagsTab() {
+  const { data, error, loading, reload } = useCmData<{ rows: FlagRow[] }>('/api/admin/cm/flags')
+  const [busy, setBusy] = useState<string | null>(null)
+
+  async function resolve(r: FlagRow) {
+    setBusy(r.id)
+    try {
+      await cmFetch('/api/admin/cm/flags', { method: 'POST', body: JSON.stringify({ id: r.id }) })
+      toast.success('Flag resolved')
+      reload()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <Card title="Open shortfalls from offline sales" action={<CsvLink href="/api/admin/cm/flags?format=csv" />}>
+      <p className="text-xs text-gray-500 mb-3">
+        A sale made offline ran past Display when it synced. The sale stands; check the shortfall with the PT, then resolve it.
+      </p>
+      <ErrorBanner message={error} />
+      {loading && !data ? <div className="h-24 bg-gray-100 animate-pulse rounded-lg" /> :
+        !data || data.rows.length === 0 ? <Empty>No open flags.</Empty> : (
+          <div className={TABLE_WRAP}>
+            <table className="min-w-full divide-y divide-gray-100">
+              <thead className="bg-gray-50"><tr>
+                <th className={TH}>Day</th><th className={TH}>Sale</th><th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>Shortfall</th><th className={TH}>Flagged</th><th className={TH}></th>
+              </tr></thead>
+              <tbody className="divide-y divide-gray-100">
+                {data.rows.map((r) => (
+                  <tr key={r.id}>
+                    <td className={TD}>{r.business_day ?? '—'}</td>
+                    <td className={TD + ' tabular-nums'}>{r.sale_no ? `#${r.sale_no}` : '—'}</td>
+                    <td className={TD + ' font-medium'}>{r.sku}</td>
+                    <td className={TD}>{r.name}</td>
+                    <td className={TD + ' tabular-nums text-red-600'}>{r.shortfall}</td>
+                    <td className={TD}>{fmtTime(r.created_at)}</td>
+                    <td className={TD}>
+                      <button onClick={() => resolve(r)} disabled={busy === r.id} className={BTN_DARK}>Resolve</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+    </Card>
+  )
+}
