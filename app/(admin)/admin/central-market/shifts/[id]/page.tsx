@@ -9,7 +9,10 @@ import {
 
 type Cls = 'ok' | 'missing' | 'likely_rung_wrong' | 'over' | null
 
+interface Member { staff_id: string; name: string; role: 'owner' | 'helper'; joined_at: string; left_at: string | null }
+
 interface Detail {
+  members: Member[]
   shift: {
     id: string; business_day: string; pt_name: string; status: 'open' | 'closed'; started_at: string; ended_at: string | null
     closing_day: boolean; first_of_day: boolean; opening_float: number
@@ -71,6 +74,31 @@ export default function CmShiftDetailPage() {
               <span>{data.shift.status === 'open' ? <Badge tone="warn">Open</Badge> : <Badge tone="neutral">Closed</Badge>}</span>
               {data.shift.first_of_day && <Badge tone="neutral">First shift of the day</Badge>}
               {data.shift.closing_day && <Badge tone="neutral">Closing day</Badge>}
+            </div>
+          </Card>
+
+          <Card title="PTs on this shift">
+            <p className="text-xs text-gray-500 mb-3">
+              Every PT on the shift carries its variance. Helpers joined at the handover and left when they logged out.
+            </p>
+            <div className={TABLE_WRAP}>
+              <table className="w-full text-sm">
+                <thead className="bg-gray-50">
+                  <tr>
+                    <th className={TH}>PT</th><th className={TH}>Role</th><th className={TH}>Joined</th><th className={TH}>Left</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {(data.members ?? []).map((m) => (
+                    <tr key={m.staff_id + m.joined_at}>
+                      <td className={TD}>{m.name}</td>
+                      <td className={TD}>{m.role === 'owner' ? <Badge tone="neutral">Owner</Badge> : <Badge tone="neutral">Helper</Badge>}</td>
+                      <td className={TD + ' tabular-nums'}>{fmtTime(m.joined_at)}</td>
+                      <td className={TD + ' tabular-nums'}>{m.left_at ? fmtTime(m.left_at) : <span className="text-gray-400">on shift</span>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </Card>
 

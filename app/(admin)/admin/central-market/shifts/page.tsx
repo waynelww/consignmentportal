@@ -10,6 +10,7 @@ import { cmBusinessDay } from '@/lib/cm/day'
 
 interface ShiftRow {
   id: string; business_day: string; pt_name: string; started_at: string; ended_at: string | null; status: 'open' | 'closed'
+  members: { name: string; role: 'owner' | 'helper'; joined_at: string; left_at: string | null }[]
   closing_day: boolean; first_of_day: boolean; sales_count: number; pairs: number; sales_total: number
   cash_expected: number | null; cash_counted: number | null; cash_variance: number | null
   card_expected: number | null; card_terminal_total: number | null; card_variance: number | null; qr_total: number | null
@@ -50,7 +51,14 @@ export default function CmShiftsPage() {
                 {data.shifts.map((s) => (
                   <tr key={s.id} className="hover:bg-gray-50">
                     <td className={TD}>{fmtDay(s.business_day)}{s.first_of_day && <span className="ml-1 text-[10px] text-gray-400">first</span>}</td>
-                    <td className={TD}>{s.pt_name}</td>
+                    <td className={TD}>
+                      {s.pt_name}
+                      {s.members.filter((m) => m.role === 'helper').map((m) => (
+                        <div key={m.name + m.joined_at} className="text-[11px] text-gray-500">
+                          + {m.name} helper {fmtTime(m.joined_at)}–{m.left_at ? fmtTime(m.left_at) : 'on shift'}
+                        </div>
+                      ))}
+                    </td>
                     <td className={TD}>{fmtTime(s.started_at)} – {s.ended_at ? fmtTime(s.ended_at) : 'open'}</td>
                     <td className={TD}>{s.status === 'open' ? <Badge tone="warn">Open</Badge> : <Badge tone="neutral">Closed</Badge>}</td>
                     <td className={TD + ' tabular-nums'}>{s.sales_count}</td>

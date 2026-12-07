@@ -27,20 +27,10 @@ export async function GET(req: NextRequest) {
   const open = (openRows ?? [])[0] as unknown as
     { id: string; staff_id: string; opening_float: number; started_at: string; business_day: string; cm_staff: { name: string } | null } | undefined
 
-  let handover: { shift_id: string; ended_at: string; display: { product_id: string; sku: string; name: string; counted: number }[] } | null = null
+  // The last handover: when it closed. Its counts are not sent to a PT (blind counts).
+  let handover: { shift_id: string; ended_at: string } | null = null
   const last = (lastClosed ?? [])[0]
-  if (last) {
-    const { data: counts } = await db.from('cm_shift_counts')
-      .select('product_id, counted, products(sku, name)')
-      .eq('shift_id', last.id).eq('zone', 'display')
-    handover = {
-      shift_id: last.id,
-      ended_at: last.ended_at,
-      display: ((counts ?? []) as unknown as { product_id: string; counted: number; products: { sku: string; name: string } }[])
-        .map((c) => ({ product_id: c.product_id, sku: c.products.sku, name: c.products.name, counted: c.counted }))
-        .sort((a, b) => a.sku.localeCompare(b.sku)),
-    }
-  }
+  if (last) handover = { shift_id: last.id, ended_at: last.ended_at }
 
   // Everyone on the open shift: the owner plus any helpers who have not logged out.
   let helpers: { staff_id: string; staff_name: string }[] = []

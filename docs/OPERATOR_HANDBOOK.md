@@ -1039,9 +1039,21 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   them carries that shift's variance. Summing rows across PTs double-counts a
   shift with helpers; use the per-shift view for totals.
 - **Handover counts (per shift):** the outgoing PT's blind count of DISPLAY
-  (every SKU, defaults to par). On the last shift of the day, BACK is counted too.
-  The expected number is never shown before submit. Then cash counted, and the
-  card terminal settlement total. QR is shown, not entered.
+  (every SKU, fields start blank). On the last shift of the day, BACK is counted
+  too. Then cash counted, and the card terminal settlement total. QR is shown,
+  not entered.
+- **Blind count (hard rule):** a PT's phone never receives a DISPLAY or BACK
+  quantity, an expected figure, or a par-based prefill. Specifically:
+  - `catalog` returns tiles with `in_stock` (yes/no), the SKU list without
+    quantities, and `below_par` (SKU, photo, the par top-up target). Par is the
+    target, not the stock on hand.
+  - `state` returns the last handover's close time only, not its counts.
+  - A sale or refill that the stock won't cover returns a message with no
+    numbers ("Not enough on display. Refill first.").
+  - The only figures a PT receives are the ones the handover response returns
+    after submit (variance, the result screen).
+  - `lib/cm/pt-view.ts` builds these shapes. `scripts/test-cm.ts` scans them for
+    quantity keys and fails if one appears. Admin pages keep the full numbers.
   - Cash expected = opening float + non-voided cash sales in the shift.
   - Card expected = non-voided card sales in the shift; compared with the
     terminal total.
@@ -1075,17 +1087,13 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   in the scratch Postgres, all checks pass), API routes above, shared transfer
   check, admin shift members and variance attribution, `tsc` (no CM errors; 17
   pre-existing errors remain), `next build` passes.
-- **Not finished:** the PT **handover screen** (outgoing blind count and incoming
-  agree/flag/recount in one sitting). Until it is built, `/cm` can open the first
-  shift of the day but cannot run a handover, and a mid-day end shows a message
-  rather than sending. The admin shift page shows members in the API response but
-  not yet on screen. Sign-in, sales, sync and offline have not been tested against
-  a live database.
-- **Known gaps:** `/api/cm/catalog` and `/api/cm/state` carry the expected display
-  and back counts in their payloads (the blind count does not show them, but
-  they're visible in the network response; move them behind the handover before
-  go-live). No endpoint lists today's sales across phones, so the void list shows
-  only this phone's sales. `today.qr` is the day's total, not the shift's.
+- **Admin members:** the shifts list and the shift detail page show owner and
+  helpers with join and leave times, and the shifts CSV has a `members` column.
+- **Not verified:** sign-in, sales, sync, handover and offline have not been run
+  against a live database or in a browser. Only the pure rules and the SQL
+  scenario have been checked.
+- **Known gaps:** No endpoint lists today's sales across phones, so the void list
+  shows only this phone's sales. `today.qr` is the day's total, not the shift's.
 
 ### Money
 

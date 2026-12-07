@@ -6,6 +6,8 @@ import { parseRange } from '@/lib/cm/range'
 import { groupBy, summariseShift, type CountRow, type SaleRow, type ShiftRow } from '@/lib/cm/shift-report'
 
 type StaffEmbed = { name: string } | { name: string }[] | null
+// Everyone on the shift: the owner and every helper, with when they joined and left.
+type Member = { name: string; role: 'owner' | 'helper'; joined_at: string; left_at: string | null }
 const staffName = (s: StaffEmbed) => (Array.isArray(s) ? s[0]?.name ?? '' : s?.name ?? '')
 
 export async function GET(request: NextRequest) {
@@ -47,7 +49,28 @@ export async function GET(request: NextRequest) {
         .order('zone')
         .range(a, b))
 
-    const shiftRows: ShiftRow[] = shifts.map((s) => ({
+    const memberRows = await fetchAll<Record<string, unknown>>((a, b) =>
+      db.from('cm_shift_staff')
+        .select('shift_id, staff_id, role, joined_at, left_at, cm_staff(name), cm_shifts!inner(business_day)')
+        .gte('cm_shifts.business_day', from)
+        .lte('cm_shifts.business_day', to)
+        .order('shift_id')
+        .order('joined_at')
+        .order('staff_id')
+        .range(a, b))
+    const membersOf = groupBy(
+      memberRows.map((m) => ({
+        shift_id: m.shift_id as string,
+        name: staffName(m.cm_staff as StaffEmbed),
+        role: m.role as 'owner' | 'helper',
+        joined_at: m.joined_at as string,
+        left_at: (m.left_at as string | null) ?? null,
+      })),
+      (m) => m.shift_id,
+    )
+
+    const shiftRows: (ShiftRow & { members: Member[] })[] = shifts.map((s) => ({
+      members: (membersOf.get(s.id as string) ?? []).map(({ name, role, joined_at, left_at }) => ({ name, role, joined_at, left_at })),
       id: s.id as string,
       business_day: s.business_day as string,
       pt_name: staffName(s.cm_staff as StaffEmbed),
@@ -98,6 +121,7 @@ export async function GET(request: NextRequest) {
         id: shift.id,
         business_day: shift.business_day,
         pt_name: shift.pt_name,
+        members: shift.members,
         started_at: shift.started_at,
         ended_at: shift.ended_at,
         status: shift.status,
@@ -123,11 +147,13 @@ export async function GET(request: NextRequest) {
     if (wantsCsv(sp)) {
       const n = (v: number | null) => v ?? ''
       return csvDownload(`cm-shifts-${from}-to-${to}`,
-        ['id', 'business_day', 'pt_name', 'started_at', 'ended_at', 'status', 'closing_day', 'first_of_day',
+        ['id', 'business_day', 'pt_name', 'members', 'started_at', 'ended_at', 'status', 'closing_day', 'first_of_day',
           'sales_count', 'pairs', 'sales_total', 'cash_expected', 'cash_counted', 'cash_variance',
           'card_expected', 'card_terminal_total', 'card_variance', 'qr_total', 'missing_pairs',
           'likely_rung_wrong', 'over_count', 'handover_disputed'],
-        rows.map((r) => [r.id, r.business_day, r.pt_name, r.started_at, r.ended_at, r.status,
+        rows.map((r) => [r.id, r.business_day, r.pt_name,
+          r.members.map((m) => `${m.name} (${m.role}, joined ${m.joined_at}${m.left_at ? `, left ${m.left_at}` : ''})`).join('; '),
+          r.started_at, r.ended_at, r.status,
           r.closing_day, r.first_of_day, r.sales_count, r.pairs, r.sales_total, n(r.cash_expected),
           n(r.cash_counted), n(r.cash_variance), n(r.card_expected), n(r.card_terminal_total),
           n(r.card_variance), n(r.qr_total), r.missing_pairs, r.likely_rung_wrong, r.over_count,

@@ -10,6 +10,8 @@ import { isCmEligible } from '../lib/cm/eligibility'
 import { toCsv } from '../lib/cm/csv'
 import { buildShareText, whatsappUrl } from '../lib/cm/share'
 import { sumRm, toSen, fromSen, formatRm } from '../lib/cm/money'
+import { ptTiles, ptZones, ptBelowPar, ptHandover } from '../lib/cm/pt-view'
+import type { CmZone } from '../lib/cm/catalog'
 
 let passed = 0
 const ok = (label: string) => { passed++; console.log(`ok  ${label}`) }
@@ -106,7 +108,7 @@ const tiles = buildPosProducts([
 
 // ── Error mapping ───────────────────────────────────────────────────────────
 {
-  assert.deepEqual(cmDbError('CM:SHORT_DISPLAY:A18:2'), { status: 409, error: 'Not enough on display for A18 (only 2 left).' })
+  assert.deepEqual(cmDbError('CM:SHORT_DISPLAY:A18:2'), { status: 409, error: 'Not enough on display. Refill first.' })
   assert.equal(cmDbError('CM:NOT_LIVE:').status, 409)
   assert.equal(cmDbError('CM:REASON_REQUIRED:').status, 400)
   assert.equal(cmDbError('some other failure').status, 500)
@@ -139,6 +141,42 @@ const tiles = buildPosProducts([
   assert.ok(cash.includes('cash short RM10.00'))
   assert.ok(whatsappUrl('hi there').startsWith('https://wa.me/?text=hi%20there'), 'no phone number in the link')
   ok('WhatsApp text has no phone number and shows the cash result')
+}
+
+
+// ── Blind count: nothing a PT can receive carries a quantity ───────────────
+{
+  // Keys that would reveal DISPLAY/BACK/expected stock. `par` is allowed only in below_par.
+  const FORBIDDEN = new Set(['display', 'back', 'left', 'display_qty', 'back_qty', 'par_display', 'expected', 'counted', 'variance', 'stock', 'par'])
+  const leaks = (v: unknown, path = '$'): string[] => {
+    if (Array.isArray(v)) return v.flatMap((x, i) => leaks(x, `${path}[${i}]`))
+    if (v && typeof v === 'object') {
+      return Object.entries(v).flatMap(([k, x]) => [
+        ...(FORBIDDEN.has(k) ? [`${path}.${k}`] : []),
+        ...leaks(x, `${path}.${k}`),
+      ])
+    }
+    return []
+  }
+  const z = (sku: string, name: string, display: number, back: number, par: number): CmZone => ({
+    product_id: `id-${sku}`, sku, name, category: 'ankle', price: 12.9, image_url: null, barcode: null,
+    active: true, display, back, par,
+  })
+  const zones: CmZone[] = [z('A18', 'Plain Series - Grey', 3, 7, 6), z('A19', 'Plain Series - Red', 6, 0, 6)]
+  const tilesPt = ptTiles(tiles)
+  const zonesPt = ptZones(zones)
+  assert.deepEqual(leaks({ tiles: tilesPt, zones: zonesPt, handover: ptHandover({ shift_id: 's', ended_at: 'x' }) }), [],
+    'PT catalog and handover contain no quantity fields')
+  assert.equal(tilesPt.find((t) => t.sku === 'A18')!.in_stock, true)
+  assert.equal(tilesPt.find((t) => t.sku === 'PATCHES' || t.is_patch)!.in_stock, true, 'patches are always in stock')
+  assert.equal(tilesPt.find((t) => t.sku === 'A19')!.in_stock, false, 'A19 has no DISPLAY stock in this fixture')
+  assert.equal(ptTiles(buildPosProducts([{ product: raw('a', 'A18', 'Plain Series - Grey', 12.9), qty: 0 }], patch))
+    .find((t) => t.sku === 'A18')!.in_stock, false, 'no DISPLAY stock = sold out, shown without a number')
+  assert.deepEqual(ptBelowPar(zones), [{ product_id: 'id-A18', sku: 'A18', name: 'Plain Series - Grey', image_url: null, par: 6 }],
+    'below par lists the SKU and its top-up target, not the stock on hand')
+  assert.equal(leaks(ptBelowPar(zones).map(({ par: _p, ...r }) => r)).length, 0)
+  assert.deepEqual(ptHandover({ shift_id: 's1', ended_at: 'e' }), { shift_id: 's1', ended_at: 'e' })
+  ok('PT catalog, below-par list and handover carry no DISPLAY/BACK/expected quantities')
 }
 
 console.log(`\n${passed} CM checks passed`)
