@@ -77,6 +77,10 @@ env vars. Key names: `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`,
     always returns 200 to avoid Shopify retry storms.
 11. **Verify on the deployed site, not just locally** — several past bugs
     only appeared under Vercel's limits.
+12. **Never touch Office (HQ) stock.** Office is backup stock only. Nothing we
+    build may read or change Office quantities: no code path may add to, take
+    from, or check Office stock. Movements into and out of a sales location
+    (events, Central Market) go from NULL or to NULL, never through Office.
 
 ## WhatsApp (Cloud API)
 
@@ -998,6 +1002,15 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   `cm_location_sync` puts any change to the CM location that CM code did not make
   into **BACK**, and refuses a change that would take BACK below 0 (so a CM → Office
   move can never take Display stock).
+- **Add / Remove stock (admin, Central Market → Stock):** the paste list uses the
+  shared StockListReader. **Add** = from NULL to the CM location, reason `CM stock
+  added`; it lands in BACK through `cm_location_sync`. **Remove** = from the CM
+  location to NULL, reason required, refused if BACK is short (`transferStock` checks
+  BACK first). Both go through `transferStock` (`lib/cm/stock-move.ts`), never through
+  Office. Refused until the go-live count is confirmed, and only for SKUs on the list.
+- **Stock added report** (`/api/admin/cm/stock/received`, page title "Stock added"):
+  lists the CM add and remove rows plus the old Office → CM transfers, each with a
+  Type column. It reads Office history only; it changes nothing.
 - **DELETE on the CM location row** is treated as quantity → 0, with the same
   BACK guard (so it fails if BACK holds stock). Nothing can silently drop CM stock.
 - **CM → Office transfers** (`lib/inventory/transfer-stock.ts`) check CM BACK first
