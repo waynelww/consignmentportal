@@ -381,7 +381,7 @@ export function useCmSession() {
       return { ok: false, message: 'Sign in again to start the shift.' }
     }
     return { ok: false, message: r.error }
-  }, [syncNow, refreshState, setNet])
+  }, [me, state, syncNow, refreshState, setNet])
 
   const retryItem = useCallback(async (id: string) => {
     await requeue(id)
