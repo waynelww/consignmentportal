@@ -5,7 +5,7 @@
 // the colour code and the colour name. Never shows a stock figure.
 import { useMemo, useState } from 'react'
 import { Search, X } from 'lucide-react'
-import { RETURN_TYPES, colourName, returnType, type ReturnType } from '@/lib/cm/returnable'
+import { RETURN_TYPES, colourName, returnGroup, type ReturnType } from '@/lib/cm/returnable'
 import { Sheet, TilePhoto } from './ui'
 import type { PickItem } from './SkuPicker'
 
@@ -25,7 +25,8 @@ export function ReturnedPicker({ title, items, exclude, onPick, onClose }: {
       if (exclude?.has(item.product_id)) continue
       const colour = colourName(item.name)
       if (t && !item.sku.toLowerCase().includes(t) && !colour.toLowerCase().includes(t)) continue
-      const type = returnType(item.name, item.sku, item.category)
+      const type = returnGroup(item.name, item.sku, item.category)
+      if (!type) continue // not on the Returned list
       byType.set(type, [...(byType.get(type) ?? []), { item, colour }])
     }
     return RETURN_TYPES
