@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { AlertTriangle } from 'lucide-react'
+import { TillLinkCard } from '@/components/admin/central-market/till-link-card'
 import {
   Card, CmNav, CsvLink, Empty, ErrorBanner, Stat, TABLE_WRAP, TD, TH, fmtDay, fmtTime, rm, useCmData,
 } from '@/components/admin/central-market/ui'
@@ -27,6 +28,8 @@ export default function CentralMarketOverviewPage() {
       </div>
 
       <ErrorBanner message={error} />
+
+      <TillLinkCard />
 
       {data && !data.live && (
         <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">

@@ -4,6 +4,7 @@
 // every failure from the API in a banner or toast.
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
+import { TillLinkCard } from '@/components/admin/central-market/till-link-card'
 import { Copy, KeyRound } from 'lucide-react'
 import {
   BTN, BTN_DARK, BTN_LINE, Badge, Card, CsvLink, Empty, ErrorBanner, INPUT, TABLE_WRAP, TD, TH, cmFetch, fmtTime, rm, useCmData,
@@ -351,6 +352,8 @@ export function StaffTab() {
   return (
     <div className="space-y-6">
       <ErrorBanner message={error} />
+
+      <TillLinkCard />
 
       {shown && (
         <div className="rounded-xl border border-amber-300 bg-amber-50 p-5">
