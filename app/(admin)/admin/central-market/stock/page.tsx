@@ -6,6 +6,7 @@ import {
   BTN_DARK, Card, CmNav, CsvLink, DateRange, Empty, ErrorBanner, INPUT, TABLE_WRAP, TD, TH, cmFetch, fmtTime,
   qs, useCmData,
 } from '@/components/admin/central-market/ui'
+import { CmStockMove } from '@/components/admin/central-market/stock-move'
 import { cmBusinessDay } from '@/lib/cm/day'
 import { cn } from '@/lib/utils'
 
@@ -15,7 +16,13 @@ interface StockRow {
   par: number; below_par_qty: number | null
 }
 interface Refill { id: string; date: string; created_at: string; staff: string; sku: string; name: string; qty: number }
-interface Received { id: string; date: string; sku: string; name: string; qty: number; reason: string }
+interface Added { id: string; date: string; type: 'office' | 'added' | 'removed'; sku: string; name: string; qty: number; reason: string }
+
+const ADDED_TYPE_LABEL: Record<Added['type'], string> = {
+  office: 'Office → CM',
+  added: 'CM added',
+  removed: 'CM removed',
+}
 
 export default function CmStockPage() {
   const stock = useCmData<{ live: boolean; rows: StockRow[] }>('/api/admin/cm/stock')
@@ -58,10 +65,14 @@ export default function CmStockPage() {
         )}
       </Card>
 
+      <CmStockMove
+        products={listed.map((r) => ({ id: r.product_id, sku: r.sku, name: r.name, back: r.back }))}
+        onDone={stock.reload} />
+
       <AdjustForm products={listed} onDone={stock.reload} />
 
       <RefillHistory />
-      <ReceivedFromOffice />
+      <StockAdded />
     </div>
   )
 }
@@ -241,25 +252,29 @@ function RefillHistory() {
   )
 }
 
-function ReceivedFromOffice() {
+function StockAdded() {
   const today = cmBusinessDay()
   const [range, setRange] = useState({ from: today, to: today })
-  const { data, error, loading } = useCmData<{ rows: Received[] }>(`/api/admin/cm/stock/received${qs(range)}`)
+  const { data, error, loading } = useCmData<{ rows: Added[] }>(`/api/admin/cm/stock/received${qs(range)}`)
   return (
-    <Card title="Stock received from Office" action={<CsvLink href={`/api/admin/cm/stock/received${qs({ ...range, format: 'csv' })}`} />}>
+    <Card title="Stock added" action={<CsvLink href={`/api/admin/cm/stock/received${qs({ ...range, format: 'csv' })}`} />}>
+      <p className="text-xs text-gray-500 mb-4">
+        Pairs added to or removed from the Central Market location in this range, plus the old Office → CM transfers for history.
+      </p>
       <div className="mb-4"><DateRange from={range.from} to={range.to} onChange={setRange} /></div>
       <ErrorBanner message={error} />
       {loading && !data ? <div className="h-24 bg-gray-100 animate-pulse rounded-lg" /> :
-        !data || data.rows.length === 0 ? <Empty>Nothing was moved from Office in this range.</Empty> : (
+        !data || data.rows.length === 0 ? <Empty>Nothing was added or removed in this range.</Empty> : (
           <div className={TABLE_WRAP}>
             <table className="min-w-full divide-y divide-gray-100">
               <thead className="bg-gray-50"><tr>
-                <th className={TH}>Date</th><th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>Qty</th><th className={TH}>Reason</th>
+                <th className={TH}>Date</th><th className={TH}>Type</th><th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>Qty</th><th className={TH}>Reason</th>
               </tr></thead>
               <tbody className="divide-y divide-gray-100">
                 {data.rows.map((r) => (
                   <tr key={r.id}>
                     <td className={TD}>{r.date}</td>
+                    <td className={TD}>{ADDED_TYPE_LABEL[r.type]}</td>
                     <td className={TD + ' font-medium'}>{r.sku}</td>
                     <td className={TD}>{r.name}</td>
                     <td className={TD + ' tabular-nums'}>{r.qty}</td>
