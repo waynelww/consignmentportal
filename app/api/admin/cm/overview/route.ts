@@ -18,7 +18,7 @@ export async function GET(request: NextRequest) {
     const [settingsRes, shiftRes, zones, sales, flagsRes] = await Promise.all([
       db.from('cm_settings').select('baseline_at').eq('id', 1).single(),
       db.from('cm_shifts')
-        .select('id, opening_float, started_at, cm_staff(name)')
+        .select('id, opening_float, started_at, cm_staff!staff_id(name)')
         .eq('status', 'open')
         .eq('is_test', test)
         .maybeSingle(),
