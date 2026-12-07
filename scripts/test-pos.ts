@@ -4,6 +4,9 @@ import { evaluateDiscount, cartTotals, type DiscountLine, type DiscountType } fr
 import { eligibleAmounts, tierHit, tiersForDay, nextTier } from '../lib/pos/bonus'
 import { isAddon, isExcludedFromPos, isPatch, buildPosProducts, remainingFor, chipMatches, POS_CHIPS } from '../lib/pos/catalog'
 import { summarisePatches } from '../lib/pos/patches'
+import { flagByDay, writeoffChoices, parseFlagThreshold, posWriteoffPhotoPath } from '../lib/pos/writeoffs'
+import { posDbError } from '../lib/pos/server'
+import { summariseEventLedger } from '../lib/events/stock-ledger'
 import { summariseSales, salesDays, eventDayLabel, type SummarySale } from '../lib/pos/sales-summary'
 import { summariseProductsSold, summariseDiscounts, typeOfLine, colourOf, type SoldItem, type SoldSale } from '../lib/pos/products-sold'
 
@@ -222,6 +225,43 @@ assert.equal(evaluateDiscount(d('per_pair_off', { amount: 2, unit_price: 13.99 }
 
   const sat = summariseProductsSold(sales, '2026-11-28')
   assert.equal(sat.qty, 3); assert.equal(sat.gross, 27.98); assert.equal(sat.discounts, 0)
+}
+
+// ── Event POS damaged-sock write-offs (not sales) ──
+{
+  const raw = (id: string, sku: string, name: string) => ({ id, sku, name, selling_price: 12.9, image_url: null, barcode: null, category: 'ankle' })
+  const patch = raw('p', 'PATCHES', 'Patches')
+  const prods = buildPosProducts([
+    { product: raw('a', 'A01', 'Plain Series - Ankle - Black'), qty: 4 },
+    { product: raw('b', 'A02', 'Plain Series - Ankle - White'), qty: 0 },
+    { product: raw('t', 'TOTE', 'Tote Bag'), qty: 5 },
+  ], patch)
+  const ids = writeoffChoices(prods).map((p) => p.id).sort()
+  assert.deepEqual(ids, ['a', 'b'], 'socks only: no patches, no FREE patch tiles, no add-ons')
+  assert.equal(posDbError('POS:WRITEOFF_SHORT:').error, 'Not enough stock')
+  assert.equal(posDbError('POS:WRITEOFF_SHORT:').status, 409)
+  assert.doesNotMatch(posDbError('POS:WRITEOFF_SHORT:').error, /\d/)
+  assert.equal(parseFlagThreshold('3'), 3); assert.equal(parseFlagThreshold(null), 2); assert.equal(parseFlagThreshold('x'), 2); assert.equal(parseFlagThreshold(''), 2); assert.equal(parseFlagThreshold('0'), 0)
+  assert.equal(posWriteoffPhotoPath('e1', 'c1'), 'writeoffs/e1/c1')
+  const w = [
+    { event_day: '2026-12-01', staff_id: 'p1', voided_at: null },
+    { event_day: '2026-12-01', staff_id: 'p1', voided_at: null },
+    { event_day: '2026-12-01', staff_id: 'p1', voided_at: null },
+    { event_day: '2026-12-01', staff_id: 'p2', voided_at: null },
+    { event_day: '2026-12-02', staff_id: 'p1', voided_at: null },
+    { event_day: '2026-12-02', staff_id: 'p1', voided_at: 'x' },
+    { event_day: '2026-12-02', staff_id: 'p1', voided_at: 'x' },
+  ]
+  assert.deepEqual(flagByDay(w, 2), [{ event_day: '2026-12-01', staff_id: 'p1', count: 3 }], 'more than 2 in one day; voids do not count')
+  const L = 'loc'
+  const led = summariseEventLedger([
+    { product_id: 'a', quantity: 10, from_location_id: null, to_location_id: L, reason: 'Event stock added: X' },
+    { product_id: 'a', quantity: 2, from_location_id: L, to_location_id: null, reason: 'Event write-off: Damaged / defect' },
+    { product_id: 'a', quantity: 1, from_location_id: null, to_location_id: L, reason: 'Event write-off void: wrong sock' },
+    { product_id: 'a', quantity: 3, from_location_id: L, to_location_id: null, reason: 'Event POS sale: #1' },
+  ], L)
+  assert.deepEqual(led.a, { added: 10, soldPos: 3, soldOutside: 0, removed: 0, writtenOff: 1, returned: 0 },
+    'write-offs are their own line, never sold or added; a void nets them back')
 }
 
 console.log('test-pos: all passed')

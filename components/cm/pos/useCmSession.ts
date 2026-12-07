@@ -11,7 +11,7 @@ import { applySuccess, enqueue, flushQueue, newId, requeue, sendItem, QUEUE_EVEN
 import { formatRm, fromSen, toSen } from '@/lib/cm/money'
 import type {
   CmCartLine, CmCatalog, CmPayment, CmStaff, CmState, EndPayload, LastResult, QueueItem, QueueKind,
-  QueuePayload, RefillPayload, SalePayload, SaleRecord, VoidPayload,
+  QueuePayload, RefillPayload, SalePayload, SaleRecord, VoidPayload, WriteoffPayload, ExchangePayload,
 } from '@/lib/cm/client-types'
 import type { HandoverArgs } from './Handover'
 
@@ -291,6 +291,30 @@ export function useCmSession() {
     return out
   }, [me, state, submit, refreshSales, refreshState])
 
+  /** Damaged-sock write-off. Queued when offline (photo included); idempotent on client_id. */
+  const submitWriteoff = useCallback(async (input: Omit<WriteoffPayload, 'client_id' | 'shift_id' | 'staff_id' | 'offline'> & { sku: string }): Promise<Outcome> => {
+    const shift = state?.open_shift
+    if (!shift) return { state: 'refused', message: 'There is no open shift. Start a shift first.' }
+    if (!me) return { state: 'refused', message: 'Sign in with your PIN first.' }
+    const { sku, ...rest } = input
+    const payload: WriteoffPayload = { ...rest, client_id: newId(), shift_id: shift.id, staff_id: me.id, offline: false }
+    const out = await submit('writeoff', payload, `Damaged sock · ${sku} ×${input.qty} (${input.zone})`)
+    if (out.state !== 'refused') void refreshCatalog()
+    return out
+  }, [me, state, submit, refreshCatalog])
+
+  /** Online exchange. Queued when offline (photo included); idempotent on client_id. */
+  const submitExchange = useCallback(async (input: Omit<ExchangePayload, 'client_id' | 'shift_id' | 'staff_id' | 'offline'>): Promise<Outcome> => {
+    const shift = state?.open_shift
+    if (!shift) return { state: 'refused', message: 'There is no open shift. Start a shift first.' }
+    if (!me) return { state: 'refused', message: 'Sign in with your PIN first.' }
+    const payload: ExchangePayload = { ...input, client_id: newId(), shift_id: shift.id, staff_id: me.id, offline: false }
+    const pairs = input.given.reduce((n, l) => n + l.qty, 0)
+    const out = await submit('exchange', payload, `Online exchange · ${input.customer_name} · ${pairs} pair${pairs === 1 ? '' : 's'}`)
+    if (out.state !== 'refused') void refreshCatalog()
+    return out
+  }, [me, state, submit, refreshCatalog])
+
   /** End of day (no incoming PT): blind DISPLAY and BACK, cash, card. Queued when offline. */
   const submitEnd = useCallback(async (args: {
     display: { product_id: string; counted: number }[]
@@ -420,7 +444,7 @@ export function useCmSession() {
   return {
     booted, online: netUp, me, state, catalog, staffList, queue, sales, lastResult, photos, needSignIn,
     today, openShift: state?.open_shift ?? null, waiting, attention,
-    signIn, signOut, logoutPt, refreshStaff, recordSale, submitRefill, submitVoid, submitEnd, submitHandover, startShift,
+    signIn, signOut, logoutPt, refreshStaff, recordSale, submitRefill, submitVoid, submitWriteoff, submitExchange, submitEnd, submitHandover, startShift,
     retryItem, dismissLastResult, syncNow,
   }
 }

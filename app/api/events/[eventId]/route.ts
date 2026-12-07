@@ -1,7 +1,7 @@
 import { type NextRequest } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { posSoldByProduct } from '@/lib/pos/sold'
-import { summariseEventLedger } from '@/lib/events/stock-ledger'
+import { emptyLine, summariseEventLedger } from '@/lib/events/stock-ledger'
 import { isPatchSku } from '@/lib/pos/catalog'
 import { patchesGiven } from '@/lib/pos/patches'
 
@@ -44,12 +44,12 @@ export async function GET(
 
   const { data: stockRows } = await svc.from('location_stock').select('product_id, quantity').eq('location_id', locId)
   const leftByProduct = new Map((stockRows ?? []).map((r) => [r.product_id as string, r.quantity as number]))
-  for (const pid of leftByProduct.keys()) byProduct[pid] ??= { added: 0, soldPos: 0, soldOutside: 0, removed: 0, returned: 0 }
+  for (const pid of leftByProduct.keys()) byProduct[pid] ??= emptyLine()
 
   // Event POS: units sold per product (not voided) — the close screen's
   // starting Sold figure. Same number as the ledger's POS sales.
   const pos = await posSoldByProduct(svc, eventId)
-  for (const pid of Object.keys(pos.sold)) byProduct[pid] ??= { added: 0, soldPos: 0, soldOutside: 0, removed: 0, returned: 0 }
+  for (const pid of Object.keys(pos.sold)) byProduct[pid] ??= emptyLine()
 
   // Closed events: the admin's typed Returned counts and variance at close
   // (event_close_counts). Missing table (migration not applied) = no counts.
@@ -60,7 +60,7 @@ export async function GET(
       .eq('event_id', eventId)
     for (const r of cc ?? []) {
       closeCounts.set(r.product_id, r)
-      byProduct[r.product_id] ??= { added: 0, soldPos: 0, soldOutside: 0, removed: 0, returned: 0 }
+      byProduct[r.product_id] ??= emptyLine()
     }
   }
 
@@ -82,6 +82,7 @@ export async function GET(
       quantity_sold_pos: pos.sold[pid] ?? 0,
       quantity_sold_outside: agg.soldOutside,
       quantity_removed: agg.removed,
+      quantity_written_off: agg.writtenOff,
       quantity_returned: agg.returned,
       quantity_left: leftByProduct.get(pid) ?? 0,
       close_count: cc ? { expected_left: cc.expected_left, returned: cc.returned, variance: cc.variance } : null,

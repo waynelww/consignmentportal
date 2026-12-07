@@ -40,6 +40,18 @@ const MAP: Record<string, Mapper> = {
   INCOMING_UNKNOWN: { status: 400, message: () => 'The incoming PT is not an active Central Market PT.' },
   BACK_ON_HANDOVER: { status: 400, message: () => 'Back stock is counted only when the day closes, not at a normal handover.' },
   BACK_SHORT: { status: 409, message: () => 'That change would take BACK below 0. Stock on display cannot be moved out this way.' },
+  // Write-offs and online exchanges. No quantities: the PT never sees stock figures.
+  SHORT_ZONE: { status: 409, message: ([zone]) => (zone === 'back' ? 'Not enough on back' : 'Not enough on display') },
+  BAD_REASON: { status: 400, message: () => 'Pick a reason.' },
+  NOTE_REQUIRED: { status: 400, message: () => 'Write a note for "Other".' },
+  PHOTO_REQUIRED: { status: 400, message: () => 'A photo is required.' },
+  WRITEOFF_NOT_FOUND: { status: 404, message: () => 'Write-off not found.' },
+  EXCHANGE_NOT_FOUND: { status: 404, message: () => 'Exchange not found.' },
+  RECORD_VOIDED: { status: 409, message: () => 'That record is already voided.' },
+  CUSTOMER_REQUIRED: { status: 400, message: () => "Enter the customer's first name." },
+  EXCHANGE_EMPTY: { status: 400, message: () => 'Add the pairs returned and the pairs given.' },
+  EXCHANGE_UNEVEN: { status: 400, message: () => 'Pairs given must equal pairs returned.' },
+  EXCHANGE_SAME_SKU: { status: 400, message: () => 'Give a different colour or length, not the same SKU.' },
   MODE_MISMATCH: { status: 409, message: () => 'That shift belongs to the other mode (real or test). Sign in as a PT in the same mode.' },
 }
 

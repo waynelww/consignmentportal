@@ -12,6 +12,7 @@ import { buildShareText, whatsappUrl } from '../lib/cm/share'
 import { sumRm, toSen, fromSen, formatRm } from '../lib/cm/money'
 import { ptTiles, ptZones, ptBelowPar, ptHandover } from '../lib/cm/pt-view'
 import type { CmZone } from '../lib/cm/catalog'
+import { exchangeProblem, flagByShift, isCmSock, totalsBy, cmPhotoPath, writeoffReasonLabel } from '../lib/cm/writeoffs'
 
 let passed = 0
 const ok = (label: string) => { passed++; console.log(`ok  ${label}`) }
@@ -178,6 +179,36 @@ const tiles = buildPosProducts([
   assert.equal(leaks(ptBelowPar(zones).map(({ par: _p, ...r }) => r)).length, 0)
   assert.deepEqual(ptHandover({ shift_id: 's1', ended_at: 'e' }), { shift_id: 's1', ended_at: 'e' })
   ok('PT catalog, below-par list and handover carry no DISPLAY/BACK/expected quantities')
+}
+
+// ── Damaged-sock write-offs and online exchanges (not sales) ──
+{
+  assert.equal(isCmSock('Plain Series - Ankle - Black', 'A01'), true)
+  assert.equal(isCmSock('Patches', 'PATCHES'), false, 'patches are never written off or exchanged')
+  assert.equal(isCmSock('Tote Bag', 'TOTE'), false, 'add-ons are not socks')
+  assert.equal(exchangeProblem([], [{ product_id: 'b', qty: 1 }]), 'Add the pair(s) the customer returned.')
+  assert.equal(exchangeProblem([{ product_id: 'a', qty: 1 }], []), 'Add the pair(s) you are giving.')
+  assert.match(exchangeProblem([{ product_id: 'a', qty: 2 }], [{ product_id: 'b', qty: 1 }])!, /must equal/)
+  assert.match(exchangeProblem([{ product_id: 'a', qty: 1 }], [{ product_id: 'a', qty: 1 }])!, /different colour or length/)
+  assert.equal(exchangeProblem([{ product_id: 'a', qty: 1 }, { product_id: 'c', qty: 1 }], [{ product_id: 'b', qty: 2, zone: 'back' }]), null)
+  const rows = [
+    { shift_id: 's1', staff_id: 'p1', voided_at: null, qty: 1, r: 'damaged' },
+    { shift_id: 's1', staff_id: 'p1', voided_at: null, qty: 2, r: 'damaged' },
+    { shift_id: 's1', staff_id: 'p1', voided_at: null, qty: 1, r: 'other' },
+    { shift_id: 's1', staff_id: 'p1', voided_at: 'x', qty: 5, r: 'other' },
+    { shift_id: 's2', staff_id: 'p1', voided_at: null, qty: 1, r: 'damaged' },
+  ]
+  assert.deepEqual(flagByShift(rows, 2), [{ shift_id: 's1', staff_id: 'p1', count: 3 }], 'more than 2 in one shift; voids do not count')
+  assert.deepEqual(flagByShift(rows, 3), [])
+  assert.deepEqual(totalsBy(rows, (r) => r.r, (r) => r.qty), [{ key: 'damaged', records: 3, pairs: 4 }, { key: 'other', records: 1, pairs: 1 }])
+  assert.equal(cmPhotoPath('writeoffs', 'c1', true), 'test/writeoffs/c1', 'test photos sit under test/ so Reset test data removes them')
+  assert.equal(cmPhotoPath('exchanges', 'c1', false), 'exchanges/c1')
+  assert.equal(writeoffReasonLabel('failed_patch'), 'Failed patch')
+  const short = cmDbError('CM:SHORT_ZONE:display')
+  assert.deepEqual(short, { status: 409, error: 'Not enough on display' })
+  assert.equal(cmDbError('CM:SHORT_ZONE:back').error, 'Not enough on back')
+  assert.doesNotMatch(short.error, /\d/, 'the PT never sees a stock number')
+  ok('write-offs and exchanges: sock-only, 1-to-1 pairs, flags, totals, no numbers in refusals')
 }
 
 console.log(`\n${passed} CM checks passed`)

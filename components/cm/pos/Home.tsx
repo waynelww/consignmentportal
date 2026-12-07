@@ -3,7 +3,7 @@
 // Home: the open shift (owner and helpers), today's totals and the big buttons. Buttons
 // that need an open shift are disabled with the reason rather than hidden.
 import type { ReactNode } from 'react'
-import { Lock, ShoppingBag, RefreshCw, Trash2, PlayCircle, StopCircle, Share2, Receipt, ArrowLeftRight } from 'lucide-react'
+import { Lock, ShoppingBag, RefreshCw, Trash2, PlayCircle, StopCircle, Share2, Receipt, ArrowLeftRight, AlertTriangle, Repeat } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { CmScreen, CmState, LastResult } from '@/lib/cm/client-types'
 import { Banner, rm, timeLabel } from './ui'
@@ -58,7 +58,7 @@ export function Home({ name, state, today, online, waiting, attention, needSignI
           <Banner tone="warn">Central Market is not live yet. The go-live opening count has not been confirmed.</Banner>
         )}
         {needSignIn && <Banner tone="warn">Sign in again to send the items waiting on this phone.</Banner>}
-        {!online && <Banner tone="info">Offline. Sales, refills and end of day are saved on this phone and sent when you are back online. A handover needs a connection.</Banner>}
+        {!online && <Banner tone="info">Offline. Sales, refills, write-offs, exchanges and end of day are saved on this phone and sent when you are back online. A handover needs a connection.</Banner>}
         {!state && <Banner tone="warn">Connect once to load the shift.</Banner>}
         {iAmHelper && <Banner tone="info">You are a helper on this shift. You have no count duties. Log out to leave the device.</Banner>}
 
@@ -101,6 +101,8 @@ export function Home({ name, state, today, online, waiting, attention, needSignI
           <BigButton disabled={!shift} onClick={() => onGo('sell')} icon={<ShoppingBag className="w-7 h-7" />} label="Sell" hint={shift ? undefined : 'Start a shift first'} primary />
           <BigButton disabled={!shift} onClick={() => onGo('refill')} icon={<RefreshCw className="w-7 h-7" />} label="Refill" hint={shift ? 'Below par' : 'Needs an open shift'} />
           <BigButton disabled={!shift} onClick={() => onGo('void')} icon={<Trash2 className="w-7 h-7" />} label="Void" hint={shift ? undefined : 'Needs an open shift'} />
+          <BigButton disabled={!shift} onClick={() => onGo('writeoff')} icon={<AlertTriangle className="w-7 h-7" />} label="Damaged sock" hint={shift ? 'Failed patch or defect' : 'Needs an open shift'} />
+          <BigButton disabled={!shift} onClick={() => onGo('exchange')} icon={<Repeat className="w-7 h-7" />} label="Online exchange" hint={shift ? 'Swap arranged by CS' : 'Needs an open shift'} />
           <BigButton disabled={!shift} onClick={() => onGo('handover')} icon={<ArrowLeftRight className="w-7 h-7" />} label="Handover" hint={shift ? 'Hand the shift to the next PT' : 'Needs an open shift'} tone="go" />
           {shift ? (
             <BigButton onClick={() => onGo('end')} icon={<StopCircle className="w-7 h-7" />} label="End of day" hint="Last shift: count and close" tone="danger" />

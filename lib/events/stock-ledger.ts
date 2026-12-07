@@ -23,6 +23,7 @@ export interface EventStockLine {
   soldPos: number       // Event POS sales minus voids
   soldOutside: number   // "Sold at event (outside POS)" / "(Shopify)" at close
   removed: number       // "Remove stock from event" / legacy partial return
+  writtenOff: number    // Event POS damaged-sock write-offs minus voids (not sales)
   returned: number      // zeroed at close / legacy close return
 }
 
@@ -32,7 +33,7 @@ export const reasons = {
   closedReturned: (event: string) => `Event closed — returned: ${event}`,
 }
 
-const emptyLine = (): EventStockLine => ({ added: 0, soldPos: 0, soldOutside: 0, removed: 0, returned: 0 })
+export const emptyLine = (): EventStockLine => ({ added: 0, soldPos: 0, soldOutside: 0, removed: 0, writtenOff: 0, returned: 0 })
 
 export function summariseEventLedger(rows: LedgerRow[], locationId: string): Record<string, EventStockLine> {
   const out: Record<string, EventStockLine> = {}
@@ -41,10 +42,12 @@ export function summariseEventLedger(rows: LedgerRow[], locationId: string): Rec
     const reason = r.reason ?? ''
     if (r.to_location_id === locationId) {
       if (reason.startsWith('Event POS void:')) line.soldPos -= r.quantity
+      else if (reason.startsWith('Event write-off void:')) line.writtenOff -= r.quantity
       else line.added += r.quantity
     } else if (r.from_location_id === locationId) {
       if (reason.startsWith('Event POS sale:')) line.soldPos += r.quantity
       else if (reason.startsWith('Sold at event')) line.soldOutside += r.quantity
+      else if (reason.startsWith('Event write-off:')) line.writtenOff += r.quantity
       else if (reason.startsWith('Event closed') || reason.startsWith('Event return:')) line.returned += r.quantity
       else line.removed += r.quantity
     }

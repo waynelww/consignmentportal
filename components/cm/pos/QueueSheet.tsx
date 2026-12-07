@@ -58,4 +58,6 @@ const KIND_LABEL: Record<QueueItem['kind'], string> = {
   void: 'Void',
   refill: 'Refill',
   end_shift: 'End shift',
+  writeoff: 'Damaged sock',
+  exchange: 'Online exchange',
 }

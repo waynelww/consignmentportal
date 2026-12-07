@@ -6,7 +6,7 @@
 //     keep going. It is never silently dropped.
 import { cmCall } from './client-api'
 import { cachePut, queueAll, queueDelete, queuePut, salesAll, salesPut } from './offline-queue'
-import type { CmPayment, EndPayload, EndResponse, LastResult, QueueItem, QueueKind, QueuePayload, RefillPayload, SalePayload, VoidPayload } from './client-types'
+import type { CmPayment, EndPayload, EndResponse, ExchangePayload, LastResult, QueueItem, QueueKind, QueuePayload, RefillPayload, SalePayload, VoidPayload, WriteoffPayload } from './client-types'
 
 export const QUEUE_EVENT = 'cm:queue'
 const MAX_RETRIES = 8
@@ -34,7 +34,12 @@ export async function enqueue(
   summary: string,
   extra: { total?: number; payment?: CmPayment } = {},
 ): Promise<QueueItem> {
-  const stored: QueuePayload = kind === 'sale' ? { ...(payload as SalePayload), offline: true } : payload
+  // Replays of sales, write-offs and exchanges are never refused for stock (the SQL records any shortfall).
+  const stored: QueuePayload =
+    kind === 'sale' ? { ...(payload as SalePayload), offline: true }
+    : kind === 'writeoff' ? { ...(payload as WriteoffPayload), offline: true }
+    : kind === 'exchange' ? { ...(payload as ExchangePayload), offline: true }
+    : payload
   const item: QueueItem = {
     id: payload.client_id,
     kind,
@@ -67,6 +72,10 @@ function endpointFor(kind: QueueKind, payload: QueuePayload): { url: string; bod
       return { url: '/api/cm/refills', body: payload as RefillPayload }
     case 'end_shift':
       return { url: '/api/cm/shift/handover', body: payload as EndPayload }
+    case 'writeoff':
+      return { url: '/api/cm/writeoffs', body: payload as WriteoffPayload }
+    case 'exchange':
+      return { url: '/api/cm/exchanges', body: payload as ExchangePayload }
   }
 }
 

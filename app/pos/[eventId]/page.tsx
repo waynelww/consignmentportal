@@ -16,6 +16,7 @@ import BarcodeScanner, { primeScannerAudio } from '@/components/scanner/BarcodeS
 import { findByBarcode } from '@/lib/barcode/normalize'
 import { POS_CHIPS, chipMatches, remainingFor, type PosChip, type PosProduct } from '@/lib/pos/catalog'
 import { cartTotals, evaluateDiscount, type DiscountLine, type PosDiscount } from '@/lib/pos/discounts'
+import { WriteoffScreen } from '@/components/pos/WriteoffScreen'
 
 type Staff = { id: string; name: string }
 type Phase = 'loading' | 'notfound' | 'closed' | 'who' | 'pin' | 'sell'
@@ -78,7 +79,7 @@ export default function EventPosPage() {
 
   const [query, setQuery] = useState('')
   const [chip, setChip] = useState<PosChip>('all')
-  const [view, setView] = useState<'grid' | 'cart' | 'sales' | 'shift'>('grid')
+  const [view, setView] = useState<'grid' | 'cart' | 'sales' | 'shift' | 'writeoff'>('grid')
   const [discountPicker, setDiscountPicker] = useState(false)
   const [checkout, setCheckout] = useState(false)
   const [scanning, setScanning] = useState(false)
@@ -219,6 +220,7 @@ export default function EventPosPage() {
             </span>
           </button>
           <div className="flex items-center gap-1.5 shrink-0">
+            <button onClick={() => setView('writeoff')} className="h-9 px-3 rounded-lg bg-amber-50 active:bg-amber-100 text-amber-800 text-sm font-medium">⚠️ Damaged</button>
             <button onClick={() => setView('sales')} className="h-9 px-3 rounded-lg bg-gray-100 active:bg-gray-200 text-sm font-medium">🧾 My sales</button>
             <button onClick={() => setView('shift')} className="h-9 px-3 rounded-lg bg-gray-100 active:bg-gray-200 text-sm font-medium">📊 My shift</button>
           </div>
@@ -386,6 +388,7 @@ export default function EventPosPage() {
 
       {view === 'sales' && <MySales base={base} onBack={() => setView('grid')} />}
       {view === 'shift' && <MyShift base={base} name={me.name} onBack={() => setView('grid')} />}
+      {view === 'writeoff' && <WriteoffScreen base={base} products={products} onBack={() => setView('grid')} onDone={() => { setView('grid'); loadCatalog() }} />}
 
       <BarcodeScanner
         open={scanning}

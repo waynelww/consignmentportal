@@ -11,6 +11,7 @@ import { toast } from 'sonner'
 import { TargetCalculator } from '@/components/events/target-calculator'
 import { PartTimersSection } from '@/components/events/part-timers-section'
 import { PosSalesSection } from '@/components/events/pos-sales-section'
+import { WriteoffsSection } from '@/components/events/writeoffs-section'
 import { LayoutSummaryCard } from '@/components/layout/LayoutSummaryCard'
 import { eventStockPrefillKey, parsePrefill } from '@/lib/layout/prefill'
 import { StockListToggle, StockListPanel, type StockListLineIn } from '@/components/stock/StockListReader'
@@ -35,6 +36,7 @@ interface EventItem {
   quantity_sold_pos: number     // units sold through the Event POS (not voided)
   quantity_sold_outside: number // sold outside the POS, deducted at close
   quantity_removed: number      // "Remove stock from event" corrections
+  quantity_written_off: number  // damaged-sock write-offs from the Event POS (not sales; voids put back)
   quantity_returned: number     // left over and cleared at close
   quantity_left: number         // in the event location right now
   // Closed events: the admin's typed Returned count vs expected (event_close_counts)
@@ -364,6 +366,7 @@ export default function EventDetailPage() {
       </div>
 
       <PosSalesSection eventId={event.id} eventName={event.name} isActive={isActive} refreshKey={salesKey} />
+      <WriteoffsSection eventId={event.id} isActive={isActive} onChanged={fetchDetail} />
       <PartTimersSection eventId={event.id} isActive={isActive} />
       <TargetCalculator eventId={event.id} eventName={event.name} startDate={event.start_date} endDate={event.end_date}
         onSaved={() => setSalesKey((k) => k + 1)} />
@@ -577,7 +580,7 @@ export default function EventDetailPage() {
                 <th className="text-left px-4 py-2.5 text-xs font-semibold text-gray-500">Product</th>
                 <th className="text-center px-3 py-2.5 text-xs font-semibold text-gray-500">Added</th>
                 <th className="text-center px-3 py-2.5 text-xs font-semibold text-gray-500">Sold (POS)</th>
-                <th className="text-center px-3 py-2.5 text-xs font-semibold text-gray-500">Removed / Returned</th>
+                <th className="text-center px-3 py-2.5 text-xs font-semibold text-gray-500">Removed / Returned / Written off</th>
                 <th className="text-center px-3 py-2.5 text-xs font-semibold text-gray-500">Left</th>
                 {!isActive && hasCloseCounts && (
                   <>
@@ -614,10 +617,13 @@ export default function EventDetailPage() {
                     )}
                   </td>
                   <td className="px-3 py-2.5 text-center tabular-nums">
-                    {item.quantity_removed + item.quantity_returned}
-                    {item.quantity_removed > 0 && item.quantity_returned > 0 && (
-                      <span className="block text-[10px] text-gray-400">{item.quantity_removed} removed · {item.quantity_returned} at close</span>
-                    )}
+                    {item.quantity_removed + item.quantity_returned + (item.quantity_written_off ?? 0)}
+                    {[item.quantity_removed, item.quantity_returned, item.quantity_written_off ?? 0].filter((n) => n > 0).length > 1 || (item.quantity_written_off ?? 0) > 0 ? (
+                      <span className="block text-[10px] text-gray-400">
+                        {[item.quantity_removed > 0 && `${item.quantity_removed} removed`, item.quantity_returned > 0 && `${item.quantity_returned} at close`,
+                          (item.quantity_written_off ?? 0) > 0 && `${item.quantity_written_off} written off`].filter(Boolean).join(' · ')}
+                      </span>
+                    ) : null}
                   </td>
                   <td className="px-3 py-2.5 text-center font-semibold tabular-nums">{item.quantity_left}</td>
                   {!isActive && hasCloseCounts && (
