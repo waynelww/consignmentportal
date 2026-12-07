@@ -10,7 +10,10 @@ export interface PtTile extends Omit<PosProduct, 'left'> {
   in_stock: boolean
 }
 
-/** A SKU on the list, for the count screens. No quantities. */
+/**
+ * A SKU on the list, for the count screens. No DISPLAY/BACK quantities. `par` is the
+ * fixed hanger target (what the PT tops up to); the Display count pre-fills with it.
+ */
 export interface PtZone {
   product_id: string
   sku: string
@@ -20,6 +23,7 @@ export interface PtZone {
   image_url: string | null
   barcode: string | null
   active: boolean
+  par: number
 }
 
 /** A SKU below par on DISPLAY. `par` is the top-up target, not the stock on hand. */
@@ -36,7 +40,7 @@ export function ptTiles(tiles: PosProduct[]): PtTile[] {
 }
 
 export function ptZones(zones: CmZone[]): PtZone[] {
-  return zones.map(({ display: _d, back: _b, par: _p, ...z }) => z)
+  return zones.map(({ display: _d, back: _b, ...z }) => z)
 }
 
 export function ptBelowPar(zones: CmZone[]): PtBelowPar[] {

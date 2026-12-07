@@ -1039,13 +1039,15 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   them carries that shift's variance. Summing rows across PTs double-counts a
   shift with helpers; use the per-shift view for totals.
 - **Handover counts (per shift):** the outgoing PT's blind count of DISPLAY
-  (every SKU, fields start blank). On the last shift of the day, BACK is counted
-  too. Then cash counted, and the card terminal settlement total. QR is shown,
+  (every SKU, each row pre-filled with its PAR, the hanger target; the PT edits
+  it to the count). On the last shift of the day, BACK is counted too, starting
+  empty (there is no par for BACK). Then cash counted, and the card terminal settlement total. QR is shown,
   not entered.
 - **Blind count (hard rule):** a PT's phone never receives a DISPLAY or BACK
-  quantity, an expected figure, or a par-based prefill. Specifically:
-  - `catalog` returns tiles with `in_stock` (yes/no), the SKU list without
-    quantities, and `below_par` (SKU, photo, the par top-up target). Par is the
+  quantity or an expected figure. Par is the fixed hanger target and is shown
+  (it pre-fills the DISPLAY count). Specifically:
+  - `catalog` returns tiles with `in_stock` (yes/no), the SKU list with each
+    SKU's par, and `below_par` (SKU, photo, the par top-up target). Par is the
     target, not the stock on hand.
   - `state` returns the last handover's close time only, not its counts.
   - A sale or refill that the stock won't cover returns a message with no

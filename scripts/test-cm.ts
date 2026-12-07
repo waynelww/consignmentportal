@@ -146,8 +146,9 @@ const tiles = buildPosProducts([
 
 // ── Blind count: nothing a PT can receive carries a quantity ───────────────
 {
-  // Keys that would reveal DISPLAY/BACK/expected stock. `par` is allowed only in below_par.
-  const FORBIDDEN = new Set(['display', 'back', 'left', 'display_qty', 'back_qty', 'par_display', 'expected', 'counted', 'variance', 'stock', 'par'])
+  // Keys that would reveal DISPLAY/BACK/expected stock. `par` is the fixed hanger target
+  // (the Display count pre-fills with it), so it is allowed.
+  const FORBIDDEN = new Set(['display', 'back', 'left', 'display_qty', 'back_qty', 'par_display', 'expected', 'counted', 'variance', 'stock'])
   const leaks = (v: unknown, path = '$'): string[] => {
     if (Array.isArray(v)) return v.flatMap((x, i) => leaks(x, `${path}[${i}]`))
     if (v && typeof v === 'object') {
