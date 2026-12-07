@@ -26,7 +26,7 @@ export async function GET(request: NextRequest) {
   try {
     const shifts = await fetchAll<Record<string, unknown>>((a, b) =>
       db.from('cm_shifts')
-        .select('id, business_day, staff_id, status, started_at, ended_at, closing_day, first_of_day, opening_float, cash_expected, cash_counted, card_expected, card_terminal_total, qr_total, handover_flags, cm_staff(name)')
+        .select('id, business_day, staff_id, status, started_at, ended_at, closing_day, first_of_day, opening_float, cash_expected, cash_counted, card_expected, card_terminal_total, qr_total, handover_flags, cm_staff!staff_id(name)')
         .eq('is_test', test)
         .gte('business_day', from)
         .lte('business_day', to)

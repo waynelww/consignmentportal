@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
   const today = cmBusinessDay()
   const [{ data: settings }, { data: openRows }, { data: lastClosed }, { data: todayShifts }, { data: todaySales }] = await Promise.all([
     db.from('cm_settings').select('baseline_at, default_float').eq('id', 1).single(),
-    db.from('cm_shifts').select('id, staff_id, opening_float, started_at, business_day, cm_staff(name)').eq('status', 'open').eq('is_test', testMode),
+    db.from('cm_shifts').select('id, staff_id, opening_float, started_at, business_day, cm_staff!staff_id(name)').eq('status', 'open').eq('is_test', testMode),
     db.from('cm_shifts').select('id, ended_at, cash_counted').eq('status', 'closed').eq('is_test', testMode).order('ended_at', { ascending: false }).limit(1),
     db.from('cm_shifts').select('id').eq('business_day', today).eq('is_test', testMode).limit(1),
     db.from('cm_sales').select('payment_method, total, voided_at, shift_id').eq('business_day', today).eq('is_test', testMode),

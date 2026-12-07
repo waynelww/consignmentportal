@@ -18,7 +18,7 @@ export async function GET(
   const { id } = await params
   const test = cmScope(request.nextUrl.searchParams)
 
-  const shiftRes = await db.from('cm_shifts').select('*, cm_staff(name)').eq('id', id).eq('is_test', test).maybeSingle()
+  const shiftRes = await db.from('cm_shifts').select('*, cm_staff!staff_id(name)').eq('id', id).eq('is_test', test).maybeSingle()
   if (shiftRes.error) return dbError(shiftRes.error)
   const s = shiftRes.data
   // A shift of the other scope is not found here: real and test rows never mix on one page.
