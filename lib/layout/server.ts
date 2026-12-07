@@ -94,7 +94,7 @@ export async function loadColours(svc: Svc): Promise<OutputProduct[]> {
     .map((p) => ({ id: p.id, sku: p.sku, name: p.name, image_url: p.image_url, category: p.category as string }))
 }
 
-/** Pairs per colour at past closed events (voided sales excluded), from SQL. */
+/** Pairs per colour at past events (closed, or ended before today MYT; voided sales excluded), from SQL. */
 export async function loadPosHistory(svc: Svc, eventId: string): Promise<PosHistory> {
   const { data, error } = await svc.rpc('event_layout_pos_history', { p_exclude_event: eventId })
   if (error) throw new Error(error.message)

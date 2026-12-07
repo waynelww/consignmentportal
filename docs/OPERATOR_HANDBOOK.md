@@ -994,7 +994,8 @@ and types go on each, and the stock list that comes out of it.
   by type and colour, with CSV and print.
 - **Backup stock:** display pairs plus backup. Backup per colour =
   ceil(pairs per day × event days × multiplier). Pairs per day come from past
-  closed events' POS history ÷ their event days. If a colour has no history,
+  past events' POS history ÷ their event days. A past event is one that is
+  closed, or whose end date is before today (MYT), and that has POS sales. If a colour has no history,
   use the average over that type's colours with history. The multiplier
   defaults to 1.0 and is shown with the formula.
 - **Draft and Final:** a layout is Draft until 1 day before the event start

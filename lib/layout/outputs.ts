@@ -4,7 +4,7 @@
 // Stock per colour:
 //   display = Σ pairs-per-colour over every fixture that carries the colour
 //   backup  = pairs-per-day × event days × backup multiplier, rounded up
-//             pairs-per-day = pairs sold at closed past events ÷ event days
+//             pairs-per-day = pairs sold at past events ÷ event days
 //                             those events cover (POS history)
 //             a colour with no history uses the average pairs-per-day of
 //             its product type (colours of that type with history)
@@ -28,7 +28,7 @@ export interface PosHistoryRow {
 }
 
 export interface PosHistory {
-  /** Total event days covered by the past closed events that used the POS. */
+  /** Total event days covered by the past events that used the POS. */
   past_event_days: number
   rows: PosHistoryRow[]
 }
@@ -177,7 +177,7 @@ export function buildOutputs(input: {
   const days = history.past_event_days
   const hasHistory = days > 0 && history.rows.some((r) => r.pairs > 0)
   if (!hasHistory) {
-    warnings.push('No closed event has POS sales yet, so backup stock is 0 for every colour')
+    warnings.push('No past event has POS sales yet, so backup stock is 0 for every colour')
   }
   const pairsById = new Map(history.rows.map((r) => [r.product_id, r.pairs]))
   // Per-type average: mean pairs-per-day over the colours of that type with history.

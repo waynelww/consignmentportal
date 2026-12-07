@@ -21,6 +21,7 @@
 --                              change lines.
 --   6. event_layout_pos_history() — past closed-event POS pairs per product, and
 --                              the total event days they cover (backup stock).
+--                              Past = closed, or end date before today (MYT).
 --   7. Public bucket 'layout-fixture-photos' for fixture photos (the share page
 --      shows them; file names are random).
 --
@@ -175,9 +176,12 @@ STABLE
 AS $$
   WITH ev AS (
     SELECT e.id,
-           (COALESCE(e.end_date, e.start_date) - e.start_date + 1) AS days
+           GREATEST(COALESCE(e.end_date, e.start_date) - e.start_date + 1, 1) AS days
     FROM public.events e
-    WHERE e.status = 'closed'
+    WHERE (
+            e.status = 'closed'
+         OR COALESCE(e.end_date, e.start_date) < (now() AT TIME ZONE 'Asia/Kuala_Lumpur')::date
+          )
       AND e.id <> p_exclude_event
       AND EXISTS (
         SELECT 1 FROM public.pos_sales s

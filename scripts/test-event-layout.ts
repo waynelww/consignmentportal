@@ -126,7 +126,7 @@ assert.equal(boosted.stock.find((g) => g.type === "ankle")!.rows[0].display, 32)
 // No history at all: backup 0 with a warning.
 const none = buildOutputs({ content, fixtures, products, history: { past_event_days: 0, rows: [] }, eventDays: 3 })
 assert.equal(none.totals.backup, 0)
-assert.ok(none.warnings.some((w) => w.startsWith('No closed event')))
+assert.ok(none.warnings.some((w) => w.startsWith('No past event')))
 
 // ── Status: Draft until one day before the start, Final from then on ──────
 assert.equal(finalFrom('2027-01-10'), '2027-01-09')
