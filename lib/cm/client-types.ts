@@ -6,7 +6,7 @@ import type { PosProduct } from '@/lib/pos/catalog'
 export type CmPayment = 'cash' | 'card' | 'qr'
 export type CmScreen = 'home' | 'sell' | 'refill' | 'end' | 'start' | 'handover' | 'void' | 'result'
 
-export interface CmStaff { id: string; name: string }
+export interface CmStaff { id: string; name: string; is_test?: boolean }
 
 /** A tile on the till: the server sends `in_stock` in place of a quantity. */
 export type PtTile = Omit<PosProduct, 'left'> & { in_stock: boolean }
@@ -43,6 +43,7 @@ export interface CmCatalog {
 
 export interface CmState {
   staff: CmStaff
+  test_mode: boolean
   live: boolean
   default_float: number
   first_of_day: boolean
@@ -76,6 +77,7 @@ export interface EndResponse {
   display: DisplayRow[]
   back: BackRow[]
   all_tally: boolean
+  is_test?: boolean
 }
 
 export interface CmCartLine { key: string; qty: number }

@@ -12,10 +12,11 @@ export const dynamic = 'force-dynamic'
 // the active discounts. No DISPLAY or BACK quantities leave the server.
 export async function GET(req: NextRequest) {
   const db = await createServiceClient()
-  if ((await cmDevicePts(req, db)).length === 0) return Response.json({ error: 'Sign in with your PIN.' }, { status: 401 })
+  const pts = await cmDevicePts(req, db)
+  if (pts.length === 0) return Response.json({ error: 'Sign in with your PIN.' }, { status: 401 })
 
   const [{ tiles, zones }, { data: discounts }] = await Promise.all([
-    loadCmCatalog(db),
+    loadCmCatalog(db, { test: pts.some((p) => p.is_test) }),
     db.from('cm_discounts').select('id, label, type, params, sort').eq('active', true).order('sort').order('label'),
   ])
   const listed = zones.filter((z) => z.active)

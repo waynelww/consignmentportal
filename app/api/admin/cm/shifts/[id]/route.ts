@@ -2,6 +2,7 @@ import { type NextRequest } from 'next/server'
 import { requireCmAdmin } from '@/lib/cm/auth'
 import { csvDownload, dbError, json, wantsCsv } from '@/lib/cm/admin-http'
 import { summariseShift, type ShiftRow, type CountRow } from '@/lib/cm/shift-report'
+import { cmScope, cmScopeName } from '@/lib/cm/scope'
 
 type Named = { name: string } | { name: string }[] | null
 const nameOf = (s: Named) => (Array.isArray(s) ? s[0]?.name ?? '' : s?.name ?? '')
@@ -15,10 +16,12 @@ export async function GET(
   if ('error' in auth) return auth.error
   const { db } = auth
   const { id } = await params
+  const test = cmScope(request.nextUrl.searchParams)
 
-  const shiftRes = await db.from('cm_shifts').select('*, cm_staff(name)').eq('id', id).maybeSingle()
+  const shiftRes = await db.from('cm_shifts').select('*, cm_staff(name)').eq('id', id).eq('is_test', test).maybeSingle()
   if (shiftRes.error) return dbError(shiftRes.error)
   const s = shiftRes.data
+  // A shift of the other scope is not found here: real and test rows never mix on one page.
   if (!s) return json({ error: 'Shift not found' }, 404)
 
   // Every PT on this shift: the owner plus helpers (helpers have left_at once they logged out).
@@ -41,19 +44,23 @@ export async function GET(
     db.from('cm_shift_counts')
       .select('product_id, zone, expected, counted, variance, products(sku, name, category)')
       .eq('shift_id', id)
+      .eq('is_test', test)
       .order('zone')
       .order('product_id'),
     db.from('cm_sales')
       .select('id, sale_no, created_at, payment_method, subtotal, discount_label, discount_amount, total, cash_received, change, offline, voided_at, void_reason, staff:cm_staff!staff_id(name), void_staff:cm_staff!void_staff_id(name), cm_sale_items(sku, name, kind, qty, unit_price, is_pair)')
       .eq('shift_id', id)
+      .eq('is_test', test)
       .order('sale_no'),
     db.from('cm_refills')
       .select('id, qty, created_at, products(sku, name), staff:cm_staff!staff_id(name)')
       .eq('shift_id', id)
+      .eq('is_test', test)
       .order('created_at'),
     db.from('cm_flags')
       .select('id, shortfall, created_at, resolved_at, products(sku, name), sale:cm_sales!inner(sale_no, shift_id)')
       .eq('sale.shift_id', id)
+      .eq('is_test', test)
       .order('created_at'),
   ])
   for (const r of [checksRes, countsRes, salesRes, refillsRes, flagsRes]) {
@@ -157,6 +164,7 @@ export async function GET(
   }
 
   return json({
+    scope: cmScopeName(test),
     members,
     shift: {
       id: shift.id,

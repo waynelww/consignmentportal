@@ -40,6 +40,7 @@ const MAP: Record<string, Mapper> = {
   INCOMING_UNKNOWN: { status: 400, message: () => 'The incoming PT is not an active Central Market PT.' },
   BACK_ON_HANDOVER: { status: 400, message: () => 'Back stock is counted only when the day closes, not at a normal handover.' },
   BACK_SHORT: { status: 409, message: () => 'That change would take BACK below 0. Stock on display cannot be moved out this way.' },
+  MODE_MISMATCH: { status: 409, message: () => 'That shift belongs to the other mode (real or test). Sign in as a PT in the same mode.' },
 }
 
 export function cmDbError(message: string): { status: number; error: string } {

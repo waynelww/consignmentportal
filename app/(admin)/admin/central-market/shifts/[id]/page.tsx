@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { useEffect, useState } from 'react'
 import { useParams } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
 import {
@@ -49,16 +50,27 @@ const METHOD: Record<string, string> = { cash: 'Cash', card: 'Card', qr: 'QR' }
 
 export default function CmShiftDetailPage() {
   const { id } = useParams<{ id: string }>()
-  const { data, error, loading } = useCmData<Detail>(`/api/admin/cm/shifts/${id}`)
+  // ?scope=test opens a test shift (from the Test activity page). Read after mount, like the settings tabs.
+  const [test, setTest] = useState<boolean | null>(null)
+  useEffect(() => {
+    setTest(new URLSearchParams(window.location.search).get('scope') === 'test')
+  }, [])
+  const scopeQs = test ? '?scope=test' : ''
+  const { data, error, loading } = useCmData<Detail>(test === null ? null : `/api/admin/cm/shifts/${id}${scopeQs}`)
 
   return (
     <div className="space-y-6">
+      {test && (
+        <div role="status" className="rounded-xl border border-orange-300 bg-orange-50 px-5 py-3 text-sm text-orange-900">
+          <span className="font-semibold">TEST DATA — not real.</span> This is a test PT&apos;s shift from the sandbox.
+        </div>
+      )}
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3">
-          <Link href="/admin/central-market/shifts" className="text-gray-500 hover:text-gray-800"><ArrowLeft size={18} /></Link>
+          <Link href={test ? '/admin/central-market/test-activity' : '/admin/central-market/shifts'} className="text-gray-500 hover:text-gray-800"><ArrowLeft size={18} /></Link>
           <CmNav />
         </div>
-        {data && <CsvLink href={`/api/admin/cm/shifts/${id}?format=csv`} label="Sales CSV" />}
+        {data && <CsvLink href={`/api/admin/cm/shifts/${id}${test ? '?scope=test&format=csv' : '?format=csv'}`} label="Sales CSV" />}
       </div>
 
       <ErrorBanner message={error} />

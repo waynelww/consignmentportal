@@ -5,12 +5,14 @@ import { cmBusinessDay } from '@/lib/cm/day'
 import { fetchAll } from '@/lib/cm/fetch-all'
 import { sumRm } from '@/lib/cm/money'
 import { csvDownload, dbError, json, wantsCsv } from '@/lib/cm/admin-http'
+import { cmScope, cmScopeName } from '@/lib/cm/scope'
 
 export async function GET(request: NextRequest) {
   const auth = await requireCmAdmin()
   if ('error' in auth) return auth.error
   const { db } = auth
 
+  const test = cmScope(request.nextUrl.searchParams)
   const today = cmBusinessDay()
   try {
     const [settingsRes, shiftRes, zones, sales, flagsRes] = await Promise.all([
@@ -18,16 +20,18 @@ export async function GET(request: NextRequest) {
       db.from('cm_shifts')
         .select('id, opening_float, started_at, cm_staff(name)')
         .eq('status', 'open')
+        .eq('is_test', test)
         .maybeSingle(),
       loadCmZones(db),
       fetchAll<{ total: number; payment_method: string; voided_at: string | null }>((from, to) =>
         db.from('cm_sales')
           .select('total, payment_method, voided_at')
           .eq('business_day', today)
+          .eq('is_test', test)
           .order('business_day')
           .order('sale_no')
           .range(from, to)),
-      db.from('cm_flags').select('id', { count: 'exact', head: true }).is('resolved_at', null),
+      db.from('cm_flags').select('id', { count: 'exact', head: true }).is('resolved_at', null).eq('is_test', test),
     ])
     if (settingsRes.error) return dbError(settingsRes.error)
     if (shiftRes.error) return dbError(shiftRes.error)
@@ -61,6 +65,7 @@ export async function GET(request: NextRequest) {
     }
 
     return json({
+      scope: cmScopeName(test),
       live,
       baseline_at: settingsRes.data?.baseline_at ?? null,
       business_day: today,

@@ -69,9 +69,22 @@ export function Banner({ tone, children }: { tone: 'info' | 'warn' | 'bad' | 'ok
   return <div className={cn('rounded-lg border px-3 py-2 text-sm', cls)}>{children}</div>
 }
 
-export function FullScreen({ title, onBack, right, children }: { title: string; onBack: () => void; right?: ReactNode; children: ReactNode }) {
+/** True while the device runs test PTs: the TEST MODE banner is on screen. */
+export const TestModeContext = createContext(false)
+
+/** Shown at the top of every screen while the device is in test mode. */
+export function TestBanner() {
   return (
-    <div className="fixed inset-0 z-40 bg-gray-100 overflow-y-auto">
+    <div role="status" className="fixed inset-x-0 top-0 z-[60] h-12 bg-orange-500 text-white flex items-center justify-center text-lg font-bold tracking-wide shadow">
+      TEST MODE — nothing is real
+    </div>
+  )
+}
+
+export function FullScreen({ title, onBack, right, children }: { title: string; onBack: () => void; right?: ReactNode; children: ReactNode }) {
+  const test = useContext(TestModeContext)
+  return (
+    <div className={test ? 'fixed inset-x-0 bottom-0 top-12 z-40 bg-gray-100 overflow-y-auto' : 'fixed inset-0 z-40 bg-gray-100 overflow-y-auto'}>
       <div className="sticky top-0 z-10 bg-white border-b border-gray-200 h-14 flex items-center justify-between px-2">
         <button onClick={onBack} className="flex items-center gap-0.5 text-[#008060] font-medium px-2 h-10"><ChevronLeft className="w-5 h-5" /> Back</button>
         <h2 className="text-base font-semibold text-gray-900 truncate px-2">{title}</h2>

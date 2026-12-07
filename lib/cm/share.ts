@@ -9,11 +9,12 @@ export interface ShareInput {
   kind: 'stock' | 'cash'    // stock check (end shift) or cash result
   rows?: { sku: string; variance: number }[]
   cash?: { expected: number; counted: number }
+  test?: boolean            // test shift: the text says so first
 }
 
 export function buildShareText(input: ShareInput): string {
   const head = `CM ${input.kind === 'stock' ? 'stock check' : 'cash check'} — ${input.ptName} — ${input.whenLabel}`
-  const lines = [head]
+  const lines = input.test ? ['TEST — nothing is real', head] : [head]
   if (input.kind === 'stock') {
     const { allTally, off } = tallySummary(input.rows ?? [])
     lines.push(allTally ? 'All tally ✅' : `Off: ${off.join(', ')}`)

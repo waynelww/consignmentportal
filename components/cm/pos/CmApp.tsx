@@ -16,7 +16,7 @@ import { Handover } from './Handover'
 import { Void } from './Void'
 import { Result } from './Result'
 import { QueueSheet } from './QueueSheet'
-import { Centered, PhotoContext } from './ui'
+import { Centered, PhotoContext, TestBanner, TestModeContext } from './ui'
 
 export function CmApp() {
   const s = useCmSession()
@@ -156,33 +156,41 @@ export function CmApp() {
     }
   }
 
+  // Test mode: one banner over every signed-in screen (the device's PTs are all test PTs).
+  const testMode = Boolean(s.me && s.state?.test_mode)
+
   return (
     <PhotoContext.Provider value={s.photos}>
-      {s.me ? renderScreen() : (
-        <Login
-          staff={s.staffList}
-          online={s.online}
-          waiting={s.waiting}
-          attention={s.attention}
-          needSignIn={s.needSignIn}
-          onSignIn={async (staffId, pin) => {
-            const err = await s.signIn(staffId, pin)
-            if (!err) setScreen('home')
-            return err
-          }}
-          onOpenQueue={() => setQueueOpen(true)}
-        />
-      )}
-      {queueOpen && (
-        <QueueSheet
-          queue={s.queue}
-          online={s.online}
-          needSignIn={s.needSignIn}
-          onRetry={(id) => { void s.retryItem(id) }}
-          onSyncNow={() => { void s.syncNow() }}
-          onClose={() => setQueueOpen(false)}
-        />
-      )}
+      <TestModeContext.Provider value={testMode}>
+        {testMode && <TestBanner />}
+        <div className={testMode ? 'pt-12' : undefined}>
+          {s.me ? renderScreen() : (
+            <Login
+              staff={s.staffList}
+              online={s.online}
+              waiting={s.waiting}
+              attention={s.attention}
+              needSignIn={s.needSignIn}
+              onSignIn={async (staffId, pin) => {
+                const err = await s.signIn(staffId, pin)
+                if (!err) setScreen('home')
+                return err
+              }}
+              onOpenQueue={() => setQueueOpen(true)}
+            />
+          )}
+        </div>
+        {queueOpen && (
+          <QueueSheet
+            queue={s.queue}
+            online={s.online}
+            needSignIn={s.needSignIn}
+            onRetry={(id) => { void s.retryItem(id) }}
+            onSyncNow={() => { void s.syncNow() }}
+            onClose={() => setQueueOpen(false)}
+          />
+        )}
+      </TestModeContext.Provider>
     </PhotoContext.Provider>
   )
 }

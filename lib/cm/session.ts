@@ -79,7 +79,7 @@ export async function setCmPin(db: SupabaseClient, staffId: string, pin: string)
   if (error) throw new Error(`Could not save PIN: ${error.message}`)
 }
 
-export interface CmStaff { id: string; name: string }
+export interface CmStaff { id: string; name: string; is_test: boolean }
 
 /** Every PT signed in on this device whose PIN is still the one they signed in with. */
 export async function cmDevicePts(req: NextRequest, db: SupabaseClient): Promise<CmStaff[]> {
@@ -88,7 +88,7 @@ export async function cmDevicePts(req: NextRequest, db: SupabaseClient): Promise
   const ids = entries.map((e) => e.s)
   const [{ data: pins }, { data: staff }] = await Promise.all([
     db.from('cm_staff_pins').select('staff_id, pin_hash').in('staff_id', ids),
-    db.from('cm_staff').select('id, name, active').in('id', ids),
+    db.from('cm_staff').select('id, name, active, is_test').in('id', ids),
   ])
   const out: CmStaff[] = []
   for (const e of entries) {
@@ -96,7 +96,7 @@ export async function cmDevicePts(req: NextRequest, db: SupabaseClient): Promise
     const pin = (pins ?? []).find((x) => x.staff_id === e.s)
     if (!st || !st.active || !pin?.pin_hash) continue
     if (fingerprint(pin.pin_hash) !== e.v) continue
-    out.push({ id: st.id, name: st.name })
+    out.push({ id: st.id, name: st.name, is_test: Boolean(st.is_test) })
   }
   return out
 }

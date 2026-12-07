@@ -2,6 +2,7 @@ import { type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { requireCmAdmin } from '@/lib/cm/auth'
 import { apiError, csvDownload, dbError, json, readBody, wantsCsv } from '@/lib/cm/admin-http'
+import { cmScope, cmScopeName } from '@/lib/cm/scope'
 
 type One<T> = T | T[] | null
 const pick = <T,>(v: One<T>): T | null => (Array.isArray(v) ? v[0] ?? null : v)
@@ -12,9 +13,11 @@ export async function GET(request: NextRequest) {
   if ('error' in auth) return auth.error
   const { db } = auth
 
+  const test = cmScope(request.nextUrl.searchParams)
   const { data, error } = await db.from('cm_flags')
     .select('id, shortfall, created_at, products(sku, name), sale:cm_sales!inner(sale_no, business_day, shift_id)')
     .is('resolved_at', null)
+    .eq('is_test', test)
     .order('created_at', { ascending: false })
     .order('id')
   if (error) return dbError(error)
@@ -39,7 +42,7 @@ export async function GET(request: NextRequest) {
       ['business_day', 'sale_no', 'sku', 'name', 'shortfall', 'created_at'],
       rows.map((r) => [r.business_day, r.sale_no, r.sku, r.name, r.shortfall, r.created_at]))
   }
-  return json({ rows })
+  return json({ scope: cmScopeName(test), rows })
 }
 
 const ResolveSchema = z.object({ id: z.uuid() })

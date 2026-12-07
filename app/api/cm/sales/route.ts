@@ -34,7 +34,7 @@ export async function POST(req: NextRequest) {
   const body = parsed.data
 
   const [{ tiles }, { data: discounts }] = await Promise.all([
-    loadCmCatalog(db),
+    loadCmCatalog(db, { test: staff.is_test }),
     db.from('cm_discounts').select('id, label, type, params, sort').eq('active', true),
   ])
   const priced = priceCart(

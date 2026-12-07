@@ -14,14 +14,16 @@ export async function GET(req: NextRequest) {
   const devicePts = await cmDevicePts(req, db)
   if (devicePts.length === 0) return Response.json({ error: 'Sign in with your PIN.' }, { status: 401 })
   const staff = devicePts[0]
+  // The device's PTs are all one mode (login refuses a mix): test PTs see the sandbox only.
+  const testMode = devicePts.some((p) => p.is_test)
 
   const today = cmBusinessDay()
   const [{ data: settings }, { data: openRows }, { data: lastClosed }, { data: todayShifts }, { data: todaySales }] = await Promise.all([
     db.from('cm_settings').select('baseline_at, default_float').eq('id', 1).single(),
-    db.from('cm_shifts').select('id, staff_id, opening_float, started_at, business_day, cm_staff(name)').eq('status', 'open'),
-    db.from('cm_shifts').select('id, ended_at, cash_counted').eq('status', 'closed').order('ended_at', { ascending: false }).limit(1),
-    db.from('cm_shifts').select('id').eq('business_day', today).limit(1),
-    db.from('cm_sales').select('payment_method, total, voided_at, shift_id').eq('business_day', today),
+    db.from('cm_shifts').select('id, staff_id, opening_float, started_at, business_day, cm_staff(name)').eq('status', 'open').eq('is_test', testMode),
+    db.from('cm_shifts').select('id, ended_at, cash_counted').eq('status', 'closed').eq('is_test', testMode).order('ended_at', { ascending: false }).limit(1),
+    db.from('cm_shifts').select('id').eq('business_day', today).eq('is_test', testMode).limit(1),
+    db.from('cm_sales').select('payment_method, total, voided_at, shift_id').eq('business_day', today).eq('is_test', testMode),
   ])
 
   const open = (openRows ?? [])[0] as unknown as
@@ -50,7 +52,9 @@ export async function GET(req: NextRequest) {
   return Response.json({
     staff,
     device_pts: devicePts,
-    live: Boolean(settings?.baseline_at),
+    test_mode: testMode,
+    // Test mode needs no go-live baseline (the SQL does not check it for is_test shifts).
+    live: testMode || Boolean(settings?.baseline_at),
     default_float: Number(settings?.default_float ?? 200),
     first_of_day: (todayShifts ?? []).length === 0,
     open_shift: open

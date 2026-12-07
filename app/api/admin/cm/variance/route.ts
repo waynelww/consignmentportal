@@ -5,6 +5,7 @@ import { csvDownload, dbError, json, wantsCsv } from '@/lib/cm/admin-http'
 import { parseRange } from '@/lib/cm/range'
 import { fromSen, toSen } from '@/lib/cm/money'
 import { groupBy, summariseShift, type CountRow, type ShiftRow } from '@/lib/cm/shift-report'
+import { cmScope, cmScopeName } from '@/lib/cm/scope'
 
 type Named = { name: string } | { name: string }[] | null
 const nameOf = (s: Named) => (Array.isArray(s) ? s[0]?.name ?? '' : s?.name ?? '')
@@ -20,11 +21,13 @@ export async function GET(request: NextRequest) {
   if ('error' in range) return json({ error: range.error }, 400)
   const { from, to } = range
   const by = sp.get('by') === 'sku' ? 'sku' : 'pt'
+  const test = cmScope(sp)
 
   try {
     const shifts = await fetchAll<Record<string, unknown>>((a, b) =>
       db.from('cm_shifts')
         .select('id, business_day, staff_id, status, started_at, ended_at, closing_day, first_of_day, opening_float, cash_expected, cash_counted, card_expected, card_terminal_total, qr_total, handover_flags, cm_staff(name)')
+        .eq('is_test', test)
         .gte('business_day', from)
         .lte('business_day', to)
         .order('started_at')
@@ -34,6 +37,8 @@ export async function GET(request: NextRequest) {
     const counts = await fetchAll<Record<string, unknown>>((a, b) =>
       db.from('cm_shift_counts')
         .select('shift_id, product_id, zone, expected, counted, variance, products(sku, name, category), cm_shifts!inner(business_day)')
+        .eq('is_test', test)
+        .eq('cm_shifts.is_test', test)
         .gte('cm_shifts.business_day', from)
         .lte('cm_shifts.business_day', to)
         .order('shift_id')
@@ -80,6 +85,7 @@ export async function GET(request: NextRequest) {
       const memberRows = await fetchAll<Record<string, unknown>>((a, b) =>
         db.from('cm_shift_staff')
           .select('shift_id, staff_id, cm_staff(name), cm_shifts!inner(business_day)')
+          .eq('cm_shifts.is_test', test)
           .gte('cm_shifts.business_day', from)
           .lte('cm_shifts.business_day', to)
           .order('shift_id')
@@ -117,7 +123,7 @@ export async function GET(request: NextRequest) {
           ['pt_name', 'shifts', 'shifts_cash_off', 'missing_pairs', 'likely_rung_wrong', 'over_count', 'cash_variance', 'card_variance', 'handovers_disputed'],
           rows.map((r) => [r.pt_name, r.shifts, r.shifts_cash_off, r.missing_pairs, r.likely_rung_wrong, r.over_count, r.cash_variance, r.card_variance, r.handovers_disputed]))
       }
-      return json({ from, to, by, rows })
+      return json({ scope: cmScopeName(test), from, to, by, rows })
     }
 
     // by SKU: display and back totals, missing/over units across both zones, shifts where it was off.
@@ -140,7 +146,7 @@ export async function GET(request: NextRequest) {
         ['sku', 'display_variance', 'back_variance', 'missing_units', 'over_units', 'shifts_off'],
         rows.map((r) => [r.sku, r.display_variance, r.back_variance, r.missing_units, r.over_units, r.shifts_off]))
     }
-    return json({ from, to, by, rows })
+    return json({ scope: cmScopeName(test), from, to, by, rows })
   } catch (e) {
     return dbError({ message: e instanceof Error ? e.message : String(e) })
   }

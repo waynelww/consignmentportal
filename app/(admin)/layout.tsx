@@ -139,6 +139,7 @@ function getPageTitle(pathname: string): string {
     '/admin/central-market/variance': 'Central Market · Variance',
     '/admin/central-market/stock': 'Central Market · Stock',
     '/admin/central-market/settings': 'Central Market · Settings',
+    '/admin/central-market/test-activity': 'Central Market · Test activity',
     '/admin/fixtures': 'Fixtures',
     '/admin/payments': 'Payments',
     '/admin/exports': 'Data Export',

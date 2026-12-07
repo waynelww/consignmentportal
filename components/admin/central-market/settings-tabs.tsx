@@ -289,7 +289,7 @@ function ParRow({ row, onSave }: { row: StockRowLite; onSave: (r: StockRowLite, 
 
 // ─── Staff and PINs ─────────────────────────────────────────────────────────
 
-interface StaffRow { id: string; name: string; phone: string | null; active: boolean; has_pin: boolean }
+interface StaffRow { id: string; name: string; phone: string | null; active: boolean; is_test: boolean; has_pin: boolean }
 
 export function StaffTab() {
   const { data, error, loading, reload } = useCmData<{ rows: StaffRow[] }>('/api/admin/cm/staff')
@@ -317,6 +317,20 @@ export function StaffTab() {
   async function toggleActive(r: StaffRow) {
     try {
       await cmFetch('/api/admin/cm/staff', { method: 'PATCH', body: JSON.stringify({ id: r.id, active: !r.active }) })
+      reload()
+    } catch (err) {
+      toast.error((err as Error).message)
+    }
+  }
+
+  async function toggleTest(r: StaffRow) {
+    const msg = r.is_test
+      ? `Take ${r.name} out of test mode? Their future shifts and sales count as real.`
+      : `Mark ${r.name} as a test PT? They practise in the sandbox, and their activity is kept out of every real report.`
+    if (!window.confirm(msg)) return
+    try {
+      await cmFetch('/api/admin/cm/staff', { method: 'PATCH', body: JSON.stringify({ id: r.id, is_test: !r.is_test }) })
+      toast.success(r.is_test ? `${r.name} is a real PT now` : `${r.name} is a test PT`)
       reload()
     } catch (err) {
       toast.error((err as Error).message)
@@ -352,23 +366,29 @@ export function StaffTab() {
       )}
 
       <Card title="PTs" action={<CsvLink href="/api/admin/cm/staff?format=csv" />}>
+        <p className="text-xs text-gray-500 mb-4">
+          A <span className="font-medium text-orange-700">Test</span> PT practises in the sandbox. Their shifts, sales and counts are kept out of every real report.
+        </p>
         {loading && !data ? <div className="h-32 bg-gray-100 animate-pulse rounded-lg" /> :
           !data || data.rows.length === 0 ? <Empty>No PTs yet. Add one below.</Empty> : (
             <div className={TABLE_WRAP}>
               <table className="min-w-full divide-y divide-gray-100">
                 <thead className="bg-gray-50"><tr>
-                  <th className={TH}>Name</th><th className={TH}>Phone</th><th className={TH}>PIN</th><th className={TH}>Active</th><th className={TH}></th>
+                  <th className={TH}>Name</th><th className={TH}>Phone</th><th className={TH}>PIN</th><th className={TH}>Active</th><th className={TH}>Test PT</th><th className={TH}></th>
                 </tr></thead>
                 <tbody className="divide-y divide-gray-100">
                   {data.rows.map((r) => (
                     <tr key={r.id} className={cn(!r.active && 'text-gray-400')}>
-                      <td className={TD + ' font-medium'}>{r.name}</td>
+                      <td className={TD + ' font-medium'}>{r.name}{r.is_test && <span className="ml-2 align-middle"><Badge tone="warn">Test</Badge></span>}</td>
                       <td className={TD}>{r.phone || '—'}</td>
                       <td className={TD}>{r.has_pin ? <Badge tone="ok">Set</Badge> : <Badge tone="warn">No PIN</Badge>}</td>
                       <td className={TD}>
                         <button onClick={() => toggleActive(r)} className={cn(BTN, r.active ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-gray-100 text-gray-600 hover:bg-gray-200')}>
                           {r.active ? 'Active' : 'Inactive'}
                         </button>
+                      </td>
+                      <td className={TD}>
+                        <button onClick={() => toggleTest(r)} className={BTN_LINE}>{r.is_test ? 'Make real' : 'Make test'}</button>
                       </td>
                       <td className={TD}>
                         <button onClick={() => resetPin(r)} className={BTN_LINE}><KeyRound size={13} className="inline mr-1" />Reset PIN</button>

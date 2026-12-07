@@ -4,6 +4,7 @@ import { fetchAll } from '@/lib/cm/fetch-all'
 import { csvDownload, dbError, json, wantsCsv } from '@/lib/cm/admin-http'
 import { parseRange } from '@/lib/cm/range'
 import { groupBy, summariseShift, type CountRow, type SaleRow, type ShiftRow } from '@/lib/cm/shift-report'
+import { cmScope, cmScopeName } from '@/lib/cm/scope'
 
 type StaffEmbed = { name: string } | { name: string }[] | null
 // Everyone on the shift: the owner and every helper, with when they joined and left.
@@ -19,11 +20,13 @@ export async function GET(request: NextRequest) {
   const range = parseRange(sp)
   if ('error' in range) return json({ error: range.error }, 400)
   const { from, to } = range
+  const test = cmScope(sp)
 
   try {
     const shifts = await fetchAll<Record<string, unknown>>((a, b) =>
       db.from('cm_shifts')
         .select('id, business_day, status, started_at, ended_at, closing_day, first_of_day, opening_float, cash_expected, cash_counted, card_expected, card_terminal_total, qr_total, handover_flags, cm_staff(name)')
+        .eq('is_test', test)
         .gte('business_day', from)
         .lte('business_day', to)
         .order('started_at')
@@ -33,6 +36,7 @@ export async function GET(request: NextRequest) {
     const sales = await fetchAll<Record<string, unknown>>((a, b) =>
       db.from('cm_sales')
         .select('id, shift_id, total, voided_at, cm_sale_items(qty, is_pair)')
+        .eq('is_test', test)
         .gte('business_day', from)
         .lte('business_day', to)
         .order('business_day')
@@ -41,7 +45,9 @@ export async function GET(request: NextRequest) {
 
     const counts = await fetchAll<Record<string, unknown>>((a, b) =>
       db.from('cm_shift_counts')
-        .select('shift_id, product_id, zone, expected, counted, variance, products(sku, category), cm_shifts!inner(business_day)')
+        .select('shift_id, product_id, zone, expected, counted, variance, products(sku, category), cm_shifts!inner(business_day, is_test)')
+        .eq('is_test', test)
+        .eq('cm_shifts.is_test', test)
         .gte('cm_shifts.business_day', from)
         .lte('cm_shifts.business_day', to)
         .order('shift_id')
@@ -51,7 +57,8 @@ export async function GET(request: NextRequest) {
 
     const memberRows = await fetchAll<Record<string, unknown>>((a, b) =>
       db.from('cm_shift_staff')
-        .select('shift_id, staff_id, role, joined_at, left_at, cm_staff(name), cm_shifts!inner(business_day)')
+        .select('shift_id, staff_id, role, joined_at, left_at, cm_staff(name), cm_shifts!inner(business_day, is_test)')
+        .eq('cm_shifts.is_test', test)
         .gte('cm_shifts.business_day', from)
         .lte('cm_shifts.business_day', to)
         .order('shift_id')
@@ -160,7 +167,7 @@ export async function GET(request: NextRequest) {
           r.handover_disputed]))
     }
 
-    return json({ from, to, shifts: rows })
+    return json({ scope: cmScopeName(test), from, to, shifts: rows })
   } catch (e) {
     return dbError({ message: e instanceof Error ? e.message : String(e) })
   }

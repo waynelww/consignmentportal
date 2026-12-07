@@ -46,6 +46,7 @@ const TABS = [
   { label: 'Variance', href: '/admin/central-market/variance' },
   { label: 'Stock', href: '/admin/central-market/stock' },
   { label: 'Settings', href: '/admin/central-market/settings' },
+  { label: 'Test activity', href: '/admin/central-market/test-activity' },
 ]
 
 export function CmNav() {

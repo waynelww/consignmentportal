@@ -1070,6 +1070,40 @@ bonuses and products-sold never read CM data, and CM never reads event data.
 - **Share to WhatsApp:** `wa.me` with prefilled text, no phone number
   (`lib/cm/share.ts`), for the stock result and the cash result.
 
+### Test mode (practice before go-live)
+
+- **Who:** a PT whose `cm_staff.is_test` is true. Admin sets it in Settings → Staff
+  (the "Make test" / "Make real" toggle; a Test badge shows on the row).
+- **What a test PT sees:** the full till flow (sell, void, refill, first shift,
+  handover with a second test PT, end of day, Share to WhatsApp). Every screen
+  shows an orange **"TEST MODE — nothing is real"** banner, and the WhatsApp text
+  starts with the same line.
+- **Sandbox:** test activity reads and writes `cm_test_stock_zones`, a copy of
+  `cm_stock_zones`. Every test shift, sale, refill, count and flag is stamped
+  `is_test = true`.
+- **What test mode never touches:** `location_stock`, `cm_stock_zones`,
+  `stock_transfers`, real shifts, real sales, real cash/card/QR figures.
+  `supabase/tests/cm_test_mode_scenario.sql` proves this (a snapshot of all of
+  these is unchanged after a full test flow).
+- **Independence:** a test shift never blocks a real shift and a real shift never
+  blocks a test shift (each mode has its own single open shift). Test mode works
+  **before go-live**; it does not need the baseline count.
+- **Mixing is refused:** a real PT and a test PT cannot be signed in on the same
+  device at once (login returns 409). A PT on the wrong-mode shift gets
+  `CM:MODE_MISMATCH`.
+- **Admin views exclude test data.** Shifts, shift detail, variance, sales,
+  overview/Today, stock refills, flags and every CSV read real rows only. The
+  **Test activity** tab (`?scope=test`) shows test shifts, sales, counts and
+  variance, with an orange "TEST DATA — not real" banner.
+- **Reset test data:** Test activity → "Reset test data" (asks for confirmation).
+  It calls `cm_test_reset()`: deletes every test shift, sale, refill and flag, and
+  re-copies `cm_stock_zones` into the sandbox. Real data is not touched. The route
+  is `POST /api/admin/cm/test/reset` with `{"confirm":"RESET TEST DATA"}`.
+- **Scenario tests (run on a fresh database after the migration):**
+  `supabase/tests/cm_handover_scenario.sql` (real handover path) and
+  `supabase/tests/cm_test_mode_scenario.sql` (test mode isolation, mode guards,
+  reset, go-live independence). Each prints a PASSED line on success.
+
 ### Offline (speed)
 
 - The catalogue (with photos), the PT session and the discounts are cached on the
@@ -1099,6 +1133,8 @@ bonuses and products-sold never read CM data, and CM never reads event data.
 - **Open for the PR:** `lib/cm/pricing.ts` takes tiles typed with `left`; the POS
   screens pass a placeholder. `lib/pos/catalog.ts` (event code, not edited here)
   is the shared source of that type.
+- **Test mode:** built (see Test mode above). Its SQL scenario passes on a fresh
+  database; the PT and admin UI are not yet run in a browser.
 - **Not verified:** sign-in, sales, sync, handover and offline have not been run
   against a live database or in a browser. Only the pure rules and the SQL
   scenario have been checked.
@@ -1122,7 +1158,9 @@ bonuses and products-sold never read CM data, and CM never reads event data.
    list and confirm. This runs **once** (`cm_settings.baseline_at`). Differences
    from the current XCMS quantity are logged as opening adjustments, not shift
    variance. `/cm` refuses sales and counts until this is confirmed.
-7. Open `/cm` on the till device, PIN login, open the first shift of the day
+7. Test PTs can practise any time before this step; their data never reaches real
+   reports (see Test mode).
+8. Open `/cm` on the till device, PIN login, open the first shift of the day
    (`shift/open`, with the float). Later shifts start through the handover.
 
 ## Event layout builder

@@ -4,6 +4,7 @@ import { cmBusinessDay } from '@/lib/cm/day'
 import { fetchAll } from '@/lib/cm/fetch-all'
 import { csvDownload, dbError, json, wantsCsv } from '@/lib/cm/admin-http'
 import { klDayEnd, klDayStart, parseRange } from '@/lib/cm/range'
+import { cmScope, cmScopeName } from '@/lib/cm/scope'
 
 type Named<T> = T | T[] | null
 const first = <T,>(v: Named<T>): T | null => (Array.isArray(v) ? v[0] ?? null : v)
@@ -18,6 +19,7 @@ export async function GET(request: NextRequest) {
   const range = parseRange(sp)
   if ('error' in range) return json({ error: range.error }, 400)
   const { from, to } = range
+  const test = cmScope(sp)
 
   try {
     const refills = await fetchAll<{
@@ -27,6 +29,7 @@ export async function GET(request: NextRequest) {
     }>((a, b) =>
       db.from('cm_refills')
         .select('id, client_id, shift_id, qty, created_at, products(sku, name), staff:cm_staff!staff_id(name)')
+        .eq('is_test', test)
         .gte('created_at', klDayStart(from))
         .lt('created_at', klDayEnd(to))
         .order('created_at')
@@ -50,7 +53,7 @@ export async function GET(request: NextRequest) {
         ['date', 'staff', 'sku', 'qty', 'client_id', 'shift_id'],
         rows.map((r) => [r.date, r.staff, r.sku, r.qty, r.client_id, r.shift_id]))
     }
-    return json({ from, to, rows })
+    return json({ scope: cmScopeName(test), from, to, rows })
   } catch (e) {
     return dbError({ message: e instanceof Error ? e.message : String(e) })
   }

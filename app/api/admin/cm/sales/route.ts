@@ -3,6 +3,7 @@ import { requireCmAdmin } from '@/lib/cm/auth'
 import { fetchAll } from '@/lib/cm/fetch-all'
 import { csvDownload, dbError, json, wantsCsv } from '@/lib/cm/admin-http'
 import { parseRange } from '@/lib/cm/range'
+import { cmScope, cmScopeName } from '@/lib/cm/scope'
 import { sumRm } from '@/lib/cm/money'
 
 type Named = { name: string } | { name: string }[] | null
@@ -18,11 +19,13 @@ export async function GET(request: NextRequest) {
   const range = parseRange(sp)
   if ('error' in range) return json({ error: range.error }, 400)
   const { from, to } = range
+  const test = cmScope(sp)
 
   try {
     const sales = await fetchAll<Record<string, unknown>>((a, b) =>
       db.from('cm_sales')
         .select('id, sale_no, business_day, created_at, shift_id, payment_method, subtotal, discount_label, discount_amount, total, cash_received, change, offline, voided_at, void_reason, staff:cm_staff!staff_id(name), cm_sale_items(sku, name, kind, qty, unit_price, is_pair)')
+        .eq('is_test', test)
         .gte('business_day', from)
         .lte('business_day', to)
         .order('business_day')
@@ -62,6 +65,7 @@ export async function GET(request: NextRequest) {
 
     const live = rows.filter((r) => !r.voided_at)
     return json({
+      scope: cmScopeName(test),
       from,
       to,
       rows,

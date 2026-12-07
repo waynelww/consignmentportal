@@ -25,6 +25,7 @@ export function Result({ response, onDone }: { response: EndResponse; onDone: ()
     ptName: r.pt_name,
     whenLabel: r.when_label,
     kind: 'stock',
+    test: r.is_test === true,
     rows: [
       ...r.display.map((d) => ({ sku: d.sku, variance: d.variance })),
       ...r.back.map((b) => ({ sku: `BACK ${b.sku}`, variance: b.variance })),
@@ -37,6 +38,7 @@ export function Result({ response, onDone }: { response: EndResponse; onDone: ()
     ptName: r.pt_name,
     whenLabel: r.when_label,
     kind: 'cash',
+    test: r.is_test === true,
     cash: { expected: cashExpected, counted: cashCounted },
   })
   const cardDiff = fromSen(toSen(r.card_terminal_total) - toSen(r.card_expected))

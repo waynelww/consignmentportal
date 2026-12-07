@@ -10,7 +10,7 @@ export async function GET(request: NextRequest) {
   const { db } = auth
 
   const [staffRes, pinRes] = await Promise.all([
-    db.from('cm_staff').select('id, name, phone, active').order('name').order('id'),
+    db.from('cm_staff').select('id, name, phone, active, is_test').order('name').order('id'),
     db.from('cm_staff_pins').select('staff_id'),
   ])
   if (staffRes.error) return dbError(staffRes.error)
@@ -22,13 +22,14 @@ export async function GET(request: NextRequest) {
     name: s.name,
     phone: s.phone,
     active: s.active,
+    is_test: Boolean(s.is_test),
     has_pin: withPin.has(s.id),
   }))
 
   if (wantsCsv(request.nextUrl.searchParams)) {
     return csvDownload('cm-staff',
-      ['name', 'phone', 'active', 'has_pin'],
-      rows.map((r) => [r.name, r.phone, r.active, r.has_pin]))
+      ['name', 'phone', 'active', 'is_test', 'has_pin'],
+      rows.map((r) => [r.name, r.phone, r.active, r.is_test, r.has_pin]))
   }
   return json({ rows })
 }
@@ -48,16 +49,18 @@ export async function POST(request: NextRequest) {
 
   const { data, error } = await db.from('cm_staff')
     .insert({ name: body.data.name, phone: body.data.phone || null })
-    .select('id, name, phone, active')
+    .select('id, name, phone, active, is_test')
     .single()
   if (error) return dbError(error)
-  return json({ ...data, has_pin: false }, 201)
+  return json({ ...data, is_test: Boolean(data.is_test), has_pin: false }, 201)
 }
 
 const UpdateSchema = z.object({
   id: z.uuid(),
   name: z.string().trim().min(1, 'Name is required').max(60).optional(),
   active: z.boolean().optional(),
+  // Test PT: practises in the sandbox; their activity is kept out of every real report.
+  is_test: z.boolean().optional(),
 })
 
 export async function PATCH(request: NextRequest) {
@@ -67,15 +70,16 @@ export async function PATCH(request: NextRequest) {
 
   const body = await readBody(request, UpdateSchema)
   if ('error' in body) return body.error
-  const { id, name, active } = body.data
-  if (name === undefined && active === undefined) return apiError('Nothing to change', 400)
+  const { id, name, active, is_test } = body.data
+  if (name === undefined && active === undefined && is_test === undefined) return apiError('Nothing to change', 400)
 
-  const patch: { name?: string; active?: boolean } = {}
+  const patch: { name?: string; active?: boolean; is_test?: boolean } = {}
   if (name !== undefined) patch.name = name
   if (active !== undefined) patch.active = active
+  if (is_test !== undefined) patch.is_test = is_test
 
-  const { data, error } = await db.from('cm_staff').update(patch).eq('id', id).select('id, name, phone, active').maybeSingle()
+  const { data, error } = await db.from('cm_staff').update(patch).eq('id', id).select('id, name, phone, active, is_test').maybeSingle()
   if (error) return dbError(error)
   if (!data) return apiError('PT not found', 404)
-  return json(data)
+  return json({ ...data, is_test: Boolean(data.is_test) })
 }
