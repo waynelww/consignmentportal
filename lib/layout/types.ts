@@ -43,6 +43,8 @@ export interface FixtureDef {
   width: number
   depth: number
   unit: LayoutUnit
+  /** Optional height in the fixture's unit (null = default by name, see heights.ts). */
+  height: number | null
   quantity_owned: number
   display_capacity: number
   color: string | null

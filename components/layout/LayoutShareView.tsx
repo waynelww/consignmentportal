@@ -9,6 +9,7 @@ import { ZoomIn, ZoomOut, Loader2 } from 'lucide-react'
 import { cn, formatMYDate } from '@/lib/utils'
 import { LayoutCanvas, canvasDataFor } from './LayoutCanvas'
 import { buildDefs } from './defs'
+import { View3D } from './View3D'
 import { formatMeasure } from '@/lib/layout/format'
 import type { PublicLayoutView } from '@/lib/layout/view-types'
 
@@ -102,6 +103,11 @@ export function LayoutShareView({ token }: { token: string }) {
           <div className="overflow-auto rounded-lg bg-gray-50 p-3" style={{ maxHeight: '70vh' }}>
             <LayoutCanvas grid={canvas.grid} cell={canvas.px} items={canvas.items} zones={canvas.zones} ghost={null} readOnly />
           </div>
+        </section>
+
+        <section className="rounded-xl bg-white p-4 shadow-sm">
+          <h2 className="mb-2 text-sm font-semibold">3D view</h2>
+          <View3D content={data.content} fixtures={data.fixtures} colours={data.colours} eventName={data.event.name} photos="off" />
         </section>
 
         <section className="overflow-x-auto rounded-xl bg-white p-4 shadow-sm">

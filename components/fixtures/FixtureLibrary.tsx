@@ -9,6 +9,7 @@ import { toast } from 'sonner'
 import { Plus, Pencil, X, Loader2, Image as ImageIcon, Trash2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { formatMeasure } from '@/lib/layout/format'
+import { defaultHeightInUnit, defaultFor } from '@/lib/layout/heights'
 import { LAYOUT_UNITS, LAYOUT_UNIT_LABELS, type FixtureDef, type LayoutUnit } from '@/lib/layout/types'
 
 interface FormState {
@@ -17,6 +18,8 @@ interface FormState {
   width: string
   depth: string
   unit: LayoutUnit
+  /** Empty = use the default height for the name (see lib/layout/heights.ts). */
+  height: string
   quantity_owned: string
   display_capacity: string
   color: string | null
@@ -27,13 +30,14 @@ interface FormState {
 }
 
 const EMPTY: FormState = {
-  id: null, name: '', width: '', depth: '', unit: 'ft', quantity_owned: '0', display_capacity: '0',
+  id: null, name: '', width: '', depth: '', unit: 'ft', height: '', quantity_owned: '0', display_capacity: '0',
   color: null, notes: '', active: true, accessories: [], photo_url: null,
 }
 
 function toForm(f: FixtureDef): FormState {
   return {
     id: f.id, name: f.name, width: String(f.width), depth: String(f.depth), unit: f.unit,
+    height: f.height == null ? '' : String(f.height),
     quantity_owned: String(f.quantity_owned), display_capacity: String(f.display_capacity),
     color: f.color, notes: f.notes ?? '', active: f.active,
     accessories: f.accessories.map((a) => ({ item: a.item, qty: String(a.qty) })),
@@ -92,6 +96,8 @@ export function FixtureLibrary() {
       width: Number(form.width),
       depth: Number(form.depth),
       unit: form.unit,
+      // Empty clears the height, so the name default applies.
+      height: form.height.trim() === '' ? null : Number(form.height),
       quantity_owned: Math.round(Number(form.quantity_owned) || 0),
       display_capacity: Math.round(Number(form.display_capacity) || 0),
       color: form.color,
@@ -131,7 +137,7 @@ export function FixtureLibrary() {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        name: f.name, width: f.width, depth: f.depth, unit: f.unit, quantity_owned: f.quantity_owned,
+        name: f.name, width: f.width, depth: f.depth, unit: f.unit, height: f.height, quantity_owned: f.quantity_owned,
         display_capacity: f.display_capacity, color: f.color, notes: f.notes, active: !f.active, accessories: f.accessories,
       }),
     })
@@ -176,6 +182,7 @@ export function FixtureLibrary() {
                   {!f.active && <span className="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-gray-600">Off</span>}
                 </div>
                 <p className="text-[11px] text-gray-600">{formatMeasure(f.width, f.unit)} × {formatMeasure(f.depth, f.unit)}</p>
+                <p className="text-[11px] text-gray-600">Height {f.height != null ? formatMeasure(f.height, f.unit) : `${formatMeasure(defaultHeightInUnit(f.name, f.unit).value, defaultHeightInUnit(f.name, f.unit).unit)} (default)`}</p>
                 <p className="text-[11px] text-gray-600">Owned {f.quantity_owned} · {f.display_capacity} pairs display</p>
                 {f.accessories.length > 0 && (
                   <p className="text-[11px] text-gray-500 truncate">{f.accessories.map((a) => `${a.qty} ${a.item}`).join(', ')}</p>
@@ -217,6 +224,16 @@ export function FixtureLibrary() {
                   </select>
                 </Field>
               </div>
+
+              <Field label={`Height (${LAYOUT_UNIT_LABELS[form.unit]}, optional)`}>
+                <input type="number" min={0} step="any" value={form.height} onChange={(e) => set('height', e.target.value)}
+                  placeholder={`${defaultHeightInUnit(form.name, form.unit).value.toFixed(2).replace(/\.?0+$/, '')} (default)`} className="input" />
+                <span className="text-[10px] text-gray-500">
+                  {form.height.trim() === ''
+                    ? `Empty uses the default ${formatMeasure(defaultHeightInUnit(form.name, form.unit).value, defaultHeightInUnit(form.name, form.unit).unit)} (${defaultFor(form.name).label}). Used in the 3D view only.`
+                    : 'Used in the 3D view only. Clear it to go back to the default.'}
+                </span>
+              </Field>
 
               <div className="grid grid-cols-2 gap-2">
                 <Field label="Quantity owned">

@@ -65,7 +65,7 @@ function withTypes(item: PlacedFixture, types: LayoutProductType[], colours: Map
   return { ...item, types, product_ids, pairs }
 }
 
-export function LayoutBuilder({ view, eventId, onSaved }: { view: AdminLayoutView; eventId: string; onSaved: () => void }) {
+export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view: AdminLayoutView; eventId: string; onSaved: () => void; onDirtyChange?: (dirty: boolean) => void }) {
   const fixtures = view.fixtures
   const colourList = view.colours
   const savedContent = view.layout.content
@@ -115,6 +115,9 @@ export function LayoutBuilder({ view, eventId, onSaved }: { view: AdminLayoutVie
   }, [])
 
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(savedContent), [draft, savedContent])
+  // The page's 3D view says when the Plan has unsaved changes.
+  useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange])
   useEffect(() => {
     if (!dirty) return
     const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }

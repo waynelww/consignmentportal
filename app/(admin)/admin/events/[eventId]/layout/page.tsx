@@ -10,10 +10,12 @@ import { LayoutBuilder } from '@/components/layout/LayoutBuilder'
 import { LayoutOutputs } from '@/components/layout/LayoutOutputs'
 import { LayoutHistory, ChangedAfterFinalBanner } from '@/components/layout/LayoutHistory'
 import { ShareLinkCard } from '@/components/layout/ShareLinkCard'
+import { View3D } from '@/components/layout/View3D'
 
-type Tab = 'plan' | 'outputs' | 'history'
+type Tab = 'plan' | 'view3d' | 'outputs' | 'history'
 const TABS: { key: Tab; label: string }[] = [
   { key: 'plan', label: 'Plan' },
+  { key: 'view3d', label: '3D view' },
   { key: 'outputs', label: 'Fixtures & stock' },
   { key: 'history', label: 'History' },
 ]
@@ -23,6 +25,8 @@ export default function EventLayoutPage() {
   const [view, setView] = useState<AdminLayoutView | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>('plan')
+  // Plan keeps its unsaved edits when another tab is open; the 3D view notes them.
+  const [planDirty, setPlanDirty] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -78,7 +82,20 @@ export default function EventLayoutPage() {
         ))}
       </div>
 
-      {tab === 'plan' && <LayoutBuilder view={view} eventId={eventId} onSaved={load} />}
+      {/* Kept mounted (hidden on other tabs) so unsaved Plan edits survive a tab switch. */}
+      <div className={tab === 'plan' ? undefined : 'hidden'}>
+        <LayoutBuilder view={view} eventId={eventId} onSaved={load} onDirtyChange={setPlanDirty} />
+      </div>
+      {tab === 'view3d' && (
+        <View3D
+          content={view.layout.content}
+          fixtures={view.fixtures}
+          colours={view.colours}
+          eventName={view.event.name}
+          photos="phone-off"
+          note={planDirty ? '3D shows the last saved version. The Plan has unsaved changes, which are not in this picture.' : null}
+        />
+      )}
       {tab === 'outputs' && <LayoutOutputs view={view} />}
       {tab === 'history' && <LayoutHistory view={view} eventId={eventId} onChanged={load} />}
     </div>
