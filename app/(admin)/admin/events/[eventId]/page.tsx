@@ -11,6 +11,8 @@ import { toast } from 'sonner'
 import { TargetCalculator } from '@/components/events/target-calculator'
 import { PartTimersSection } from '@/components/events/part-timers-section'
 import { PosSalesSection } from '@/components/events/pos-sales-section'
+import { LayoutSummaryCard } from '@/components/layout/LayoutSummaryCard'
+import { eventStockPrefillKey, parsePrefill } from '@/lib/layout/prefill'
 import { StockListToggle, StockListPanel, type StockListLineIn } from '@/components/stock/StockListReader'
 import { isExcludedFromPos, isPatchSku } from '@/lib/pos/catalog'
 import type { PatchSummary } from '@/lib/pos/patches'
@@ -116,6 +118,20 @@ export default function EventDetailPage() {
     supabase.from('products').select('id, sku, name, image_url').eq('is_active', true).order('sku')
       .then(({ data }) => setProducts((data ?? []) as unknown as Product[]))
   }, [fetchDetail])
+
+  // "Load stock list into event stock" (layout page): the list arrives here as a
+  // draft in Add stock. Nothing is added until the Add button is pressed.
+  useEffect(() => {
+    if (!event || event.status !== 'active') return
+    const key = eventStockPrefillKey(eventId)
+    const lines = parsePrefill(sessionStorage.getItem(key))
+    if (lines.length === 0) return
+    sessionStorage.removeItem(key)
+    setDirection('add')
+    setDraft(lines.map((l) => ({ product_id: l.product_id, quantity: l.quantity })))
+    toast.message(`Stock list loaded (${lines.length} colour${lines.length === 1 ? '' : 's'}). Check the pairs, then press Add.`)
+    requestAnimationFrame(() => document.getElementById('event-stock')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+  }, [event, eventId])
 
   function addDraftItem(productId: string) {
     setDraft((prev) => {
@@ -352,11 +368,14 @@ export default function EventDetailPage() {
       <TargetCalculator eventId={event.id} eventName={event.name} startDate={event.start_date} endDate={event.end_date}
         onSaved={() => setSalesKey((k) => k + 1)} />
 
+      {/* Layout: plan the booth, and the fixtures and stock to bring. */}
+      <LayoutSummaryCard eventId={event.id} />
+
       {/* Event stock — only while active. Add stock into the event, or remove
           it (corrections), by search or bulk paste/file import. Event stock
           is separate from Office: nothing is taken from or put back into it. */}
       {isActive && (
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
+        <div id="event-stock" className="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-sm font-semibold text-gray-900">Event Stock</h3>
             <div className="inline-flex rounded-lg border border-gray-200 overflow-hidden">

@@ -1,0 +1,105 @@
+// Event Layout Builder — turns two layout versions into readable change lines
+// for the history log. Pure. Fixtures and colours are matched by their ids,
+// so a moved or renamed fixture is "moved", never "removed and added".
+
+import type { LayoutContent, PlacedFixture } from './types'
+import { PRODUCT_TYPE_LABELS, type LayoutProductType } from './types'
+
+export interface DiffNames {
+  fixtureName: (fixtureId: string) => string
+  colourLabel: (productId: string) => string
+}
+
+const fmt = (n: number) => (Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2))))
+
+function typeList(types: LayoutProductType[]): string {
+  return types.length ? types.map((t) => PRODUCT_TYPE_LABELS[t] ?? t).join(', ') : 'none'
+}
+
+function listDiff(before: string[], after: string[]): { added: string[]; removed: string[] } {
+  const b = new Set(before)
+  const a = new Set(after)
+  return { added: after.filter((x) => !b.has(x)), removed: before.filter((x) => !a.has(x)) }
+}
+
+function fixtureLines(prev: PlacedFixture, next: PlacedFixture, names: DiffNames): string[] {
+  const name = names.fixtureName(next.fixture_id)
+  const out: string[] = []
+  if (prev.x !== next.x || prev.y !== next.y) {
+    out.push(`${name}: moved from (${prev.x}, ${prev.y}) to (${next.x}, ${next.y})`)
+  }
+  if (prev.rotation !== next.rotation) {
+    out.push(`${name}: rotated to ${next.rotation}°`)
+  }
+  const pt = [...prev.types].sort().join(',')
+  const nt = [...next.types].sort().join(',')
+  if (pt !== nt) out.push(`${name}: product types ${typeList(prev.types)} → ${typeList(next.types)}`)
+
+  const colours = listDiff(prev.product_ids, next.product_ids)
+  if (colours.added.length) out.push(`${name}: colours added ${colours.added.map(names.colourLabel).join(', ')}`)
+  if (colours.removed.length) out.push(`${name}: colours removed ${colours.removed.map(names.colourLabel).join(', ')}`)
+
+  if (prev.auto_pairs !== next.auto_pairs) {
+    out.push(`${name}: pairs set to ${next.auto_pairs ? 'automatic split' : 'typed by hand'}`)
+  }
+  for (const pid of next.product_ids) {
+    const before = prev.pairs[pid]
+    const after = next.pairs[pid]
+    if (before !== after && !next.auto_pairs) {
+      out.push(`${name}: pairs for ${names.colourLabel(pid)} ${before ?? 0} → ${after ?? 0}`)
+    }
+  }
+  if (prev.patches !== next.patches) {
+    out.push(`${name}: patches ${next.patches ? 'on' : 'off'}`)
+  }
+  return out
+}
+
+/** Human change lines between two layouts. Empty when nothing changed. */
+export function diffLayout(prev: LayoutContent | null, next: LayoutContent, names: DiffNames): string[] {
+  const out: string[] = []
+  const base: LayoutContent = prev ?? { booth: next.booth, cell: next.cell, backup_multiplier: next.backup_multiplier, items: [], zones: [] }
+
+  if (!prev) {
+    out.push(`Layout created: booth ${fmt(next.booth.width)} × ${fmt(next.booth.depth)} ${next.booth.unit}`)
+  }
+  if (prev && (base.booth.width !== next.booth.width || base.booth.depth !== next.booth.depth || base.booth.unit !== next.booth.unit)) {
+    out.push(`Booth size ${fmt(base.booth.width)} × ${fmt(base.booth.depth)} ${base.booth.unit} → ${fmt(next.booth.width)} × ${fmt(next.booth.depth)} ${next.booth.unit}`)
+  }
+  if (prev && (base.cell.size !== next.cell.size || base.cell.unit !== next.cell.unit)) {
+    out.push(`Grid cell ${fmt(base.cell.size)} ${base.cell.unit} → ${fmt(next.cell.size)} ${next.cell.unit}`)
+  }
+  if (prev && base.backup_multiplier !== next.backup_multiplier) {
+    out.push(`Backup multiplier ${fmt(base.backup_multiplier)} → ${fmt(next.backup_multiplier)}`)
+  }
+
+  const prevItems = new Map(base.items.map((i) => [i.id, i]))
+  const nextItems = new Map(next.items.map((i) => [i.id, i]))
+  for (const item of next.items) {
+    const before = prevItems.get(item.id)
+    if (!before) {
+      out.push(`Added ${names.fixtureName(item.fixture_id)} at (${item.x}, ${item.y})`)
+      if (item.types.length) out.push(`${names.fixtureName(item.fixture_id)}: product types ${typeList(item.types)}`)
+      continue
+    }
+    out.push(...fixtureLines(before, item, names))
+  }
+  for (const item of base.items) {
+    if (!nextItems.has(item.id)) out.push(`Removed ${names.fixtureName(item.fixture_id)}`)
+  }
+
+  const prevZones = new Map(base.zones.map((z) => [z.id, z]))
+  const nextZones = new Map(next.zones.map((z) => [z.id, z]))
+  for (const z of next.zones) {
+    const before = prevZones.get(z.id)
+    if (!before) { out.push(`Zone added: "${z.label}"`); continue }
+    if (before.label !== z.label) out.push(`Zone renamed: "${before.label}" → "${z.label}"`)
+    if (before.x !== z.x || before.y !== z.y) out.push(`Zone "${z.label}" moved to (${z.x}, ${z.y})`)
+    if (before.w !== z.w || before.h !== z.h) out.push(`Zone "${z.label}" resized to ${z.w} × ${z.h} cells`)
+  }
+  for (const z of base.zones) {
+    if (!nextZones.has(z.id)) out.push(`Zone removed: "${z.label}"`)
+  }
+
+  return out
+}

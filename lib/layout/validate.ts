@@ -1,0 +1,103 @@
+// Event Layout Builder — request validation and the product rule for colours.
+// Pure. The API runs these on every save and restore, so the browser can
+// never store a fixture outside the booth or on top of another one.
+
+import { z } from 'zod'
+import { isExcludedFromPos, isPatch, isPatchSku } from '@/lib/pos/catalog'
+import { isCollabProductTitle } from '@/lib/shopify/catalogue-source'
+import { gridSize, gridTooLarge, rectOf, overlaps, insideGrid, type Rect } from './geometry'
+import { CELL_UNITS, LAYOUT_UNITS, MAX_GRID_CELLS, PRODUCT_TYPES, type LayoutContent, type FixtureDef } from './types'
+
+/** Colours a fixture can use: active Plain Series products of a sock type, never patches, collabs or Special Patches. */
+export function isLayoutColour(p: { sku: string; name: string; category: string | null; is_active: boolean }): boolean {
+  return p.is_active
+    && (PRODUCT_TYPES as readonly string[]).includes(p.category ?? '')
+    && !isPatchSku(p.sku)
+    && !isPatch(p.name)
+    && !isExcludedFromPos(p.name)
+    && !isCollabProductTitle(p.name)
+}
+
+const Num = z.number().finite()
+
+const PlacedSchema = z.object({
+  id: z.string().min(1).max(64),
+  fixture_id: z.string().min(1).max(64),
+  x: z.number().int().min(0).max(MAX_GRID_CELLS),
+  y: z.number().int().min(0).max(MAX_GRID_CELLS),
+  rotation: z.union([z.literal(0), z.literal(90)]),
+  types: z.array(z.enum(PRODUCT_TYPES)).max(PRODUCT_TYPES.length),
+  product_ids: z.array(z.string().min(1).max(64)).max(200),
+  auto_pairs: z.boolean(),
+  pairs: z.record(z.string().max(64), z.number().int().min(0).max(100000)),
+  patches: z.boolean(),
+})
+
+const ZoneSchema = z.object({
+  id: z.string().min(1).max(64),
+  label: z.string().trim().min(1).max(60),
+  x: z.number().int().min(0).max(MAX_GRID_CELLS),
+  y: z.number().int().min(0).max(MAX_GRID_CELLS),
+  w: z.number().int().min(1).max(MAX_GRID_CELLS),
+  h: z.number().int().min(1).max(MAX_GRID_CELLS),
+})
+
+export const LayoutContentSchema = z.object({
+  booth: z.object({
+    width: Num.gt(0).max(500),
+    depth: Num.gt(0).max(500),
+    unit: z.enum(LAYOUT_UNITS),
+  }),
+  cell: z.object({
+    size: Num.gt(0).max(100),
+    unit: z.enum(CELL_UNITS),
+  }),
+  backup_multiplier: Num.min(0).max(10),
+  items: z.array(PlacedSchema).max(500),
+  zones: z.array(ZoneSchema).max(200),
+})
+
+/**
+ * Geometry rules: grid within the limit, every fixture inside the booth,
+ * no two fixtures overlapping, zones inside the booth, every fixture id known.
+ * Returns human messages; an empty list means the layout is valid.
+ */
+export function checkLayoutGeometry(content: LayoutContent, fixtures: Pick<FixtureDef, 'id' | 'name' | 'width' | 'depth' | 'unit'>[], lookup: { fixtureName?: (id: string) => string } = {}): string[] {
+  const errors: string[] = []
+  const grid = gridSize(content)
+  if (gridTooLarge(grid)) {
+    errors.push(`The grid would be ${grid.w} × ${grid.h} cells. The limit is ${MAX_GRID_CELLS} per side: use a bigger grid cell.`)
+    return errors
+  }
+  const defs = new Map(fixtures.map((f) => [f.id, f]))
+  const rects: { label: string; rect: Rect }[] = []
+  for (const item of content.items) {
+    const def = defs.get(item.fixture_id)
+    const label = def?.name ?? lookup.fixtureName?.(item.fixture_id) ?? 'A fixture'
+    if (!def) {
+      errors.push(`${label}: this fixture is no longer in the library`)
+      continue
+    }
+    const rect = rectOf(item, def, content.cell)
+    if (!insideGrid(rect, grid)) errors.push(`${label} is outside the booth`)
+    for (const other of rects) {
+      if (overlaps(rect, other.rect)) errors.push(`${label} overlaps ${other.label}`)
+    }
+    rects.push({ label, rect })
+  }
+  for (const z of content.zones) {
+    const r = { x: z.x, y: z.y, w: z.w, h: z.h }
+    if (!insideGrid(r, grid)) errors.push(`Zone "${z.label}" is outside the booth`)
+  }
+  return errors
+}
+
+/** Parses and checks a layout from the request body. Returns the content or a message. */
+export function parseLayoutContent(raw: unknown): { ok: true; content: LayoutContent } | { ok: false; error: string } {
+  const parsed = LayoutContentSchema.safeParse(raw)
+  if (!parsed.success) {
+    const first = parsed.error.issues[0]
+    return { ok: false, error: `Layout is not valid: ${first?.path.join('.') || 'content'} ${first?.message ?? ''}`.trim() }
+  }
+  return { ok: true, content: parsed.data as LayoutContent }
+}
