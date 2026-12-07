@@ -97,6 +97,16 @@ export function posDbError(message: string): { status: number; error: string } {
       const [sku, have] = detail.split(':')
       return { status: 409, error: `Not enough stock for ${sku} (only ${have ?? 0} left)` }
     }
+    // Write-offs. No quantities: the PT never sees stock figures.
+    case 'WRITEOFF_SHORT': return { status: 409, error: 'Not enough stock' }
+    case 'NOT_EVENT_STOCK': return { status: 400, error: 'Only socks in this event\'s stock can be written off' }
+    case 'BAD_REASON': return { status: 400, error: 'Pick a reason' }
+    case 'NOTE_REQUIRED': return { status: 400, error: 'Write a note for "Other"' }
+    case 'PHOTO_REQUIRED': return { status: 400, error: 'A photo is required' }
+    case 'BAD_QTY': return { status: 400, error: 'Quantity must be 1 or more' }
+    case 'REASON_REQUIRED': return { status: 400, error: 'Give a reason' }
+    case 'WRITEOFF_NOT_FOUND': return { status: 404, error: 'Write-off not found' }
+    case 'WRITEOFF_VOIDED': return { status: 409, error: 'That write-off is already voided' }
     case 'SALE_NOT_FOUND': return { status: 404, error: 'Sale not found' }
     case 'ALREADY_VOIDED': return { status: 409, error: 'Sale is already voided' }
     default: return { status: 500, error: message }

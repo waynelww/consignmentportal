@@ -14,6 +14,8 @@ import { EndShift } from './EndShift'
 import { StartShift } from './StartShift'
 import { Handover } from './Handover'
 import { Void } from './Void'
+import { Writeoff } from './Writeoff'
+import { Exchange } from './Exchange'
 import { Result } from './Result'
 import { QueueSheet } from './QueueSheet'
 import { Centered, PhotoContext, TestBanner, TestModeContext } from './ui'
@@ -46,7 +48,7 @@ export function CmApp() {
             needSignIn={s.needSignIn}
             lastResult={s.lastResult}
             onGo={(next) => {
-              if ((next === 'sell' || next === 'refill' || next === 'handover' || next === 'end') && !catalog) { toast.error('Connect once to load the till.'); return }
+              if ((next === 'sell' || next === 'refill' || next === 'handover' || next === 'end' || next === 'writeoff' || next === 'exchange') && !catalog) { toast.error('Connect once to load the till.'); return }
               setScreen(next)
             }}
             onOpenQueue={() => setQueueOpen(true)}
@@ -93,6 +95,14 @@ export function CmApp() {
       case 'refill':
         if (!catalog || !shift) return <NeedsShift onBack={home} />
         return <Refill belowPar={catalog.below_par} online={s.online} onBack={home} onSubmit={s.submitRefill} />
+
+      case 'writeoff':
+        if (!catalog || !shift) return <NeedsShift onBack={home} />
+        return <Writeoff zones={catalog.zones} online={s.online} onBack={home} onSubmit={s.submitWriteoff} />
+
+      case 'exchange':
+        if (!catalog || !shift) return <NeedsShift onBack={home} />
+        return <Exchange zones={catalog.zones} returnable={catalog.returnable ?? []} online={s.online} onBack={home} onSubmit={s.submitExchange} />
 
       case 'end':
         if (!catalog || !shift) return <NeedsShift onBack={home} />
@@ -200,7 +210,7 @@ function NeedsShift({ onBack, message }: { onBack: () => void; message?: string 
     <Centered>
       <p className="text-lg font-semibold text-gray-900">{message ?? 'Start a shift first'}</p>
       <p className="text-sm text-gray-500 mt-1">
-        {message ? 'End the open shift from Home.' : 'Sales, refills and voids need an open shift.'}
+        {message ? 'End the open shift from Home.' : 'Sales, refills, voids, write-offs and exchanges need an open shift.'}
       </p>
       <button onClick={onBack} className="mt-6 h-12 px-6 rounded-xl bg-gray-900 text-white font-semibold">Back to home</button>
     </Centered>

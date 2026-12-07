@@ -963,6 +963,42 @@ never from Shopify stock. Migration: `supabase/migrations/20261127_event_pos.sql
   (already out of event stock); only a number above it is deducted as
   "Sold at event (outside POS)".
 
+- **Damaged-sock write-offs (event POS)** — migration
+  `20261209_event_pos_writeoffs.sql` (**not applied**; apply after
+  `20261128_event_pos_patches_no_stock.sql`, before deploying the code).
+  - **Not a sale:** no money. Never in `pos_sales`, POS totals, cash/card/QR,
+    bonus, profit, targets, products sold or discount reports. Socks only;
+    patches stay untracked (the Patches SKU is refused with `NOT_EVENT_STOCK`).
+  - **PT:** header button "⚠️ Damaged" on `/pos/[eventId]` (signed-in PT).
+    Photo tiles of the event's socks (no numbers), qty (default 1), reason
+    (Failed patch / Damaged / defect / Other — Other needs a note), required
+    camera photo compressed on the phone. **Needs a connection** (no offline
+    queue at events); offline it says so and saves nothing. Short stock reads
+    "Not enough stock", never a number. Route `POST /api/pos/[eventId]/writeoff`.
+  - **Stock:** `pos_record_writeoff` (one transaction, idempotent on `client_id`,
+    event row locked): takes from the event's stock location, ledger row
+    event → NULL, reason `Event write-off: <reason>`. Stamped with the PT and the
+    event day (Malaysia date). Office is never touched. The close screen's
+    expected-left is the location quantity, so write-offs are already in it.
+    The event page stock table shows them under "Removed / Returned / Written off"
+    (`writtenOff` in `lib/events/stock-ledger.ts`, `quantity_written_off`).
+  - **Admin (event page → "Write-offs (damaged socks)"):** photo (signed URL,
+    click to enlarge), date/time, PT, event day, SKU, qty, reason/note; totals by
+    PT; CSV (`/api/events/[eventId]/writeoffs?format=csv`). **Void** (active event
+    only, reason required): `pos_void_writeoff` puts the pairs back into the event
+    location, ledger NULL → event `Event write-off void: <reason>`; the row stays,
+    marked voided, and leaves totals and flags.
+  - **Flag:** a PT with more than N write-offs in one event day (setting
+    `settings.pos_writeoff_flag_threshold`, default 2, editable on the section;
+    applies to all events). Shown on the section and on each row.
+  - **Photos:** private bucket `pos-event-photos` (jpeg/png/webp, 2 MB; the server
+    also caps at 1.5 MB and sniffs the file type). Path `writeoffs/<eventId>/<client_id>`.
+    Service role only; admins see 10-minute signed URLs. PTs can't list or open photos.
+  - **Errors** (`posDbError`): `WRITEOFF_SHORT`, `NOT_EVENT_STOCK`, `BAD_REASON`,
+    `NOTE_REQUIRED`, `PHOTO_REQUIRED`, `BAD_QTY`, `REASON_REQUIRED`,
+    `WRITEOFF_NOT_FOUND`, `WRITEOFF_VOIDED`. Pure rules in `lib/pos/writeoffs.ts`,
+    pinned in `scripts/test-pos.ts`.
+
 ## Central Market (CM kiosk)
 
 Central Market is its **own module**. It shares nothing with events except the
@@ -975,7 +1011,7 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   event POS UI and imports only pure helpers (`lib/pos/catalog.ts`,
   `lib/pos/discounts.ts`, `lib/shopify/catalogue-source.ts`).
 - **Where it lives:** admin sidebar "Central Market" (`/admin/central-market`:
-  Overview, Shifts, Variance, Stock, Settings); PT POS at the public route `/cm`
+  Overview, Shifts, Variance, Stock, Write-offs, Exchanges, Settings); PT POS at the public route `/cm`
   (PIN login, `proxy.ts` public path). PT APIs: `/api/cm/*`. The device cookie
   `xcms_cm` holds up to **3 signed-in PTs** (`lib/cm/session.ts`); each PT's
   entry is tied to their PIN, so an admin PIN reset signs them out everywhere.
@@ -984,7 +1020,8 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   leaves the shift with no count; the owner of the open shift is refused until
   the handover is done), `shift/open` (first shift of the day only),
   `shift/handover` (the overlap handover), `sales`, `sales/[id]/void`, `refills`,
-  `state`, `catalog`. `sales`, `void` and `refills` require the acting `staff_id`.
+  `state`, `catalog`, `writeoffs`, `exchanges`. `sales`, `void`, `refills`,
+  `writeoffs` and `exchanges` require the acting `staff_id`.
   The old `shift/start` and `shift/end` routes are removed.
 - **Migration:** `supabase/migrations/20261208_central_market.sql` (**not applied**).
   Every write goes through the `cm_` SQL functions (`cm_open_shift`,
@@ -1129,6 +1166,66 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   (Settings → Flags).
 - Starting a shift and the handover need a connection. Both PTs must be signed in
   on the device (their PIN sessions), so the handover can't be queued without them.
+
+### Damaged-sock write-offs and online exchanges
+
+Migration `20261209_cm_writeoffs_exchanges.sql` (**not applied**; apply after
+`20261208_central_market.sql`, before deploying the code). CM only: tables
+`cm_writeoffs`, `cm_exchanges`, `cm_exchange_items`; never shared with events.
+
+- **Not sales:** no money. Never in `cm_sales`, shift cash/card/QR expected,
+  bonus/target figures, products sold or discount reports. Socks only
+  (`isCmSock`: CM list rules, no collab, no Patches SKU, no add-ons); patches
+  stay untracked.
+- **Write-off (PT):** home button "Damaged sock" (needs an open shift). SKU photo
+  tiles, qty (default 1), reason (Failed patch / Damaged / defect / Other — Other
+  needs a note), zone (DISPLAY default, BACK option), required camera photo
+  (compressed on the phone). Route `POST /api/cm/writeoffs`.
+  `cm_record_writeoff`: takes from the zone and the CM location with `cm_internal`,
+  ledger CM → NULL `CM write-off: <reason>`.
+- **Online exchange (PT):** home button "Online exchange" (needs an open shift).
+  Returned SKU(s)/qty (any sock product), given SKU(s)/qty from photo tiles with a
+  zone per line, pairs given = pairs returned (1-to-1) and not the same SKU,
+  customer first name (required), phone (optional, `normalizePhone`), note,
+  required photo of the returned pairs. No money, no Shopify lookup, no order
+  number, no time limit. Route `POST /api/cm/exchanges`. `cm_record_exchange`:
+  given pairs come off their zone and the CM location, ledger CM → NULL
+  `CM online exchange: given`. **Returned pairs are not added to stock.**
+- **Handover / count:** expected figures read the live zones, so write-offs and
+  exchanges are already in the next expected count (never a variance).
+- **No numbers to the PT:** a short zone reads "Not enough on display" /
+  "Not enough on back" (`CM:SHORT_ZONE:<zone>`).
+- **Offline:** both queue in IndexedDB with the photo (kinds `writeoff`,
+  `exchange`) and are idempotent on `client_id`. An offline replay is never
+  blocked on stock: it takes what the zone has, and `qty_taken` (vs `qty`) records
+  any shortfall for admin to see.
+- **Admin tabs** (`/admin/central-market/writeoffs`, `/exchanges`): date range,
+  photo thumbnail (click to enlarge), date/time, PT, shift, SKU/qty, zone,
+  reason/note (write-offs) or customer, returned and given lines (exchanges);
+  totals by PT (and by reason for write-offs); CSV export (`format=csv`). The
+  shift detail page lists that shift's write-offs and exchanges with its flags.
+- **Flags:** a PT with more than N write-offs, or more than N exchanges, in one
+  shift. `cm_settings.writeoff_flag_threshold` / `exchange_flag_threshold`,
+  default 2, editable on each tab. Computed on read; voided rows don't count.
+- **Void (admin, reason required):** `cm_void_writeoff` / `cm_void_exchange` put the
+  pairs back into the zone they came from (only what was actually taken), in the
+  same transaction, ledger NULL → CM `CM write-off void: …` /
+  `CM online exchange void: …`. **If a count has run since the record, the void
+  raises stock above that count**: check the shift's variance before voiding.
+- **Test mode:** a test PT's write-offs/exchanges use the sandbox
+  (`cm_test_stock_zones`) only, are stamped `is_test`, never reach the real tabs
+  (shown with "Show test data"), and are cleared by Reset test data, which also
+  deletes their photos (stored under `test/`).
+- **Photos:** private bucket `cm-pos-photos` (jpeg/png/webp, 2 MB; server cap
+  1.5 MB with a file-type sniff). Paths `writeoffs/<client_id>` /
+  `exchanges/<client_id>` (`test/` prefix in test mode). Service role only;
+  admins see 10-minute signed URLs. PTs can't list or open photos. A refused
+  record removes its uploaded photo.
+- **Checked:** both migrations applied in order on a scratch Postgres with stub
+  tables; record, retry (idempotent), short-zone refusal, offline shortfall,
+  exchange 1-to-1 and same-SKU refusals, voids, test-mode sandbox and reset all
+  behaved as above, and no `cm_sales` rows were written. Not yet run against the
+  live database or in a browser.
 
 ### Build status (read before relying on this)
 
@@ -1495,8 +1592,9 @@ instead, which confirms the stock arrived.
   Create / Edit DO, the DO details view and Add Store (No Show and Kids get their own
   labelled sections after the Ankle / Half / Crew lines, which keep their order).
 - `lib/pos/` — Event POS: catalogue, discount and bonus rules (pure), session,
-  loaders; SQL in `20261127_event_pos.sql` (see "Event POS and Event Targets").
-- `lib/cm/` — Central Market (own module, see "Central Market"): money (sen), errors, PIN session (multi-PT device list), admin guard, catalogue + zones, pricing (server-side), variance classification, CSV, WhatsApp text, eligibility. Pinned by `npx tsx scripts/test-cm.ts`; SQL in `20261208_central_market.sql`.
+  loaders, write-off rules (`writeoffs.ts`); SQL in `20261127_event_pos.sql` and `20261209_event_pos_writeoffs.sql` (see "Event POS and Event Targets").
+- `lib/cm/` — Central Market (own module, see "Central Market"): money (sen), errors, PIN session (multi-PT device list), admin guard, catalogue + zones, pricing (server-side), variance classification, CSV, WhatsApp text, eligibility, write-off/exchange rules (`writeoffs.ts`). Pinned by `npx tsx scripts/test-cm.ts`; SQL in `20261208_central_market.sql` and `20261209_cm_writeoffs_exchanges.sql`.
+- `lib/photos/` — PT photos: `compress.ts` (browser, JPEG ≤1280 px) and `server.ts` (decode + type sniff + size cap, upload, remove, signed URLs). Used by CM and event write-offs; buckets `cm-pos-photos` and `pos-event-photos` are private.
 - `lib/inventory/transfer-stock.ts` — shared transfer write path; checks CM BACK stock before a CM → elsewhere move.
 - `lib/events/target-calc.ts` — Event Target Calculator maths (single source
   of truth; pinned by `scripts/test-event-target-calc.ts`, run with

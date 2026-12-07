@@ -4,7 +4,7 @@ import type { PosDiscount } from '@/lib/pos/discounts'
 import type { PosProduct } from '@/lib/pos/catalog'
 
 export type CmPayment = 'cash' | 'card' | 'qr'
-export type CmScreen = 'home' | 'sell' | 'refill' | 'end' | 'start' | 'handover' | 'void' | 'result'
+export type CmScreen = 'home' | 'sell' | 'refill' | 'end' | 'start' | 'handover' | 'void' | 'result' | 'writeoff' | 'exchange'
 
 export interface CmStaff { id: string; name: string; is_test?: boolean }
 
@@ -34,11 +34,16 @@ export interface PtBelowPar {
   par: number
 }
 
+/** Any active sock product, for the "Returned" side of an online exchange. No quantities. */
+export interface PtReturnable { product_id: string; sku: string; name: string; image_url: string | null; category: string }
+
 export interface CmCatalog {
   tiles: PtTile[]
   zones: PtZone[]
   below_par: PtBelowPar[]
   discounts: PosDiscount[]
+  /** Missing in a catalogue cached before write-offs / exchanges shipped. */
+  returnable?: PtReturnable[]
 }
 
 export interface CmState {
@@ -108,8 +113,34 @@ export interface EndPayload {
   recounts: { product_id: string; count_a: number; count_b: number }[]
   keep_helper: boolean
 }
-export type QueuePayload = SalePayload | VoidPayload | RefillPayload | EndPayload
-export type QueueKind = 'sale' | 'void' | 'refill' | 'end_shift'
+/** A damaged sock taken off sale (not a sale: no money). `photo` is a compressed JPEG data URL. */
+export interface WriteoffPayload {
+  client_id: string
+  shift_id: string
+  staff_id: string
+  product_id: string
+  qty: number
+  zone: 'display' | 'back'
+  reason: 'failed_patch' | 'damaged' | 'other'
+  note: string | null
+  photo: string
+  offline: boolean
+}
+/** An online customer's swap (not a sale: no money). Pairs given = pairs returned. */
+export interface ExchangePayload {
+  client_id: string
+  shift_id: string
+  staff_id: string
+  customer_name: string
+  customer_phone: string | null
+  note: string | null
+  returned: { product_id: string; qty: number }[]
+  given: { product_id: string; qty: number; zone: 'display' | 'back' }[]
+  photo: string
+  offline: boolean
+}
+export type QueuePayload = SalePayload | VoidPayload | RefillPayload | EndPayload | WriteoffPayload | ExchangePayload
+export type QueueKind = 'sale' | 'void' | 'refill' | 'end_shift' | 'writeoff' | 'exchange'
 
 export interface QueueItem {
   id: string // = payload.client_id (the idempotency key)

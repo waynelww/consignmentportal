@@ -7,6 +7,7 @@ import { ArrowLeft } from 'lucide-react'
 import {
   Badge, Card, CmNav, CsvLink, Empty, ErrorBanner, Stat, TABLE_WRAP, TD, TH, fmtDay, fmtTime, rm, signed, useCmData,
 } from '@/components/admin/central-market/ui'
+import { ShiftWriteoffsExchanges } from '@/components/admin/central-market/writeoff-views'
 
 type Cls = 'ok' | 'missing' | 'likely_rung_wrong' | 'over' | null
 
@@ -122,6 +123,8 @@ export default function CmShiftDetailPage() {
               tone={data.shift.handover.agreed ? 'good' : 'bad'}
               sub={data.shift.handover.agreed ? 'No SKU disagreed' : `${data.shift.handover.flags} SKU${data.shift.handover.flags === 1 ? '' : 's'} recounted`} />
           </div>
+
+          <ShiftWriteoffsExchanges shiftId={id} test={Boolean(test)} />
 
           <Card title="Cash and card">
             <div className={TABLE_WRAP}>
