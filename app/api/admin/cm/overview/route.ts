@@ -1,0 +1,90 @@
+import { type NextRequest } from 'next/server'
+import { requireCmAdmin } from '@/lib/cm/auth'
+import { loadCmZones } from '@/lib/cm/catalog'
+import { cmBusinessDay } from '@/lib/cm/day'
+import { fetchAll } from '@/lib/cm/fetch-all'
+import { sumRm } from '@/lib/cm/money'
+import { csvDownload, dbError, json, wantsCsv } from '@/lib/cm/admin-http'
+import { cmScope, cmScopeName } from '@/lib/cm/scope'
+
+export async function GET(request: NextRequest) {
+  const auth = await requireCmAdmin()
+  if ('error' in auth) return auth.error
+  const { db } = auth
+
+  const test = cmScope(request.nextUrl.searchParams)
+  const today = cmBusinessDay()
+  try {
+    const [settingsRes, shiftRes, zones, sales, flagsRes] = await Promise.all([
+      db.from('cm_settings').select('baseline_at').eq('id', 1).single(),
+      db.from('cm_shifts')
+        .select('id, opening_float, started_at, cm_staff(name)')
+        .eq('status', 'open')
+        .eq('is_test', test)
+        .maybeSingle(),
+      loadCmZones(db),
+      fetchAll<{ total: number; payment_method: string; voided_at: string | null }>((from, to) =>
+        db.from('cm_sales')
+          .select('total, payment_method, voided_at')
+          .eq('business_day', today)
+          .eq('is_test', test)
+          .order('business_day')
+          .order('sale_no')
+          .range(from, to)),
+      db.from('cm_flags').select('id', { count: 'exact', head: true }).is('resolved_at', null).eq('is_test', test),
+    ])
+    if (settingsRes.error) return dbError(settingsRes.error)
+    if (shiftRes.error) return dbError(shiftRes.error)
+    if (flagsRes.error) return dbError(flagsRes.error)
+
+    const live = settingsRes.data?.baseline_at != null
+    const shift = shiftRes.data
+    const staff = shift?.cm_staff as unknown as { name: string } | { name: string }[] | null
+    const staffName = Array.isArray(staff) ? staff[0]?.name ?? '' : staff?.name ?? ''
+
+    const live_sales = sales.filter((s) => !s.voided_at)
+    const byMethod = (m: string) => sumRm(live_sales.filter((s) => s.payment_method === m).map((s) => s.total))
+
+    const belowPar = zones
+      .filter((z) => z.active && z.display < z.par)
+      .map((z) => ({
+        product_id: z.product_id,
+        sku: z.sku,
+        name: z.name,
+        display: z.display,
+        par: z.par,
+        need: z.par - z.display,
+        back: z.back,
+      }))
+      .sort((a, b) => b.need - a.need || a.sku.localeCompare(b.sku))
+
+    if (wantsCsv(request.nextUrl.searchParams)) {
+      return csvDownload(`cm-below-par-${today}`,
+        ['sku', 'name', 'display', 'par', 'need', 'back'],
+        belowPar.map((r) => [r.sku, r.name, r.display, r.par, r.need, r.back]))
+    }
+
+    return json({
+      scope: cmScopeName(test),
+      live,
+      baseline_at: settingsRes.data?.baseline_at ?? null,
+      business_day: today,
+      on_shift: shift
+        ? { id: shift.id, staff_name: staffName, opening_float: Number(shift.opening_float), started_at: shift.started_at }
+        : null,
+      today: {
+        business_day: today,
+        sales_count: live_sales.length,
+        total: sumRm(live_sales.map((s) => s.total)),
+        cash: byMethod('cash'),
+        card: byMethod('card'),
+        qr: byMethod('qr'),
+        voided_count: sales.length - live_sales.length,
+      },
+      below_par: belowPar,
+      flags_open: flagsRes.count ?? 0,
+    })
+  } catch (e) {
+    return dbError({ message: e instanceof Error ? e.message : String(e) })
+  }
+}

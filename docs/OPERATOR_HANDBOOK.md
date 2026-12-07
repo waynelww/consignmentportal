@@ -959,6 +959,210 @@ never from Shopify stock. Migration: `supabase/migrations/20261127_event_pos.sql
   (already out of event stock); only a number above it is deducted as
   "Sold at event (outside POS)".
 
+## Central Market (CM kiosk)
+
+Central Market is its **own module**. It shares nothing with events except the
+stock location machinery. Nothing lives under Events. Event reports, targets,
+bonuses and products-sold never read CM data, and CM never reads event data.
+
+- **Isolation (hard rule):** CM never reads or writes `pos_sales`, `pos_sale_items`,
+  `pos_staff`, `pos_staff_pins`, `event_staff`, `pos_discounts` or event targets.
+  Its tables all start `cm_`. Event files are not edited for CM; CM copies the
+  event POS UI and imports only pure helpers (`lib/pos/catalog.ts`,
+  `lib/pos/discounts.ts`, `lib/shopify/catalogue-source.ts`).
+- **Where it lives:** admin sidebar "Central Market" (`/admin/central-market`:
+  Overview, Shifts, Variance, Stock, Settings); PT POS at the public route `/cm`
+  (PIN login, `proxy.ts` public path). PT APIs: `/api/cm/*`. The device cookie
+  `xcms_cm` holds up to **3 signed-in PTs** (`lib/cm/session.ts`); each PT's
+  entry is tied to their PIN, so an admin PIN reset signs them out everywhere.
+  Admin APIs: `/api/admin/cm/*` (super_admin + ops_manager).
+- **Routes (PT):** `login` (adds a PT to the device), `logout` (one PT; a helper
+  leaves the shift with no count; the owner of the open shift is refused until
+  the handover is done), `shift/open` (first shift of the day only),
+  `shift/handover` (the overlap handover), `sales`, `sales/[id]/void`, `refills`,
+  `state`, `catalog`. `sales`, `void` and `refills` require the acting `staff_id`.
+  The old `shift/start` and `shift/end` routes are removed.
+- **Migration:** `supabase/migrations/20261208_central_market.sql` (**not applied**).
+  Every write goes through the `cm_` SQL functions (`cm_open_shift`,
+  `cm_handover`, `cm_leave_shift`, `cm_apply_counts`, `cm_record_sale`,
+  `cm_void_sale`, `cm_refill`, `cm_admin_adjust`, `cm_confirm_opening`), each one
+  transaction with row locks, and idempotent on `client_id`.
+
+### Stock zones and the location total
+
+- The Central Market location (`204fd1da-b517-4651-81ba-58785b373053`, see
+  `cm_settings.location_id`) is the total: **Display + Back = location total**,
+  always. `cm_stock_zones` holds Display, Back, par and the on-list flag.
+- **Sales come off DISPLAY.** Refills move BACK → DISPLAY (total unchanged).
+- **Office → CM transfers** keep using the existing transfer flow. The trigger
+  `cm_location_sync` puts any change to the CM location that CM code did not make
+  into **BACK**, and refuses a change that would take BACK below 0 (so a CM → Office
+  move can never take Display stock).
+- **DELETE on the CM location row** is treated as quantity → 0, with the same
+  BACK guard (so it fails if BACK holds stock). Nothing can silently drop CM stock.
+- **CM → Office transfers** (`lib/inventory/transfer-stock.ts`) check CM BACK first
+  and return `Not enough in CM back stock for <SKU>: X available`, not a database
+  error.
+- Counts and manual adjustments set the zone(s) and move the total by the same
+  amount, logged in `stock_transfers`. Nothing else writes CM quantities.
+- **Par:** default 6 per SKU on Display (editable per SKU, plus "set all").
+- **SKU list:** a SKU is sold at CM when its zone row is on the list. Collab
+  products (Luwis / We Want Jam / WWJ), Special Patches Series and the Patches SKU
+  are never on it (`cm_is_eligible`, mirrored in `lib/cm/eligibility.ts`). Stock a
+  non-eligible SKU holds is kept, inactive, so it still reconciles.
+- **Patches** sell with no stock tracking, same as the event POS (the RM4 patch
+  and FREE 6 / 10 tiles never take stock).
+
+### Shifts (PIN login at `/cm`)
+
+- **One open shift at a time** on the kiosk. A shift has one **owner** and any
+  number of **helpers** (`cm_shift_staff`, role `owner` or `helper`). Every sale,
+  void, refill and count is stamped with the PT who did it.
+- **Weekend overlap (about 2 hours):** the outgoing and incoming PT are both on
+  the device. The handover runs when the incoming PT arrives: the outgoing PT
+  does the blind DISPLAY count and the cash count; the incoming PT agrees or flags
+  SKUs. Flagged SKUs are recounted by **both** PTs (incoming = `count_a`, outgoing
+  = `count_b`; they must match, and the agreed count is stored). This closes the
+  outgoing shift and opens the new one, with the float = counted cash.
+  - The outgoing PT may stay on as a **helper** (`keep_helper`). They keep
+    working on the new shift under their own PIN.
+  - A helper leaves with **Log out** and no count (`cm_leave_shift`). The owner
+    cannot log out while they own the open shift.
+- **Weekday, no overlap:** the same handover, with a single PT. Count → agree
+  → start. The outgoing PT must sign in on the device to count.
+- **First shift of the day:** `shift/open` with the opening float (no previous
+  handover). Refused if a shift is already open.
+- **Last shift of the day:** the handover with no incoming PT (`incoming_staff_id`
+  null). BACK is counted too.
+- **Variance** belongs to the shift that closed. The admin shift detail and the
+  variance report list **every PT on the shift** (owner + helpers), and each of
+  them carries that shift's variance. Summing rows across PTs double-counts a
+  shift with helpers; use the per-shift view for totals.
+- **Handover counts (per shift):** the outgoing PT's blind count of DISPLAY
+  (every SKU, each row pre-filled with its PAR, the hanger target; the PT edits
+  it to the count). On the last shift of the day, BACK is counted too, starting
+  empty (there is no par for BACK). Then cash counted, and the card terminal settlement total. QR is shown,
+  not entered.
+- **Blind count (hard rule):** a PT's phone never receives a DISPLAY or BACK
+  quantity or an expected figure. Par is the fixed hanger target and is shown
+  (it pre-fills the DISPLAY count). Specifically:
+  - `catalog` returns tiles with `in_stock` (yes/no), the SKU list with each
+    SKU's par, and `below_par` (SKU, photo, the par top-up target). Par is the
+    target, not the stock on hand.
+  - `state` returns the last handover's close time only, not its counts.
+  - A sale or refill that the stock won't cover returns a message with no
+    numbers ("Not enough on display. Refill first.").
+  - The only figures a PT receives are the ones the handover response returns
+    after submit (variance, the result screen).
+  - `lib/cm/pt-view.ts` builds these shapes. `scripts/test-cm.ts` scans them for
+    quantity keys and fails if one appears. Admin pages keep the full numbers.
+  - Cash expected = opening float + non-voided cash sales in the shift.
+  - Card expected = non-voided card sales in the shift; compared with the
+    terminal total.
+  - Variance = counted − expected, logged to the shift that ends
+    (`cm_shift_counts`). Variance appears only after submit.
+  - **Likely rung wrong:** in the same shift, a SKU at −N and another SKU of the
+    same type (category) at +N are both marked likely rung wrong. They show
+    apart from missing stock (`lib/cm/variance.ts`, classified on read).
+- **Voids:** only sales from the **open** shift, reason required, stock back to
+  DISPLAY, audit row in `cm_sale_audit` (who voided, when). Voiding an earlier
+  shift's sale is an admin stock adjustment, not a void.
+- **Share to WhatsApp:** `wa.me` with prefilled text, no phone number
+  (`lib/cm/share.ts`), for the stock result and the cash result.
+
+### Test mode (practice before go-live)
+
+- **Who:** a PT whose `cm_staff.is_test` is true. Admin sets it in Settings → Staff
+  (the "Make test" / "Make real" toggle; a Test badge shows on the row).
+- **What a test PT sees:** the full till flow (sell, void, refill, first shift,
+  handover with a second test PT, end of day, Share to WhatsApp). Every screen
+  shows an orange **"TEST MODE — nothing is real"** banner, and the WhatsApp text
+  starts with the same line.
+- **Sandbox:** test activity reads and writes `cm_test_stock_zones`, a copy of
+  `cm_stock_zones`. Every test shift, sale, refill, count and flag is stamped
+  `is_test = true`.
+- **What test mode never touches:** `location_stock`, `cm_stock_zones`,
+  `stock_transfers`, real shifts, real sales, real cash/card/QR figures.
+  `supabase/tests/cm_test_mode_scenario.sql` proves this (a snapshot of all of
+  these is unchanged after a full test flow).
+- **Independence:** a test shift never blocks a real shift and a real shift never
+  blocks a test shift (each mode has its own single open shift). Test mode works
+  **before go-live**; it does not need the baseline count.
+- **Mixing is refused:** a real PT and a test PT cannot be signed in on the same
+  device at once (login returns 409). A PT on the wrong-mode shift gets
+  `CM:MODE_MISMATCH`.
+- **Admin views exclude test data.** Shifts, shift detail, variance, sales,
+  overview/Today, stock refills, flags and every CSV read real rows only. The
+  **Test activity** tab (`?scope=test`) shows test shifts, sales, counts and
+  variance, with an orange "TEST DATA — not real" banner.
+- **Reset test data:** Test activity → "Reset test data" (asks for confirmation).
+  It calls `cm_test_reset()`: deletes every test shift, sale, refill and flag, and
+  re-copies `cm_stock_zones` into the sandbox. Real data is not touched. The route
+  is `POST /api/admin/cm/test/reset` with `{"confirm":"RESET TEST DATA"}`.
+- **Scenario tests (run on a fresh database after the migration):**
+  `supabase/tests/cm_handover_scenario.sql` (real handover path) and
+  `supabase/tests/cm_test_mode_scenario.sql` (test mode isolation, mode guards,
+  reset, go-live independence). Each prints a PASSED line on success.
+
+### Offline (speed)
+
+- The catalogue (with photos), the PT session and the discounts are cached on the
+  device. Taps never wait on the network.
+- Sales, voids, refills and end-of-shift counts queue in IndexedDB and send in
+  order when back online. Each has a client-generated `client_id`, and every RPC
+  is idempotent on it, so a retry can never record twice.
+- Offline, a sale is never blocked on a stock check. On sync, anything that runs
+  past DISPLAY is recorded and flagged in `cm_flags` for admin to resolve
+  (Settings → Flags).
+- Starting a shift and the handover need a connection. Both PTs must be signed in
+  on the device (their PIN sessions), so the handover can't be queued without them.
+
+### Build status (read before relying on this)
+
+- **Done:** migration (not applied), SQL scenario test (`/home/pgtest/pg/test2.sql`
+  in the scratch Postgres, all checks pass), API routes above, shared transfer
+  check, admin shift members and variance attribution, `tsc` (no CM errors; 17
+  pre-existing errors remain), `next build` passes.
+- **Admin members:** the shifts list and the shift detail page show owner and
+  helpers with join and leave times, and the shifts CSV has a `members` column.
+- **PT screens:** the handover (`Handover.tsx`: sign-ins, blind outgoing count,
+  incoming agree/flag, blind recount, stay helper or log out, result), the
+  end-of-day count (queued offline), the refill list (below-par SKUs, top-up
+  target only), sell by in-stock flag, the first-shift start, and the home screen
+  are built. The handover needs a connection and is never queued.
+- **Open for the PR:** `lib/cm/pricing.ts` takes tiles typed with `left`; the POS
+  screens pass a placeholder. `lib/pos/catalog.ts` (event code, not edited here)
+  is the shared source of that type.
+- **Test mode:** built (see Test mode above). Its SQL scenario passes on a fresh
+  database; the PT and admin UI are not yet run in a browser.
+- **Not verified:** sign-in, sales, sync, handover and offline have not been run
+  against a live database or in a browser. Only the pure rules and the SQL
+  scenario have been checked.
+- **Known gaps:** No endpoint lists today's sales across phones, so the void list
+  shows only this phone's sales. `today.qr` is the day's total, not the shift's.
+
+### Money
+
+- Cash is never rounded: sums in sen, change exact. Discounts follow the event
+  engine (rounded to the sen).
+
+### Go-live steps (once)
+
+1. Apply `20261208_central_market.sql` (apply only after review; it seeds CM's
+   zones from the current location total, all in BACK, with Display 0).
+2. Settings → SKU list: confirm the list (add or remove SKUs).
+3. Settings → Par: default 6, adjust per SKU if needed.
+4. Settings → Default opening float.
+5. Settings → Staff + PINs: add each CM PT and generate their PIN (shown once).
+6. Settings → Go-live opening count: count Display and Back for every SKU on the
+   list and confirm. This runs **once** (`cm_settings.baseline_at`). Differences
+   from the current XCMS quantity are logged as opening adjustments, not shift
+   variance. `/cm` refuses sales and counts until this is confirmed.
+7. Test PTs can practise any time before this step; their data never reaches real
+   reports (see Test mode).
+8. Open `/cm` on the till device, PIN login, open the first shift of the day
+   (`shift/open`, with the float). Later shifts start through the handover.
+
 ## Event layout builder
 
 Plan each booth before the event: fixtures, where they stand, which SKUs
@@ -1279,6 +1483,8 @@ instead, which confirms the stock arrived.
   labelled sections after the Ankle / Half / Crew lines, which keep their order).
 - `lib/pos/` — Event POS: catalogue, discount and bonus rules (pure), session,
   loaders; SQL in `20261127_event_pos.sql` (see "Event POS and Event Targets").
+- `lib/cm/` — Central Market (own module, see "Central Market"): money (sen), errors, PIN session (multi-PT device list), admin guard, catalogue + zones, pricing (server-side), variance classification, CSV, WhatsApp text, eligibility. Pinned by `npx tsx scripts/test-cm.ts`; SQL in `20261208_central_market.sql`.
+- `lib/inventory/transfer-stock.ts` — shared transfer write path; checks CM BACK stock before a CM → elsewhere move.
 - `lib/events/target-calc.ts` — Event Target Calculator maths (single source
   of truth; pinned by `scripts/test-event-target-calc.ts`, run with
   `npx tsx`).

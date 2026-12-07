@@ -27,6 +27,20 @@ export async function transferStock(params: TransferParams): Promise<{ success: 
   // the source at 0 while still crediting the full amount elsewhere —
   // creating phantom stock out of nowhere, which defeats the entire point
   // of a ledger meant to be a trustworthy number.
+  // Central Market: stock leaves from BACK only (DISPLAY is sold/refilled at the kiosk).
+  // Check BACK first so the PT sees the SKU and the amount, not a raw database error.
+  if (params.fromLocationId) {
+    const { data: cmSettings } = await svc.from('cm_settings').select('location_id').eq('id', 1).maybeSingle()
+    if (cmSettings?.location_id === params.fromLocationId) {
+      const { data: zone } = await svc.from('cm_stock_zones').select('back_qty').eq('product_id', params.productId).maybeSingle()
+      const back = zone?.back_qty ?? 0
+      if (back < params.quantity) {
+        const { data: product } = await svc.from('products').select('sku').eq('id', params.productId).maybeSingle()
+        return { error: `Not enough in CM back stock for ${product?.sku ?? 'this SKU'}: ${back} available` }
+      }
+    }
+  }
+
   if (params.fromLocationId) {
     const { data: sourceStock } = await svc
       .from('location_stock')
@@ -60,7 +74,10 @@ export async function transferStock(params: TransferParams): Promise<{ success: 
 
   if (params.fromLocationId) {
     const err = await adjustLocation(params.fromLocationId, -params.quantity)
-    if (err) return { error: `Failed to update source location: ${err}` }
+    if (err) {
+      if (err.includes('CM:BACK_SHORT')) return { error: 'Not enough in CM back stock for this SKU' }
+      return { error: `Failed to update source location: ${err}` }
+    }
   }
   if (params.toLocationId) {
     const err = await adjustLocation(params.toLocationId, params.quantity)

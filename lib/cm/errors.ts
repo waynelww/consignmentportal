@@ -1,0 +1,53 @@
+// Maps the "CM:<CODE>:<detail>" errors raised by the cm_ SQL functions (and the
+// zone trigger) to HTTP status + a message a PT can read.
+
+type Mapper = { status: number; message: (detail: string[]) => string }
+
+const MAP: Record<string, Mapper> = {
+  NOT_LIVE: { status: 409, message: () => 'Central Market is not live yet: the go-live opening count has not been confirmed.' },
+  NO_OPEN_SHIFT: { status: 409, message: () => 'There is no open shift for you. Start or resume your shift first.' },
+  SHIFT_OPEN: { status: 409, message: () => 'Another shift is still open. Its PT must end it first.' },
+  FLOAT_REQUIRED: { status: 400, message: () => 'Enter the opening float.' },
+  HANDOVER_MISSING: { status: 409, message: () => 'No previous handover count was found.' },
+  RECOUNT_INCOMPLETE: { status: 400, message: () => 'Every flagged SKU must be recounted by both PTs.' },
+  RECOUNT_NOT_FLAGGED: { status: 400, message: () => 'A recount was sent for a SKU that was not flagged.' },
+  RECOUNT_MISMATCH: { status: 409, message: () => 'The two counts do not match. Both PTs count that SKU again.' },
+  RECOUNT_SAME_PERSON: { status: 400, message: () => 'The second counter must be a different PT.' },
+  RECOUNT_SECOND_UNKNOWN: { status: 400, message: () => 'The second counter is not an active PT.' },
+  BAD_PAYMENT: { status: 400, message: () => 'Unknown payment method.' },
+  EMPTY_CART: { status: 400, message: () => 'The cart is empty.' },
+  // No quantities in PT-facing messages: the PT never sees the stock figures.
+  SHORT_DISPLAY: { status: 409, message: () => 'Not enough on display. Refill first.' },
+  SALE_NOT_FOUND: { status: 404, message: () => 'Sale not found.' },
+  ALREADY_VOIDED: { status: 409, message: () => 'That sale is already voided.' },
+  REASON_REQUIRED: { status: 400, message: () => 'A reason is required.' },
+  VOID_OTHER_SHIFT: { status: 409, message: () => 'Only sales from the open shift can be voided here. Ask an admin.' },
+  EMPTY_REFILL: { status: 400, message: () => 'Nothing to refill.' },
+  BAD_QTY: { status: 400, message: () => 'Quantities must be more than 0.' },
+  SHORT_BACK: { status: 409, message: () => 'Not enough in back stock for that refill. Check with the admin.' },
+  COUNT_INCOMPLETE: { status: 400, message: ([zone]) => `Every SKU must be counted (${zone ?? 'display'}).` },
+  NOT_ON_LIST: { status: 400, message: () => 'That SKU is not on the Central Market list.' },
+  BAD_COUNT: { status: 400, message: () => 'Counts must be 0 or more.' },
+  CASH_REQUIRED: { status: 400, message: () => 'Enter the cash counted.' },
+  CARD_REQUIRED: { status: 400, message: () => 'Enter the card terminal total.' },
+  BASELINE_DONE: { status: 409, message: () => 'The go-live opening count is already confirmed.' },
+  NOT_ELIGIBLE: { status: 400, message: () => 'That product cannot be sold at Central Market.' },
+  BAD_ZONE: { status: 400, message: () => 'Zone must be display or back.' },
+  ADJUST_NEGATIVE: { status: 409, message: ([zone, have]) => `That adjustment would take ${zone} below 0 (it has ${have}).` },
+  NOT_ON_SHIFT: { status: 409, message: () => 'You are not on this shift. Sign in as the PT who is on it.' },
+  OWNER_ON_SHIFT: { status: 409, message: () => 'You own the open shift. Do the handover before logging out.' },
+  SAME_PT: { status: 400, message: () => 'The outgoing and incoming PT must be different people.' },
+  INCOMING_UNKNOWN: { status: 400, message: () => 'The incoming PT is not an active Central Market PT.' },
+  BACK_ON_HANDOVER: { status: 400, message: () => 'Back stock is counted only when the day closes, not at a normal handover.' },
+  BACK_SHORT: { status: 409, message: () => 'That change would take BACK below 0. Stock on display cannot be moved out this way.' },
+  MODE_MISMATCH: { status: 409, message: () => 'That shift belongs to the other mode (real or test). Sign in as a PT in the same mode.' },
+}
+
+export function cmDbError(message: string): { status: number; error: string } {
+  const m = /CM:([A-Z_]+):([^\n]*)/.exec(message)
+  if (!m) return { status: 500, error: message }
+  const mapper = MAP[m[1]]
+  if (!mapper) return { status: 500, error: message }
+  const detail = m[2].trim().split(':').filter((s) => s !== '')
+  return { status: mapper.status, error: mapper.message(detail) }
+}

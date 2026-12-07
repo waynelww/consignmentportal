@@ -1,0 +1,100 @@
+'use client'
+
+import Link from 'next/link'
+import { AlertTriangle } from 'lucide-react'
+import {
+  Card, CmNav, CsvLink, Empty, ErrorBanner, Stat, TABLE_WRAP, TD, TH, fmtDay, fmtTime, rm, useCmData,
+} from '@/components/admin/central-market/ui'
+
+interface Overview {
+  live: boolean
+  baseline_at: string | null
+  business_day: string
+  on_shift: { id: string; staff_name: string; opening_float: number; started_at: string } | null
+  today: { business_day: string; sales_count: number; total: number; cash: number; card: number; qr: number; voided_count: number }
+  below_par: { product_id: string; sku: string; name: string; display: number; par: number; need: number; back: number }[]
+  flags_open: number
+}
+
+export default function CentralMarketOverviewPage() {
+  const { data, error, loading, reload } = useCmData<Overview>('/api/admin/cm/overview')
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <CmNav />
+        <button onClick={reload} className="text-xs text-gray-500 hover:text-gray-800">Refresh</button>
+      </div>
+
+      <ErrorBanner message={error} />
+
+      {data && !data.live && (
+        <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          <AlertTriangle size={18} className="mt-0.5 shrink-0" />
+          <div>
+            <p className="font-medium">Central Market is not live yet.</p>
+            <p className="mt-1">PTs cannot sell until the go-live opening count is confirmed.{' '}
+              <Link href="/admin/central-market/settings?tab=opening" className="underline font-medium">Go to Settings → Opening count</Link>
+            </p>
+          </div>
+        </div>
+      )}
+
+      {loading && !data && <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="h-24 bg-gray-100 animate-pulse rounded-xl" />)}</div>}
+
+      {data && (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <Stat label="On shift now"
+              value={data.on_shift ? data.on_shift.staff_name : 'No one'}
+              sub={data.on_shift ? `Since ${fmtTime(data.on_shift.started_at)} · float ${rm(data.on_shift.opening_float)}` : 'No shift is open'} />
+            <Stat label={`Sales today (${fmtDay(data.business_day)})`} value={data.today.sales_count}
+              sub={`${data.today.voided_count} voided`} />
+            <Stat label="Takings today" value={rm(data.today.total)} sub="Excludes voided sales" />
+            <Stat label="Open flags" value={data.flags_open}
+              tone={data.flags_open > 0 ? 'bad' : undefined}
+              sub={<Link href="/admin/central-market/settings?tab=flags" className="underline">Review offline shortfalls</Link>} />
+          </div>
+
+          <Card title="Takings today by payment method">
+            <div className="grid grid-cols-3 gap-4">
+              <Stat label="Cash" value={rm(data.today.cash)} />
+              <Stat label="Card" value={rm(data.today.card)} />
+              <Stat label="QR" value={rm(data.today.qr)} />
+            </div>
+          </Card>
+
+          <Card title="Display below par" action={<CsvLink href="/api/admin/cm/overview?format=csv" />}>
+            {data.below_par.length === 0 ? (
+              <Empty>Every listed SKU is at or above its par.</Empty>
+            ) : (
+              <div className={TABLE_WRAP}>
+                <table className="min-w-full divide-y divide-gray-100">
+                  <thead className="bg-gray-50">
+                    <tr>
+                      <th className={TH}>SKU</th><th className={TH}>Name</th>
+                      <th className={TH}>Display</th><th className={TH}>Par</th>
+                      <th className={TH}>Need</th><th className={TH}>Back</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {data.below_par.map((r) => (
+                      <tr key={r.product_id}>
+                        <td className={TD + ' font-medium'}>{r.sku}</td>
+                        <td className={TD}>{r.name}</td>
+                        <td className={TD + ' tabular-nums'}>{r.display}</td>
+                        <td className={TD + ' tabular-nums'}>{r.par}</td>
+                        <td className={TD + ' tabular-nums font-semibold text-red-600'}>{r.need}</td>
+                        <td className={TD + ' tabular-nums'}>{r.back}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </>
+      )}
+    </div>
+  )
+}

@@ -1,0 +1,183 @@
+// npx tsx scripts/test-cm.ts — pins the Central Market pure rules: likely rung wrong,
+// tally summary, server-side pricing (patches, free patches, discount), cash maths,
+// error mapping, collab eligibility, CSV escaping and the WhatsApp text.
+import assert from 'node:assert/strict'
+import { classifyVariances, tallySummary } from '../lib/cm/variance'
+import { priceCart } from '../lib/cm/pricing'
+import { buildPosProducts, type RawProduct } from '../lib/pos/catalog'
+import { cmDbError } from '../lib/cm/errors'
+import { isCmEligible } from '../lib/cm/eligibility'
+import { toCsv } from '../lib/cm/csv'
+import { buildShareText, whatsappUrl } from '../lib/cm/share'
+import { sumRm, toSen, fromSen, formatRm } from '../lib/cm/money'
+import { ptTiles, ptZones, ptBelowPar, ptHandover } from '../lib/cm/pt-view'
+import type { CmZone } from '../lib/cm/catalog'
+
+let passed = 0
+const ok = (label: string) => { passed++; console.log(`ok  ${label}`) }
+
+// ── Likely rung wrong ───────────────────────────────────────────────────────
+{
+  // A18 −1 and A19 +1 in the same type (ankle) => both likely rung wrong.
+  const r = classifyVariances([
+    { product_id: 'p1', sku: 'A18', category: 'ankle', variance: -1 },
+    { product_id: 'p2', sku: 'A19', category: 'ankle', variance: 1 },
+    { product_id: 'p3', sku: 'C10', category: 'crew', variance: -2 },
+    { product_id: 'p4', sku: 'A20', category: 'ankle', variance: 0 },
+  ])
+  const by = Object.fromEntries(r.map((x) => [x.sku, x]))
+  assert.equal(by.A18.classification, 'likely_rung_wrong')
+  assert.equal(by.A19.classification, 'likely_rung_wrong')
+  assert.equal(by.A18.paired_with, 'A19')
+  assert.equal(by.C10.classification, 'missing', 'a shortage with no same-type partner is missing stock')
+  assert.equal(by.A20.classification, 'ok')
+  ok('−N and +N of the same type in one shift = likely rung wrong, shown apart from missing')
+}
+{
+  // Different types never pair; unequal amounts never pair.
+  const r = classifyVariances([
+    { product_id: 'p1', sku: 'A18', category: 'ankle', variance: -1 },
+    { product_id: 'p2', sku: 'C10', category: 'crew', variance: 1 },
+    { product_id: 'p3', sku: 'A19', category: 'ankle', variance: 2 },
+  ])
+  const by = Object.fromEntries(r.map((x) => [x.sku, x]))
+  assert.equal(by.A18.classification, 'missing')
+  assert.equal(by.C10.classification, 'over')
+  assert.equal(by.A19.classification, 'over')
+  ok('no pairing across types, and no pairing when the amounts differ')
+}
+
+// ── Tally summary ───────────────────────────────────────────────────────────
+{
+  assert.deepEqual(tallySummary([{ sku: 'A18', variance: 0 }]), { allTally: true, off: [] })
+  assert.deepEqual(tallySummary([{ sku: 'A18', variance: -1 }, { sku: 'A19', variance: 2 }]),
+    { allTally: false, off: ['A18 −1', 'A19 +2'] })
+  ok('"All tally" only when every SKU is 0; otherwise the SKUs that are off')
+}
+
+// ── Pricing: server recomputes, patches never stock-checked ─────────────────
+const raw = (id: string, sku: string, name: string, price: number, category = 'ankle'): RawProduct =>
+  ({ id, sku, name, selling_price: price, image_url: null, barcode: null, category })
+const patch = raw('patch-id', 'PATCHES', '(RM4) Per Patches', 4, 'ankle')
+const tiles = buildPosProducts([
+  { product: raw('a', 'A18', 'Plain Series - Grey', 12.9), qty: 5 },
+  { product: raw('b', 'A19', 'Plain Series - Red', 12.9), qty: 0 },
+], patch)
+{
+  const cart = priceCart(tiles, [{ key: 'a', qty: 2 }, { key: 'patch-id', qty: 1 }, { key: 'free6patches', qty: 1 }], [], null)
+  assert.ok(cart.ok)
+  if (!cart.ok) throw new Error('unreachable')
+  assert.equal(cart.total, 25.8 + 4)
+  const stock = cart.items.find((i) => i.sku === 'A18')!
+  assert.equal(stock.kind, 'stock'); assert.equal(stock.stock_qty, 2)
+  const patchLine = cart.items.find((i) => i.kind === 'patch')!
+  assert.equal(patchLine.stock_qty, 0, 'patches never take stock')
+  const free = cart.items.find((i) => i.kind === 'free_patch')!
+  assert.equal(free.unit_price, 0); assert.equal(free.stock_qty, 0)
+  ok('prices come from the server; patches and FREE 6 never take stock')
+}
+{
+  const cart = priceCart(tiles, [{ key: 'a', qty: 1 }], [], null)
+  assert.ok(cart.ok)
+  const bad = priceCart(tiles, [{ key: 'nope', qty: 1 }], [], null)
+  assert.equal(bad.ok, false)
+  const zero = priceCart(tiles, [], [], null)
+  assert.equal(zero.ok, false)
+  const tooMany = priceCart(tiles, [{ key: 'a', qty: 1000 }], [], null)
+  assert.equal(tooMany.ok, false)
+  ok('unknown keys, empty carts and absurd quantities are refused')
+}
+{
+  // Discount is applied only when it qualifies; the server drops it otherwise.
+  const disc = [{ id: 'd1', label: 'Buy 2 get 1 free', type: 'free_cheapest' as const, params: { min_pairs: 2, free: 1 }, sort: 0 }]
+  const yes = priceCart(tiles, [{ key: 'a', qty: 3 }], disc, 'd1')
+  assert.ok(yes.ok && yes.discount_amount > 0)
+  const no = priceCart(tiles, [{ key: 'a', qty: 1 }], disc, 'd1')
+  assert.ok(no.ok && no.discount_amount === 0 && no.discount_id === null)
+  ok('one discount per sale, recalculated and dropped when it does not qualify')
+}
+
+// ── Money: exact sen, no rounding of cash ───────────────────────────────────
+{
+  assert.equal(toSen(0.1 + 0.2), 30)
+  assert.equal(sumRm([12.9, 12.9, 4]), 29.8)
+  assert.equal(fromSen(toSen(30) - toSen(24.5)), 5.5)
+  assert.equal(formatRm(-6), 'RM−6.00')
+  ok('cash sums in sen; change is exact (no 5-sen rounding)')
+}
+
+// ── Error mapping ───────────────────────────────────────────────────────────
+{
+  assert.deepEqual(cmDbError('CM:SHORT_DISPLAY:A18:2'), { status: 409, error: 'Not enough on display. Refill first.' })
+  assert.equal(cmDbError('CM:NOT_LIVE:').status, 409)
+  assert.equal(cmDbError('CM:REASON_REQUIRED:').status, 400)
+  assert.equal(cmDbError('some other failure').status, 500)
+  ok('CM SQL errors map to readable messages and statuses')
+}
+
+// ── Eligibility mirrors the SQL rule ────────────────────────────────────────
+{
+  assert.equal(isCmEligible('Plain Series - Grey', 'A18'), true)
+  assert.equal(isCmEligible('Xocks x Luwis — Socks (Ankle)', 'C10'), false)
+  assert.equal(isCmEligible('We Want Jam x Xocks (Adults)', 'W1'), false)
+  assert.equal(isCmEligible('Special Patches Series - Foo', 'SP1'), false)
+  assert.equal(isCmEligible('(RM4) Per Patches', 'PATCHES'), false)
+  ok('collab, Special Patches Series and the Patches SKU are never CM stock')
+}
+
+// ── CSV + WhatsApp text ─────────────────────────────────────────────────────
+{
+  const csv = toCsv(['sku', 'note'], [['A18', 'says "hi", ok'], ['A19', 'line\nbreak']])
+  assert.equal(csv, 'sku,note\r\nA18,"says ""hi"", ok"\r\nA19,"line\nbreak"\r\n')
+  ok('CSV quotes commas, quotes and newlines')
+}
+{
+  const text = buildShareText({
+    ptName: 'Aina', whenLabel: '7 Dec 2:05pm', kind: 'stock',
+    rows: [{ sku: 'A18', variance: 0 }],
+  })
+  assert.equal(text, 'CM stock check — Aina — 7 Dec 2:05pm\nAll tally ✅')
+  const cash = buildShareText({ ptName: 'Ben', whenLabel: '7 Dec 9:00pm', kind: 'cash', cash: { expected: 140, counted: 130 } })
+  assert.ok(cash.includes('cash short RM10.00'))
+  assert.ok(whatsappUrl('hi there').startsWith('https://wa.me/?text=hi%20there'), 'no phone number in the link')
+  ok('WhatsApp text has no phone number and shows the cash result')
+}
+
+
+// ── Blind count: nothing a PT can receive carries a quantity ───────────────
+{
+  // Keys that would reveal DISPLAY/BACK/expected stock. `par` is the fixed hanger target
+  // (the Display count pre-fills with it), so it is allowed.
+  const FORBIDDEN = new Set(['display', 'back', 'left', 'display_qty', 'back_qty', 'par_display', 'expected', 'counted', 'variance', 'stock'])
+  const leaks = (v: unknown, path = '$'): string[] => {
+    if (Array.isArray(v)) return v.flatMap((x, i) => leaks(x, `${path}[${i}]`))
+    if (v && typeof v === 'object') {
+      return Object.entries(v).flatMap(([k, x]) => [
+        ...(FORBIDDEN.has(k) ? [`${path}.${k}`] : []),
+        ...leaks(x, `${path}.${k}`),
+      ])
+    }
+    return []
+  }
+  const z = (sku: string, name: string, display: number, back: number, par: number): CmZone => ({
+    product_id: `id-${sku}`, sku, name, category: 'ankle', price: 12.9, image_url: null, barcode: null,
+    active: true, display, back, par,
+  })
+  const zones: CmZone[] = [z('A18', 'Plain Series - Grey', 3, 7, 6), z('A19', 'Plain Series - Red', 6, 0, 6)]
+  const tilesPt = ptTiles(tiles)
+  const zonesPt = ptZones(zones)
+  assert.deepEqual(leaks({ tiles: tilesPt, zones: zonesPt, handover: ptHandover({ shift_id: 's', ended_at: 'x' }) }), [],
+    'PT catalog and handover contain no quantity fields')
+  assert.equal(tilesPt.find((t) => t.sku === 'A18')!.in_stock, true)
+  assert.equal(tilesPt.find((t) => t.sku === 'PATCHES' || t.is_patch)!.in_stock, true, 'patches are always in stock')
+  assert.equal(tilesPt.find((t) => t.sku === 'A19')!.in_stock, false, 'A19 has no DISPLAY stock in this fixture')
+  assert.equal(ptTiles(buildPosProducts([{ product: raw('a', 'A18', 'Plain Series - Grey', 12.9), qty: 0 }], patch))
+    .find((t) => t.sku === 'A18')!.in_stock, false, 'no DISPLAY stock = sold out, shown without a number')
+  assert.deepEqual(ptBelowPar(zones), [{ product_id: 'id-A18', sku: 'A18', name: 'Plain Series - Grey', image_url: null, par: 6 }],
+    'below par lists the SKU and its top-up target, not the stock on hand')
+  assert.equal(leaks(ptBelowPar(zones).map(({ par: _p, ...r }) => r)).length, 0)
+  assert.deepEqual(ptHandover({ shift_id: 's1', ended_at: 'e' }), { shift_id: 's1', ended_at: 'e' })
+  ok('PT catalog, below-par list and handover carry no DISPLAY/BACK/expected quantities')
+}
+
+console.log(`\n${passed} CM checks passed`)

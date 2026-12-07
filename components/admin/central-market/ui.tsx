@@ -1,0 +1,182 @@
+'use client'
+
+// Shared pieces for the Central Market admin pages. Admin-only; calls /api/admin/cm/*.
+import { useEffect, useState, type ReactNode } from 'react'
+import Link from 'next/link'
+import { usePathname } from 'next/navigation'
+import { cn } from '@/lib/utils'
+import { formatRm } from '@/lib/cm/money'
+
+/** fetch + JSON that never throws on an empty body, and turns an API error into a message. */
+export async function cmFetch<T = unknown>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+  })
+  const body = await res.json().catch(() => null) as { error?: string } | null
+  if (!res.ok) throw new Error(body?.error ?? `Request failed (${res.status})`)
+  return body as T
+}
+
+export function useCmData<T>(url: string | null) {
+  const [data, setData] = useState<T | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [tick, setTick] = useState(0)
+
+  useEffect(() => {
+    if (!url) return
+    let alive = true
+    setLoading(true)
+    setError(null)
+    cmFetch<T>(url)
+      .then((d) => { if (alive) setData(d) })
+      .catch((e: Error) => { if (alive) setError(e.message) })
+      .finally(() => { if (alive) setLoading(false) })
+    return () => { alive = false }
+  }, [url, tick])
+
+  return { data, error, loading, reload: () => setTick((t) => t + 1) }
+}
+
+const TABS = [
+  { label: 'Overview', href: '/admin/central-market' },
+  { label: 'Shifts', href: '/admin/central-market/shifts' },
+  { label: 'Variance', href: '/admin/central-market/variance' },
+  { label: 'Stock', href: '/admin/central-market/stock' },
+  { label: 'Settings', href: '/admin/central-market/settings' },
+  { label: 'Test activity', href: '/admin/central-market/test-activity' },
+]
+
+export function CmNav() {
+  const path = usePathname()
+  return (
+    <nav className="flex gap-2 flex-wrap">
+      {TABS.map((t) => {
+        const active = t.href === '/admin/central-market' ? path === t.href : path.startsWith(t.href)
+        return (
+          <Link key={t.href} href={t.href}
+            className={cn(
+              'px-3 py-1.5 rounded-lg text-xs font-medium transition-colors',
+              active ? 'bg-[#0A0A0A] text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200',
+            )}>
+            {t.label}
+          </Link>
+        )
+      })}
+    </nav>
+  )
+}
+
+export function Card({ title, action, children, className }: { title?: string; action?: ReactNode; children: ReactNode; className?: string }) {
+  return (
+    <section className={cn('bg-white rounded-xl shadow-sm border border-gray-100 p-5', className)}>
+      {(title || action) && (
+        <div className="flex items-center justify-between gap-3 mb-4">
+          {title && <h2 className="text-sm font-semibold text-gray-900">{title}</h2>}
+          {action}
+        </div>
+      )}
+      {children}
+    </section>
+  )
+}
+
+export function Stat({ label, value, sub, tone }: { label: string; value: ReactNode; sub?: ReactNode; tone?: 'good' | 'bad' }) {
+  return (
+    <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
+      <p className="text-xs text-gray-500">{label}</p>
+      <p className={cn('text-xl font-semibold mt-1 tabular-nums',
+        tone === 'bad' && 'text-red-600', tone === 'good' && 'text-emerald-600')}>{value}</p>
+      {sub && <p className="text-xs text-gray-500 mt-1">{sub}</p>}
+    </div>
+  )
+}
+
+export function ErrorBanner({ message }: { message: string | null | undefined }) {
+  if (!message) return null
+  return (
+    <div role="alert" className="rounded-lg border border-red-200 bg-red-50 text-red-700 text-sm px-4 py-3">
+      {message}
+    </div>
+  )
+}
+
+export function Empty({ children }: { children: ReactNode }) {
+  return <p className="text-sm text-gray-400 py-6 text-center">{children}</p>
+}
+
+export function CsvLink({ href, label = 'Download CSV' }: { href: string; label?: string }) {
+  return (
+    <a href={href} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-medium text-gray-700 hover:bg-gray-50 transition-colors whitespace-nowrap">
+      {label}
+    </a>
+  )
+}
+
+export const BTN = 'px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed'
+export const BTN_DARK = `${BTN} bg-[#0A0A0A] text-white hover:bg-gray-800`
+export const BTN_LINE = `${BTN} border border-gray-200 text-gray-700 hover:bg-gray-50`
+export const INPUT = 'border border-gray-200 rounded-lg px-2.5 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-gray-300'
+export const TH = 'text-left text-xs font-medium text-gray-500 px-3 py-2 whitespace-nowrap'
+export const TD = 'px-3 py-2 text-sm text-gray-800 whitespace-nowrap'
+export const TABLE_WRAP = 'overflow-x-auto rounded-lg border border-gray-100'
+
+/** RM figure, or a dash when there is none. */
+export const rm = (n: number | null | undefined) => (n == null ? '—' : formatRm(n))
+
+/** Signed unit or RM figure, e.g. +2 or −1.00. */
+export function signed(n: number | null | undefined, money = false): string {
+  if (n == null) return '—'
+  const body = money ? formatRm(Math.abs(n)).replace(/^RM/, '') : String(Math.abs(n))
+  const prefix = n > 0 ? '+' : n < 0 ? '−' : ''
+  return money ? `${prefix}RM${body}` : `${prefix}${body}`
+}
+
+const KL = { timeZone: 'Asia/Kuala_Lumpur' } as const
+
+/** Date and time in Kuala Lumpur, e.g. 7 Dec, 2:05 pm. */
+export function fmtTime(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  return new Date(iso).toLocaleString('en-GB', { ...KL, day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true })
+}
+
+/** Date in Kuala Lumpur, e.g. 7 Dec 2026. */
+export function fmtDay(ymd: string | null | undefined): string {
+  if (!ymd) return '—'
+  return new Date(`${ymd}T12:00:00+08:00`).toLocaleDateString('en-GB', { ...KL, day: 'numeric', month: 'short', year: 'numeric' })
+}
+
+export function DateRange({ from, to, onChange }: { from: string; to: string; onChange: (r: { from: string; to: string }) => void }) {
+  return (
+    <div className="flex items-end gap-2 flex-wrap">
+      <label className="text-xs text-gray-500">From
+        <input type="date" value={from} onChange={(e) => onChange({ from: e.target.value, to })} className={cn(INPUT, 'block mt-1')} />
+      </label>
+      <label className="text-xs text-gray-500">To
+        <input type="date" value={to} onChange={(e) => onChange({ from, to: e.target.value })} className={cn(INPUT, 'block mt-1')} />
+      </label>
+    </div>
+  )
+}
+
+export function Badge({ tone, children }: { tone: 'ok' | 'warn' | 'bad' | 'neutral'; children: ReactNode }) {
+  return (
+    <span className={cn('inline-flex px-2 py-0.5 rounded-full text-[11px] font-medium',
+      tone === 'ok' && 'bg-emerald-50 text-emerald-700',
+      tone === 'warn' && 'bg-amber-50 text-amber-700',
+      tone === 'bad' && 'bg-red-50 text-red-700',
+      tone === 'neutral' && 'bg-gray-100 text-gray-600')}>
+      {children}
+    </span>
+  )
+}
+
+/** Query string from an object, skipping empty values. */
+export function qs(params: Record<string, string | undefined>): string {
+  const sp = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) if (v) sp.set(k, v)
+  const s = sp.toString()
+  return s ? `?${s}` : ''
+}

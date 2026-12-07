@@ -32,6 +32,7 @@ import {
   Briefcase,
   ClipboardCheck,
   LayoutGrid,
+  ShoppingBasket,
 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
@@ -82,6 +83,12 @@ const NAV_ITEMS = [
     ],
   },
   {
+    section: 'Central Market',
+    items: [
+      { label: 'Central Market', href: '/admin/central-market', icon: ShoppingBasket },
+    ],
+  },
+  {
     section: 'HR',
     items: [
       { label: 'Staff HR link', href: '/hr', icon: Briefcase },
@@ -127,6 +134,12 @@ function getPageTitle(pathname: string): string {
     '/admin/restock-calculator': 'Restock Calculator',
     '/admin/delivery-orders': 'Delivery Orders',
     '/admin/events': 'Events',
+    '/admin/central-market': 'Central Market',
+    '/admin/central-market/shifts': 'Central Market · Shifts',
+    '/admin/central-market/variance': 'Central Market · Variance',
+    '/admin/central-market/stock': 'Central Market · Stock',
+    '/admin/central-market/settings': 'Central Market · Settings',
+    '/admin/central-market/test-activity': 'Central Market · Test activity',
     '/admin/fixtures': 'Fixtures',
     '/admin/payments': 'Payments',
     '/admin/exports': 'Data Export',
