@@ -959,6 +959,108 @@ never from Shopify stock. Migration: `supabase/migrations/20261127_event_pos.sql
   (already out of event stock); only a number above it is deducted as
   "Sold at event (outside POS)".
 
+## Central Market (CM kiosk)
+
+Central Market is its **own module**. It shares nothing with events except the
+stock location machinery. Nothing lives under Events. Event reports, targets,
+bonuses and products-sold never read CM data, and CM never reads event data.
+
+- **Isolation (hard rule):** CM never reads or writes `pos_sales`, `pos_sale_items`,
+  `pos_staff`, `pos_staff_pins`, `event_staff`, `pos_discounts` or event targets.
+  Its tables all start `cm_`. Event files are not edited for CM; CM copies the
+  event POS UI and imports only pure helpers (`lib/pos/catalog.ts`,
+  `lib/pos/discounts.ts`, `lib/shopify/catalogue-source.ts`).
+- **Where it lives:** admin sidebar "Central Market" (`/admin/central-market`:
+  Overview, Shifts, Variance, Stock, Settings); PT POS at the public route `/cm`
+  (PIN login, `proxy.ts` public path). PT APIs: `/api/cm/*`, each checking the
+  `xcms_cm` PIN cookie (`lib/cm/session.ts`). Admin APIs: `/api/admin/cm/*`
+  (super_admin + ops_manager).
+- **Migration:** `supabase/migrations/20261208_central_market.sql`. Every
+  write goes through the `cm_` SQL functions (`cm_start_shift`, `cm_record_sale`,
+  `cm_void_sale`, `cm_refill`, `cm_end_shift`, `cm_admin_adjust`,
+  `cm_confirm_opening`), each one transaction with row locks, and idempotent on
+  `client_id`.
+
+### Stock zones and the location total
+
+- The Central Market location (`204fd1da-b517-4651-81ba-58785b373053`, see
+  `cm_settings.location_id`) is the total: **Display + Back = location total**,
+  always. `cm_stock_zones` holds Display, Back, par and the on-list flag.
+- **Sales come off DISPLAY.** Refills move BACK → DISPLAY (total unchanged).
+- **Office → CM transfers** keep using the existing transfer flow. The trigger
+  `cm_location_sync` puts any change to the CM location that CM code did not make
+  into **BACK**, and refuses a change that would take BACK below 0 (so a CM → Office
+  move can never take Display stock). No change to `transferStock` was needed.
+- Counts and manual adjustments set the zone(s) and move the total by the same
+  amount, logged in `stock_transfers`. Nothing else writes CM quantities.
+- **Par:** default 6 per SKU on Display (editable per SKU, plus "set all").
+- **SKU list:** a SKU is sold at CM when its zone row is on the list. Collab
+  products (Luwis / We Want Jam / WWJ), Special Patches Series and the Patches SKU
+  are never on it (`cm_is_eligible`, mirrored in `lib/cm/eligibility.ts`). Stock a
+  non-eligible SKU holds is kept, inactive, so it still reconciles.
+- **Patches** sell with no stock tracking, same as the event POS (the RM4 patch
+  and FREE 6 / 10 tiles never take stock).
+
+### Shifts (PIN login at `/cm`)
+
+- **One open shift at a time.** Each PT signs in with their own PIN (CM PINs are
+  separate from event PINs). Every sale, void, refill and count is stamped with
+  the PT and the shift.
+- **Opening shift of the day:** the PT enters the opening float. Later shifts:
+  the float is the previous shift's counted cash, and the incoming PT either
+  agrees with the previous handover count or flags SKUs. Flagged SKUs are
+  recounted by the incoming PT and a second PT (who signs in with their PIN)
+  before the shift opens. Mismatches are refused; the recount is logged in
+  `cm_start_checks`, and any change is logged as a `recount` adjustment.
+- **End shift = handover.** Blind counts of DISPLAY (every SKU, defaults to
+  par). On the last shift of the day, BACK is counted too. The expected number
+  is never shown before submit. Then cash counted, and the card terminal
+  settlement total. QR is shown, not entered.
+  - Cash expected = opening float + non-voided cash sales in the shift.
+  - Card expected = non-voided card sales in the shift; compared with the
+    terminal total.
+  - Variance = counted − expected, logged to the shift that ends
+    (`cm_shift_counts`). Variance appears only after submit.
+  - **Likely rung wrong:** in the same shift, a SKU at −N and another SKU of the
+    same type (category) at +N are both marked likely rung wrong. They show
+    apart from missing stock (`lib/cm/variance.ts`, classified on read).
+- **Voids:** only sales from the **open** shift, reason required, stock back to
+  DISPLAY, audit row in `cm_sale_audit`. Voiding an earlier shift's sale is an
+  admin stock adjustment, not a void.
+- **Share to WhatsApp:** `wa.me` with prefilled text, no phone number
+  (`lib/cm/share.ts`), for the stock result and the cash result.
+
+### Offline (speed)
+
+- The catalogue (with photos), the PT session and the discounts are cached on the
+  device. Taps never wait on the network.
+- Sales, voids, refills and end-of-shift counts queue in IndexedDB and send in
+  order when back online. Each has a client-generated `client_id`, and every RPC
+  is idempotent on it, so a retry can never record twice.
+- Offline, a sale is never blocked on a stock check. On sync, anything that runs
+  past DISPLAY is recorded and flagged in `cm_flags` for admin to resolve
+  (Settings → Flags).
+- Starting a shift needs a connection.
+
+### Money
+
+- Cash is never rounded: sums in sen, change exact. Discounts follow the event
+  engine (rounded to the sen).
+
+### Go-live steps (once)
+
+1. Apply `20261208_central_market.sql` (apply only after review; it seeds CM's
+   zones from the current location total, all in BACK, with Display 0).
+2. Settings → SKU list: confirm the list (add or remove SKUs).
+3. Settings → Par: default 6, adjust per SKU if needed.
+4. Settings → Default opening float.
+5. Settings → Staff + PINs: add each CM PT and generate their PIN (shown once).
+6. Settings → Go-live opening count: count Display and Back for every SKU on the
+   list and confirm. This runs **once** (`cm_settings.baseline_at`). Differences
+   from the current XCMS quantity are logged as opening adjustments, not shift
+   variance. `/cm` refuses sales and counts until this is confirmed.
+7. Open `/cm` on the till device, PIN login, start the opening shift.
+
 ## Event layout builder
 
 Plan each booth before the event: fixtures, where they stand, which SKUs
@@ -1279,6 +1381,7 @@ instead, which confirms the stock arrived.
   labelled sections after the Ankle / Half / Crew lines, which keep their order).
 - `lib/pos/` — Event POS: catalogue, discount and bonus rules (pure), session,
   loaders; SQL in `20261127_event_pos.sql` (see "Event POS and Event Targets").
+- `lib/cm/` — Central Market (own module, see "Central Market"): money (sen), errors, PIN session, admin guard, catalogue + zones, pricing (server-side), variance classification, CSV, WhatsApp text, eligibility. Pinned by `npx tsx scripts/test-cm.ts`; SQL in `20261208_central_market.sql`.
 - `lib/events/target-calc.ts` — Event Target Calculator maths (single source
   of truth; pinned by `scripts/test-event-target-calc.ts`, run with
   `npx tsx`).

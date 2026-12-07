@@ -56,6 +56,13 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next()
   }
 
+  // Central Market PIN POS — its own public route (not the event POS). The PT
+  // screens use the xcms_cm PIN cookie checked by /api/cm/* (lib/cm/session.ts).
+  // /api/admin/cm/* is NOT public: admin pages run the normal session + role check.
+  if (path === '/cm' || path.startsWith('/cm/')) {
+    return NextResponse.next()
+  }
+
   // Event layout view-only link — the unguessable token is the only key,
   // checked by /api/layout-view/[token]. No XCMS session involved.
   if (path.startsWith('/layout-view/') || path.startsWith('/api/layout-view/')) {
@@ -99,6 +106,7 @@ export async function proxy(request: NextRequest) {
     path.startsWith('/api/speed') ||
     path.startsWith('/api/hr-portal') ||
     path.startsWith('/api/pos/') ||
+    path.startsWith('/api/cm/') ||
     path.startsWith('/api/wa/webhook')
   ) {
     return supabaseResponse
