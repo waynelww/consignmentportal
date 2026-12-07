@@ -959,6 +959,62 @@ never from Shopify stock. Migration: `supabase/migrations/20261127_event_pos.sql
   (already out of event stock); only a number above it is deducted as
   "Sold at event (outside POS)".
 
+## Event layout builder
+
+Plan each booth before the event: fixtures, where they stand, which SKUs
+and types go on each, and the stock list that comes out of it.
+
+- **Where:** Fixtures library at `/admin/fixtures` (nav "Fixtures"). Per-event
+  plan at `/admin/events/<id>/layout` (linked from the Layout card on the event
+  page). Tabs: Plan, Fixtures & stock, History.
+- **Access:** super_admin and ops_manager can edit. Data goes through
+  `requireEventsAccess` and the service client; RLS is on with no policies.
+- **Database:** migration `supabase/migrations/20261207_event_layout_builder.sql`.
+  **Not applied.** Paste it into the Supabase SQL editor before the feature works.
+  It creates `layout_fixtures`, `event_layouts`, `event_layout_versions`,
+  `event_layout_changes`, the functions `event_layout_save` (row lock plus base
+  version check, returns `layout_conflict` on a stale save) and
+  `event_layout_pos_history`, and the public bucket `layout-fixture-photos`.
+  The migration seeds nothing: add fixtures yourself.
+- **Units:** booth and fixtures in m, ft, cm or grid squares. Grid cell size
+  in m, ft or cm. Cells = ceil(size ÷ cell size), so a 7 m booth on 0.5 m
+  cells is 14×14. Each side is capped at 120 cells.
+- **Canvas:** drag from the library to place, drag placed fixtures to move
+  (snaps to cells), R or the Rotate button turns 90°, Delete removes. Overlaps
+  and out-of-grid placements are refused. On a phone, tap a library item to
+  place it, then drag the placed fixture; dragging from the library on a phone
+  is not practical.
+- **Product types and colours:** each fixture takes types (ankle, half, crew,
+  no-show, kids, muslimah, design) and SKUs. Pairs per colour default to the
+  fixture's display capacity ÷ colours; you can override them. Patches are
+  listed, not counted. Collab products are excluded.
+- **Over-owned:** if a plan uses more of a fixture than you own, it is a
+  warning, not a block.
+- **Outputs:** Fixtures table (used vs owned, accessory totals) and stock list
+  by type and colour, with CSV and print.
+- **Backup stock:** display pairs plus backup. Backup per colour =
+  ceil(pairs per day × event days × multiplier). Pairs per day come from past
+  past events' POS history ÷ their event days. A past event is one that is
+  closed, or whose end date is before today (MYT), and that has POS sales. If a colour has no history,
+  use the average over that type's colours with history. The multiplier
+  defaults to 1.0 and is shown with the formula.
+- **Draft and Final:** a layout is Draft until 1 day before the event start
+  (MYT, Asia/Kuala_Lumpur), then Final automatically. Edits after Final need a
+  reason of at least 3 letters and are marked last-minute, with a "Changed
+  after final" banner on the share view.
+- **History:** every save is a version with who, when and what changed. Old
+  versions can be viewed and restored; a restore creates a new version.
+- **Share link:** view-only at `/layout-view/<token>`, always shows the latest
+  saved version, no login. The token is 24 random bytes. Regenerate invalidates
+  the old link. The public page shows no names and no notes. Path is allowed in
+  `proxy.ts`.
+- **Load into event stock:** "Load stock list into event stock" opens the
+  existing Add stock flow on the event page, pre-filled. Nothing is added until
+  you confirm. Patches are skipped. Disabled if the event is closed or the list
+  is empty. Event POS, event stock and event close counts are unchanged.
+- **Known limits:** the phone drag path is tap-to-place; print output and photo
+  upload were not checked against live data before the migration is applied.
+
 ## Payment receipts (store upload)
 
 Stores pay Xocks their transfer amount (`xocks_revenue`) for each monthly invoice and

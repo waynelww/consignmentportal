@@ -31,6 +31,7 @@ import {
   UserPlus,
   Briefcase,
   ClipboardCheck,
+  LayoutGrid,
 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
@@ -70,6 +71,7 @@ const NAV_ITEMS = [
       { label: 'Restock Calculator', href: '/admin/restock-calculator', icon: Calculator },
       { label: 'Delivery Orders', href: '/admin/delivery-orders', icon: Truck },
       { label: 'Events', href: '/admin/events', icon: CalendarDays },
+      { label: 'Fixtures', href: '/admin/fixtures', icon: LayoutGrid },
       { label: 'Payments', href: '/admin/payments', icon: Wallet },
       { label: 'Commissions', href: '/admin/commissions', icon: DollarSign },
       { label: 'Follow-ups', href: '/admin/followups', icon: ClipboardCheck },
@@ -125,6 +127,7 @@ function getPageTitle(pathname: string): string {
     '/admin/restock-calculator': 'Restock Calculator',
     '/admin/delivery-orders': 'Delivery Orders',
     '/admin/events': 'Events',
+    '/admin/fixtures': 'Fixtures',
     '/admin/payments': 'Payments',
     '/admin/exports': 'Data Export',
     '/admin/commissions': 'Commissions',

@@ -1,0 +1,55 @@
+'use client'
+
+// The "Layout" section on the event page: status at a glance, and the way
+// into the layout builder. The builder itself lives on its own page.
+
+import { useEffect, useState } from 'react'
+import Link from 'next/link'
+import { LayoutGrid } from 'lucide-react'
+import { cn } from '@/lib/utils'
+
+interface Summary {
+  status: 'draft' | 'final'
+  final_from: string
+  layout: { version: number; updated_at: string | null }
+  changes_after_final: unknown[]
+  outputs: { totals: { total: number }; fixtures: { used: number }[] }
+}
+
+export function LayoutSummaryCard({ eventId }: { eventId: string }) {
+  const [s, setS] = useState<Summary | null>(null)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    fetch(`/api/events/${eventId}/layout`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('load'))))
+      .then((body) => { if (alive) setS(body as Summary) })
+      .catch(() => { if (alive) setFailed(true) })
+    return () => { alive = false }
+  }, [eventId])
+
+  return (
+    <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="flex items-center gap-2 text-sm font-semibold text-gray-900"><LayoutGrid size={15} /> Layout</h3>
+          <p className="text-[11px] text-gray-500">Plan the booth before the event. Shows the fixtures and stock to bring.</p>
+        </div>
+        <Link href={`/admin/events/${eventId}/layout`} className="rounded-lg bg-[#0A0A0A] px-3 py-2 text-xs font-semibold text-[#FFD700] hover:opacity-90">Open layout builder</Link>
+      </div>
+      {failed && <p className="mt-2 text-xs text-red-600">Could not load the layout summary.</p>}
+      {s && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+          <span className={cn('rounded-full px-2.5 py-1 font-semibold', s.status === 'final' ? 'bg-[#0A0A0A] text-[#FFD700]' : 'bg-gray-100 text-gray-700')}>
+            {s.status === 'final' ? 'Final' : 'Draft'}
+          </span>
+          <span className="text-gray-500">version {s.layout.version} · {s.outputs.fixtures.reduce((n, f) => n + f.used, 0)} fixtures placed · {s.outputs.totals.total} pairs to bring</span>
+          {s.changes_after_final.length > 0 && (
+            <span className="rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-900">{s.changes_after_final.length} changed after final</span>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

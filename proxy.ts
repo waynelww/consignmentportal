@@ -56,6 +56,12 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next()
   }
 
+  // Event layout view-only link — the unguessable token is the only key,
+  // checked by /api/layout-view/[token]. No XCMS session involved.
+  if (path.startsWith('/layout-view/') || path.startsWith('/api/layout-view/')) {
+    return NextResponse.next()
+  }
+
   // Static assets in /public (images etc.) are always public.
   if (/\.(?:png|jpg|jpeg|svg|webp|ico)$/.test(path)) {
     return NextResponse.next()
