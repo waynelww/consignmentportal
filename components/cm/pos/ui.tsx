@@ -124,6 +124,54 @@ export function Stepper({ value, onChange, size = 'md' }: { value: number; onCha
   )
 }
 
+/** A SKU line on a count or refill screen. Only what the PT needs to find it. */
+export interface QtyItem { product_id: string; sku: string; name: string; image_url: string | null; category: string }
+
+export function QtyGroup({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="rounded-xl bg-white border border-gray-200 overflow-hidden">
+      <h4 className="px-3 py-2 text-xs font-bold uppercase tracking-wide text-gray-500 bg-gray-50 border-b border-gray-200">{title}</h4>
+      <div className="divide-y divide-gray-100">{children}</div>
+    </section>
+  )
+}
+
+/**
+ * One number per SKU, typed or stepped. `value` is the text in the box: blank means
+ * not entered. There is no default and no maximum, so nothing on screen hints at stock.
+ */
+export function QtyRow({ item, value, onChange, subline }: {
+  item: QtyItem
+  value: string
+  onChange: (next: string) => void
+  subline?: ReactNode
+}) {
+  const n = parseCount(value)
+  const set = (next: number) => onChange(String(Math.max(0, next)))
+  const n2 = splitName(item.name)
+  return (
+    <div className={cn('flex items-center gap-3 px-3 py-2.5 border-l-4', categoryBar(item.category).replace('bg-', 'border-'))}>
+      <TilePhoto url={item.image_url} className="w-14 h-14 rounded-lg shrink-0" />
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-semibold text-gray-900 truncate">{n2.title}</p>
+        <p className="text-xs text-gray-400 font-mono truncate">{item.sku}</p>
+        {subline && <div className="text-xs text-gray-600 mt-0.5">{subline}</div>}
+      </div>
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button type="button" onClick={() => set((n ?? 0) - 1)}
+          className="w-11 h-11 rounded-full border border-gray-300 bg-white text-xl font-semibold active:bg-gray-100" aria-label={`Less ${item.sku}`}>−</button>
+        <input inputMode="numeric" value={value} placeholder="—"
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => onChange(e.target.value.replace(/\D/g, '').slice(0, 5))}
+          aria-label={`Count ${item.sku}`}
+          className="w-16 h-11 rounded-lg border border-gray-300 text-center text-xl font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#008060]" />
+        <button type="button" onClick={() => set((n ?? 0) + 1)}
+          className="w-11 h-11 rounded-full border border-gray-300 bg-white text-xl font-semibold active:bg-gray-100" aria-label={`More ${item.sku}`}>+</button>
+      </div>
+    </div>
+  )
+}
+
 /**
  * PIN pad, the same behaviour as the event POS: four digits, then onComplete(pin).
  * onComplete returns an error message to show (and clears the PIN), or null when done.
@@ -200,4 +248,13 @@ export function useWakeLock(active: boolean) {
       lock?.release().catch(() => {})
     }
   }, [active])
+}
+
+/** Zones grouped by category in the same order as the rest of the phone, SKUs sorted within. */
+export function groupByCategory<T extends { category: string; sku: string }>(list: T[]): [string, T[]][] {
+  const m = new Map<string, T[]>()
+  for (const z of list) m.set(z.category, [...(m.get(z.category) ?? []), z])
+  return [...m.entries()]
+    .sort(([a], [b]) => categorySortKey(a).localeCompare(categorySortKey(b)))
+    .map(([cat, items]) => [cat, [...items].sort((a, b) => a.sku.localeCompare(b.sku))])
 }

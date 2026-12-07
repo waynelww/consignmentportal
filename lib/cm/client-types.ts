@@ -4,11 +4,15 @@ import type { PosDiscount } from '@/lib/pos/discounts'
 import type { PosProduct } from '@/lib/pos/catalog'
 
 export type CmPayment = 'cash' | 'card' | 'qr'
-export type CmScreen = 'home' | 'sell' | 'refill' | 'end' | 'start' | 'void' | 'result'
+export type CmScreen = 'home' | 'sell' | 'refill' | 'end' | 'start' | 'handover' | 'void' | 'result'
 
 export interface CmStaff { id: string; name: string }
 
-export interface CmZone {
+/** A tile on the till: the server sends `in_stock` in place of a quantity. */
+export type PtTile = Omit<PosProduct, 'left'> & { in_stock: boolean }
+
+/** A SKU on the list, for the count screens. No quantities. */
+export interface PtZone {
   product_id: string
   sku: string
   name: string
@@ -17,19 +21,25 @@ export interface CmZone {
   image_url: string | null
   barcode: string | null
   active: boolean
-  // The server sends the expected figures here too. The blind count must never show them.
-  display: number
-  back: number
+  /** The fixed hanger target. Pre-fills the DISPLAY count; never a stock figure. */
+  par: number
+}
+
+/** A SKU below par on DISPLAY. `par` is the top-up target, not the stock on hand. */
+export interface PtBelowPar {
+  product_id: string
+  sku: string
+  name: string
+  image_url: string | null
   par: number
 }
 
 export interface CmCatalog {
-  tiles: PosProduct[]
-  zones: CmZone[]
+  tiles: PtTile[]
+  zones: PtZone[]
+  below_par: PtBelowPar[]
   discounts: PosDiscount[]
 }
-
-export interface CmHandoverRow { product_id: string; sku: string; name: string; counted: number }
 
 export interface CmState {
   staff: CmStaff
@@ -38,7 +48,7 @@ export interface CmState {
   first_of_day: boolean
   device_pts: { id: string; name: string }[]
   open_shift: { id: string; staff_id: string; staff_name: string; opening_float: number; started_at: string; mine: boolean; helpers: { staff_id: string; staff_name: string }[] } | null
-  handover: { shift_id: string; ended_at: string; display: CmHandoverRow[] } | null
+  handover: { shift_id: string; ended_at: string } | null
   today: { business_day: string; sales_count: number; total: number; cash: number; card: number; qr: number; voided_count: number }
 }
 

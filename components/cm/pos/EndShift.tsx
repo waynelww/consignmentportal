@@ -1,75 +1,60 @@
 'use client'
 
-// End shift = the handover. A BLIND count: the PT never sees the expected figure.
-// DISPLAY defaults to par (the PT taps ✓ to accept it, or types the real number).
-// BACK is only counted when this is the last shift of the day, and starts blank.
-// The variance is shown only after the server has accepted the submission.
+// End of day (no incoming PT). Count of DISPLAY and BACK, cash and card. DISPLAY rows
+// start at the par (the hanger target, editable); BACK starts blank. No expected figure
+// and no stock number is shown. This screen can be queued offline. The handover with an
+// incoming PT is a separate screen.
 import { useMemo, useState } from 'react'
-import { Check } from 'lucide-react'
-import { cn } from '@/lib/utils'
-import type { CmZone, EndResponse, CmHandoverRow } from '@/lib/cm/client-types'
+import { categoryLabel, categorySortKey, Banner, FullScreen, QtyGroup, QtyRow, parseCount, parseMoney, rm } from './ui'
+import type { EndResponse, PtZone } from '@/lib/cm/client-types'
 import type { Outcome } from './useCmSession'
-import { Banner, FullScreen, TilePhoto, categoryBar, categoryLabel, categorySortKey, parseCount, parseMoney, rm, splitName } from './ui'
-
-interface Entry { v: string; ok: boolean }
 
 export function EndShift({ zones, qrToday, online, onBack, onSubmit, onResult, onQueued }: {
-  zones: CmZone[]
+  zones: PtZone[]
   qrToday: number
   online: boolean
   onBack: () => void
   onSubmit: (args: {
     display: { product_id: string; counted: number }[]
-    back: { product_id: string; counted: number }[] | null
-    closing: boolean; cashCounted: number; cardTotal: number; rows: CmHandoverRow[]
+    back: { product_id: string; counted: number }[]
+    cashCounted: number
+    cardTotal: number
   }) => Promise<Outcome>
   onResult: (res: EndResponse) => void
   onQueued: () => void
 }) {
-  const [display, setDisplay] = useState<Record<string, Entry>>({})
-  const [back, setBack] = useState<Record<string, Entry>>({})
-  const [closing, setClosing] = useState(false)
+  const [display, setDisplay] = useState<Record<string, string>>({})
+  const [back, setBack] = useState<Record<string, string>>({})
   const [cashText, setCashText] = useState('')
   const [cardText, setCardText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const groups = useMemo(() => {
-    const m = new Map<string, CmZone[]>()
+    const m = new Map<string, PtZone[]>()
     for (const z of zones) m.set(z.category, [...(m.get(z.category) ?? []), z])
     return [...m.entries()]
       .sort(([a], [b]) => categorySortKey(a).localeCompare(categorySortKey(b)))
       .map(([cat, list]) => [cat, [...list].sort((a, b) => a.sku.localeCompare(b.sku))] as const)
   }, [zones])
 
-  const dispEntry = (z: CmZone): Entry => display[z.product_id] ?? { v: String(z.par), ok: false }
-  const backEntry = (z: CmZone): Entry => back[z.product_id] ?? { v: '', ok: false }
-  const dispDone = zones.filter((z) => dispEntry(z).ok).length
-  const backDone = zones.filter((z) => backEntry(z).ok).length
+  const displayOf = (z: PtZone) => display[z.product_id] ?? String(z.par)
+  const displayDone = zones.filter((z) => parseCount(displayOf(z)) !== null).length
+  const backDone = zones.filter((z) => parseCount(back[z.product_id] ?? '') !== null).length
   const cash = parseMoney(cashText)
   const card = parseMoney(cardText)
-  const countsDone = dispDone === zones.length && (!closing || backDone === zones.length)
+  const countsDone = displayDone === zones.length && backDone === zones.length
   const ready = countsDone && cash !== null && card !== null && zones.length > 0
-
-  function setEntry(kind: 'display' | 'back', z: CmZone, next: Entry) {
-    const set = kind === 'display' ? setDisplay : setBack
-    set((m) => ({ ...m, [z.product_id]: next }))
-  }
 
   async function submit() {
     if (busy || !ready || cash === null || card === null) return
     setBusy(true)
     setError(null)
-    const rows: CmHandoverRow[] = zones.map((z) => ({
-      product_id: z.product_id, sku: z.sku, name: z.name, counted: parseCount(dispEntry(z).v) ?? 0,
-    }))
     const out = await onSubmit({
-      display: zones.map((z) => ({ product_id: z.product_id, counted: parseCount(dispEntry(z).v) ?? 0 })),
-      back: closing ? zones.map((z) => ({ product_id: z.product_id, counted: parseCount(backEntry(z).v) ?? 0 })) : null,
-      closing,
+      display: zones.map((z) => ({ product_id: z.product_id, counted: parseCount(displayOf(z)) ?? 0 })),
+      back: zones.map((z) => ({ product_id: z.product_id, counted: parseCount(back[z.product_id] ?? '') ?? 0 })),
       cashCounted: cash,
       cardTotal: card,
-      rows,
     })
     setBusy(false)
     if (out.state === 'refused') { setError(out.message); return }
@@ -78,50 +63,40 @@ export function EndShift({ zones, qrToday, online, onBack, onSubmit, onResult, o
   }
 
   return (
-    <FullScreen title="End shift" onBack={onBack}>
+    <FullScreen title="End of day" onBack={onBack}>
       <div className="sticky top-14 z-10 bg-gray-100 px-3 py-2 border-b border-gray-200 text-sm flex items-center justify-between">
-        <span className="text-gray-700">Count DISPLAY: <b className="tabular-nums">{dispDone}</b> / {zones.length}</span>
-        {closing && <span className="text-gray-700">Count BACK: <b className="tabular-nums">{backDone}</b> / {zones.length}</span>}
+        <span className="text-gray-700">DISPLAY counted: <b className="tabular-nums">{displayDone}</b> / {zones.length}</span>
+        <span className="text-gray-700">BACK counted: <b className="tabular-nums">{backDone}</b> / {zones.length}</span>
       </div>
 
       <div className="p-3 space-y-3 pb-52">
-        {!online && <Banner tone="info">Offline. The count is saved on this phone and sent when you are online. The variance shows after it syncs.</Banner>}
+        {!online && <Banner tone="info">Offline. The count is saved on this phone and sent when you are online.</Banner>}
         {error && <Banner tone="bad">{error}</Banner>}
         {zones.length === 0 && <Banner tone="warn">No SKUs on the Central Market list. Ask an admin.</Banner>}
 
-        <p className="text-xs text-gray-500 px-1">Count what is actually on the shelf. Tap ✓ to accept the number shown, or type the real count.</p>
+        <p className="text-xs text-gray-500 px-1">Count what is actually there. DISPLAY starts at the par on the hanger; change it to the real count. BACK starts blank.</p>
 
-        <h3 className="text-sm font-bold text-gray-900 px-1 pt-1">Display</h3>
+        <h3 className="text-sm font-bold text-gray-900 px-1 pt-1">DISPLAY</h3>
         {groups.map(([cat, list]) => (
-          <CountGroup key={`d-${cat}`} title={categoryLabel(cat)}>
+          <QtyGroup key={`d-${cat}`} title={categoryLabel(cat)}>
             {list.map((z) => (
-              <CountRow key={z.product_id} z={z} cat={cat} entry={dispEntry(z)}
-                onChange={(next) => setEntry('display', z, next)} />
+              <QtyRow key={z.product_id} item={z}
+                value={displayOf(z)}
+                onChange={(v) => setDisplay((m) => ({ ...m, [z.product_id]: v }))} />
             ))}
-          </CountGroup>
+          </QtyGroup>
         ))}
 
-        <label className="flex items-center gap-3 rounded-xl bg-white border border-gray-200 p-4 mt-4">
-          <input type="checkbox" checked={closing} onChange={(e) => setClosing(e.target.checked)} className="w-6 h-6 accent-[#008060]" />
-          <span>
-            <span className="block text-base font-semibold text-gray-900">This is the last shift of the day</span>
-            <span className="block text-xs text-gray-500">Also count BACK (the stock in the back room).</span>
-          </span>
-        </label>
-
-        {closing && (
-          <>
-            <h3 className="text-sm font-bold text-gray-900 px-1 pt-2">BACK</h3>
-            {groups.map(([cat, list]) => (
-              <CountGroup key={`b-${cat}`} title={categoryLabel(cat)}>
-                {list.map((z) => (
-                  <CountRow key={z.product_id} z={z} cat={cat} entry={backEntry(z)} blankStart
-                    onChange={(next) => setEntry('back', z, next)} />
-                ))}
-              </CountGroup>
+        <h3 className="text-sm font-bold text-gray-900 px-1 pt-2">BACK</h3>
+        {groups.map(([cat, list]) => (
+          <QtyGroup key={`b-${cat}`} title={categoryLabel(cat)}>
+            {list.map((z) => (
+              <QtyRow key={z.product_id} item={z}
+                value={back[z.product_id] ?? ''}
+                onChange={(v) => setBack((m) => ({ ...m, [z.product_id]: v }))} />
             ))}
-          </>
-        )}
+          </QtyGroup>
+        ))}
 
         <section className="rounded-xl bg-white border border-gray-200 p-4 space-y-4 mt-4">
           <h3 className="text-sm font-bold text-gray-900">Cash and card</h3>
@@ -136,7 +111,7 @@ export function EndShift({ zones, qrToday, online, onBack, onSubmit, onResult, o
               className="mt-1 w-full h-14 rounded-lg border border-gray-300 px-3 text-2xl font-semibold text-[16px] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#008060]" />
           </label>
           <div className="flex justify-between items-baseline bg-gray-50 rounded-lg px-3 py-3">
-            <span className="text-sm text-gray-600">QR today (all shifts, read only)</span>
+            <span className="text-sm text-gray-600">QR, whole day total (all shifts, for information)</span>
             <span className="text-lg font-bold tabular-nums">{rm(qrToday)}</span>
           </div>
         </section>
@@ -145,52 +120,9 @@ export function EndShift({ zones, qrToday, online, onBack, onSubmit, onResult, o
       <div className="fixed bottom-0 inset-x-0 z-40 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white border-t border-gray-200">
         <button onClick={submit} disabled={!ready || busy}
           className="w-full h-14 rounded-xl bg-[#008060] active:bg-[#006e52] text-white font-semibold text-base disabled:opacity-40">
-          {busy ? 'Sending…' : !countsDone ? 'Count every SKU to finish' : cash === null || card === null ? 'Enter cash and card totals' : 'Submit and end shift'}
+          {busy ? 'Sending…' : !countsDone ? 'Count every SKU to finish' : cash === null || card === null ? 'Enter cash and card totals' : 'Submit and close the day'}
         </button>
       </div>
     </FullScreen>
-  )
-}
-
-function CountGroup({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <section className="rounded-xl bg-white border border-gray-200 overflow-hidden">
-      <h4 className="px-3 py-2 text-xs font-bold uppercase tracking-wide text-gray-500 bg-gray-50 border-b border-gray-200">{title}</h4>
-      <div className="divide-y divide-gray-100">{children}</div>
-    </section>
-  )
-}
-
-function CountRow({ z, cat, entry, onChange, blankStart }: {
-  z: CmZone; cat: string; entry: Entry; onChange: (e: Entry) => void; blankStart?: boolean
-}) {
-  const n = splitName(z.name)
-  const value = parseCount(entry.v)
-  return (
-    <div className={cn('flex items-center gap-3 px-3 py-2.5 border-l-4', categoryBar(cat).replace('bg-', 'border-'), entry.ok ? 'bg-green-50' : 'bg-white')}>
-      <TilePhoto url={z.image_url} className="w-14 h-14 rounded-lg shrink-0" />
-      <div className="flex-1 min-w-0">
-        <p className="text-sm font-semibold text-gray-900 truncate">{n.title}</p>
-        <p className="text-xs text-gray-400 font-mono truncate">{z.sku}</p>
-      </div>
-      <div className="flex items-center gap-1.5 shrink-0">
-        <button type="button" onClick={() => onChange({ v: String(Math.max(0, (value ?? 0) - 1)), ok: true })}
-          className="w-11 h-11 rounded-full border border-gray-300 bg-white text-xl font-semibold active:bg-gray-100" aria-label={`Less ${z.sku}`}>−</button>
-        <input inputMode="numeric" value={entry.v} placeholder={blankStart ? '—' : '0'}
-          onFocus={(e) => e.currentTarget.select()}
-          onChange={(e) => onChange({ v: e.target.value.replace(/\D/g, '').slice(0, 5), ok: e.target.value !== '' })}
-          aria-label={`Count ${z.sku}`}
-          className="w-16 h-11 rounded-lg border border-gray-300 text-center text-xl font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#008060]" />
-        <button type="button" onClick={() => onChange({ v: String((value ?? 0) + 1), ok: true })}
-          className="w-11 h-11 rounded-full border border-gray-300 bg-white text-xl font-semibold active:bg-gray-100" aria-label={`More ${z.sku}`}>+</button>
-        <button type="button" disabled={value === null}
-          onClick={() => onChange({ v: entry.v, ok: true })}
-          className={cn('w-12 h-11 rounded-lg flex items-center justify-center disabled:opacity-30',
-            entry.ok ? 'bg-emerald-600 text-white' : 'bg-gray-100 text-gray-700 active:bg-gray-200')}
-          aria-label={`Accept ${z.sku}`}>
-          <Check className="w-6 h-6" strokeWidth={3} />
-        </button>
-      </div>
-    </div>
   )
 }

@@ -1,9 +1,10 @@
 'use client'
 
 // Sell: photo tile grid, category chips, cart, one discount, then payment.
-// Totals use the same pricing as the server (lib/cm/pricing.ts). Stock is shown from
-// the catalogue, minus sales still waiting on this phone. Offline, a tile is never
-// greyed out or blocked: the server flags any shortfall when the queue syncs.
+// Totals use the same pricing as the server (lib/cm/pricing.ts). The phone never sees a
+// stock number: a tile is greyed out only when online and the server says it is not in
+// stock. Quantities are never capped here; the server refuses a short DISPLAY with its
+// own message, which the payment sheet shows.
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import { Search, X, ChevronDown } from 'lucide-react'
 import { toast } from 'sonner'
@@ -11,7 +12,7 @@ import { cn } from '@/lib/utils'
 import { POS_CHIPS, chipMatches, type PosChip, type PosProduct } from '@/lib/pos/catalog'
 import { evaluateDiscount, type DiscountLine, type PosDiscount } from '@/lib/pos/discounts'
 import { priceCart } from '@/lib/cm/pricing'
-import type { CmCatalog, CmCartLine, CmPayment } from '@/lib/cm/client-types'
+import type { CmCatalog, CmCartLine, CmPayment, PtTile } from '@/lib/cm/client-types'
 import type { Outcome } from './useCmSession'
 import { PaymentSheet, type PaySummary } from './Payment'
 import { FullScreen, Sheet, Stepper, TilePhoto, Banner, rm, splitName } from './ui'
@@ -34,7 +35,12 @@ export type SaleSubmitter = (args: {
 
 const CHIPS = POS_CHIPS.filter((c) => c.key !== 'combos')
 
-function toDiscountLine(t: PosProduct, qty: number): DiscountLine {
+/** The pricing and chip helpers take a PosProduct; `left` is never read by them. */
+function asProduct(t: PtTile): PosProduct {
+  return { ...t, left: 0 }
+}
+
+function toDiscountLine(t: PtTile, qty: number): DiscountLine {
   return {
     unit_price: t.price,
     qty,
@@ -44,11 +50,10 @@ function toDiscountLine(t: PosProduct, qty: number): DiscountLine {
   }
 }
 
-export function Sell({ catalog, cart, setCart, pendingQty, online, onBack, onSale, onDone }: {
+export function Sell({ catalog, cart, setCart, online, onBack, onSale, onDone }: {
   catalog: CmCatalog
   cart: CartState
   setCart: Dispatch<SetStateAction<CartState>>
-  pendingQty: Record<string, number>
   online: boolean
   onBack: () => void
   onSale: SaleSubmitter
@@ -61,6 +66,9 @@ export function Sell({ catalog, cart, setCart, pendingQty, online, onBack, onSal
   const [payOpen, setPayOpen] = useState(false)
 
   const tilesById = useMemo(() => new Map(catalog.tiles.map((t) => [t.id, t])), [catalog.tiles])
+  // priceCart and chipMatches read prices, flags and categories only, never a quantity.
+  // The PT tiles carry no quantity, so they are given a placeholder `left` to fit their type.
+  const pricingTiles = useMemo(() => catalog.tiles.map(asProduct), [catalog.tiles])
 
   const cartLines: CmCartLine[] = useMemo(
     () => cart.order.map((key) => ({ key, qty: cart.counts[key] ?? 0 })).filter((l) => l.qty > 0),
@@ -72,8 +80,8 @@ export function Sell({ catalog, cart, setCart, pendingQty, online, onBack, onSal
   }), [cartLines, tilesById])
 
   const priced = useMemo(() => (
-    cartLines.length ? priceCart(catalog.tiles, cartLines, catalog.discounts, cart.discountId) : null
-  ), [catalog.tiles, catalog.discounts, cartLines, cart.discountId])
+    cartLines.length ? priceCart(pricingTiles, cartLines, catalog.discounts, cart.discountId) : null
+  ), [pricingTiles, catalog.discounts, cartLines, cart.discountId])
   const pricedOk = priced && priced.ok ? priced : null
   const itemCount = cartLines.reduce((s, l) => s + l.qty, 0)
 
@@ -91,21 +99,15 @@ export function Sell({ catalog, cart, setCart, pendingQty, online, onBack, onSal
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return catalog.tiles.filter((t) => chipMatches(t, chip) && (!q || t.name.toLowerCase().includes(q) || t.sku.toLowerCase().includes(q)))
+    return catalog.tiles.filter((t) => chipMatches(asProduct(t), chip) && (!q || t.name.toLowerCase().includes(q) || t.sku.toLowerCase().includes(q)))
   }, [catalog.tiles, chip, query])
 
-  function stockLeft(t: PosProduct): number {
-    return t.left - (pendingQty[t.id] ?? 0)
-  }
-  function remaining(t: PosProduct): number {
-    return t.unlimited ? Infinity : stockLeft(t) - (cart.counts[t.id] ?? 0)
+  // Greyed out only when online and the server says the tile is not in stock.
+  function unavailable(t: PtTile): boolean {
+    return online && !t.in_stock
   }
 
-  function add(t: PosProduct) {
-    if (online && !t.unlimited && remaining(t) < 1) {
-      toast.error(`No more ${splitName(t.name).title} left`)
-      return
-    }
+  function add(t: PtTile) {
     setCart((c) => ({
       ...c,
       counts: { ...c.counts, [t.id]: (c.counts[t.id] ?? 0) + 1 },
@@ -165,8 +167,7 @@ export function Sell({ catalog, cart, setCart, pendingQty, online, onBack, onSal
         )}
         {shown.map((t) => {
           const inCart = cart.counts[t.id] ?? 0
-          const left = remaining(t)
-          const greyed = online && !t.unlimited && (stockLeft(t) <= 0 || (left <= 0 && inCart === 0))
+          const greyed = unavailable(t)
           const n = splitName(t.name)
           return (
             <button key={t.id} disabled={greyed} onClick={() => add(t)}
@@ -181,11 +182,7 @@ export function Sell({ catalog, cart, setCart, pendingQty, online, onBack, onSal
                 <p className="text-[11px] text-gray-400 font-mono truncate">{t.sku}</p>
                 <div className="flex items-baseline justify-between mt-1 gap-1">
                   <span className="text-sm font-bold text-gray-900 tabular-nums">{t.price === 0 ? 'FREE' : rm(t.price)}</span>
-                  {!t.unlimited && (
-                    <span className={cn('text-[11px] font-medium', greyed ? 'text-red-500' : left <= 2 ? 'text-amber-600' : 'text-gray-500')}>
-                      {greyed ? 'Sold out' : `${Math.max(0, left)} left`}
-                    </span>
-                  )}
+                  {greyed && <span className="text-[11px] font-medium text-red-500">Not on display</span>}
                 </div>
               </div>
             </button>
@@ -221,13 +218,7 @@ export function Sell({ catalog, cart, setCart, pendingQty, online, onBack, onSal
                         <p className="text-sm font-semibold text-gray-900 truncate">{n.title}</p>
                         <p className="text-xs text-gray-400 truncate">{t.sku} · {t.price === 0 ? 'FREE' : rm(t.price)}{!t.is_pair ? ' · add-on' : ''}</p>
                       </div>
-                      <Stepper value={qty} onChange={(v) => {
-                        if (v > qty && online && !t.unlimited && remaining(t) < 1) {
-                          toast.error(`No more ${splitName(t.name).title} left`)
-                          return
-                        }
-                        setQty(key, v)
-                      }} />
+                      <Stepper value={qty} onChange={(v) => setQty(key, v)} />
                     </div>
                   )
                 })}

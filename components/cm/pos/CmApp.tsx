@@ -12,6 +12,7 @@ import { Sell, EMPTY_CART, type CartState } from './Sell'
 import { Refill } from './Refill'
 import { EndShift } from './EndShift'
 import { StartShift } from './StartShift'
+import { Handover } from './Handover'
 import { Void } from './Void'
 import { Result } from './Result'
 import { QueueSheet } from './QueueSheet'
@@ -45,13 +46,13 @@ export function CmApp() {
             needSignIn={s.needSignIn}
             lastResult={s.lastResult}
             onGo={(next) => {
-              if ((next === 'sell' || next === 'refill') && !catalog) { toast.error('Connect once to load the till.'); return }
+              if ((next === 'sell' || next === 'refill' || next === 'handover' || next === 'end') && !catalog) { toast.error('Connect once to load the till.'); return }
               setScreen(next)
             }}
             onOpenQueue={() => setQueueOpen(true)}
             onSignOut={async () => {
               if (cart.order.some((k) => (cart.counts[k] ?? 0) > 0)) {
-                toast.error('Finish or clear the cart before switching person')
+                toast.error('Finish or clear the cart before logging out')
                 return
               }
               const err = await s.signOut()
@@ -74,7 +75,6 @@ export function CmApp() {
             catalog={catalog}
             cart={cart}
             setCart={setCart}
-            pendingQty={s.pendingQty}
             online={s.online}
             onBack={home}
             onDone={() => setCart(EMPTY_CART)}
@@ -92,7 +92,7 @@ export function CmApp() {
 
       case 'refill':
         if (!catalog || !shift) return <NeedsShift onBack={home} />
-        return <Refill zones={catalog.zones} online={s.online} onBack={home} onSubmit={s.submitRefill} />
+        return <Refill belowPar={catalog.below_par} online={s.online} onBack={home} onSubmit={s.submitRefill} />
 
       case 'end':
         if (!catalog || !shift) return <NeedsShift onBack={home} />
@@ -102,26 +102,38 @@ export function CmApp() {
             qrToday={s.state?.today.qr ?? 0}
             online={s.online}
             onBack={home}
-            onSubmit={(a) => (a.closing
-              ? s.submitEnd({ ...a, incomingStaffId: null, flags: [], recounts: [], keepHelper: false })
-              : Promise.resolve({ state: 'refused' as const, message: 'A mid-day handover needs the incoming PT. That screen is not finished yet.' }))}
+            onSubmit={s.submitEnd}
             onResult={(res) => { setResult(res); setScreen('result') }}
-            onQueued={() => { toast.success('Shift end saved on this phone. It sends when online.'); home() }}
+            onQueued={() => { toast.success('End of day saved on this phone. It sends when online.'); home() }}
           />
         )
 
       case 'start':
-        if (!catalog || !s.state) return <NeedsShift onBack={home} message="Connect once to load the shift." />
-        if (shift) return <NeedsShift onBack={home} message="A shift is already open. End it first." />
+        if (!s.state) return <NeedsShift onBack={home} message="Connect once to load the shift." />
         return (
           <StartShift
             state={s.state}
-            zones={catalog.zones}
-            staffList={s.staffList}
-            meId={s.me.id}
             online={s.online}
             onBack={home}
+            onHandover={() => setScreen('handover')}
             onStart={s.startShift}
+          />
+        )
+
+      case 'handover':
+        if (!catalog || !shift || !s.state) return <NeedsShift onBack={home} />
+        return (
+          <Handover
+            state={s.state}
+            shift={shift}
+            zones={catalog.zones}
+            staffList={s.staffList}
+            online={s.online}
+            onBack={home}
+            onSignIn={s.signIn}
+            onSubmit={s.submitHandover}
+            onLogout={s.logoutPt}
+            onResult={(res) => { setResult(res); setScreen('result') }}
           />
         )
 

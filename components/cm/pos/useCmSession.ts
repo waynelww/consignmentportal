@@ -10,9 +10,10 @@ import { cachePut, cacheGet, photoAll, photoPut, queueAll, salesAll, salesDelete
 import { applySuccess, enqueue, flushQueue, newId, requeue, sendItem, QUEUE_EVENT } from '@/lib/cm/sync'
 import { formatRm, fromSen, toSen } from '@/lib/cm/money'
 import type {
-  CmCartLine, CmCatalog, CmHandoverRow, CmPayment, CmStaff, CmState, EndPayload, LastResult, QueueItem, QueueKind,
+  CmCartLine, CmCatalog, CmPayment, CmStaff, CmState, EndPayload, LastResult, QueueItem, QueueKind,
   QueuePayload, RefillPayload, SalePayload, SaleRecord, VoidPayload,
 } from '@/lib/cm/client-types'
+import type { HandoverArgs } from './Handover'
 
 export type Outcome =
   | { state: 'done'; data: Record<string, unknown> }
@@ -199,14 +200,26 @@ export function useCmSession() {
     return null
   }, [refreshState, refreshCatalog, syncNow])
 
-  /** Refused while items are waiting: they need this PT's session to send. */
+  /**
+   * Remove one PT from the device (a helper leaves the shift; the owner is refused by the
+   * server). Returns the server's message, or null when the PT is gone. Needs a connection.
+   */
+  const logoutPt = useCallback(async (staffId: string): Promise<string | null> => {
+    const r = await cmCall<{ ok: boolean }>('/api/cm/logout', { method: 'POST', body: { staff_id: staffId } })
+    if (!r.ok) {
+      if (r.network) setNet(false)
+      return r.error
+    }
+    await refreshState()
+    return null
+  }, [refreshState, setNet])
+
+  /** Log out the signed-in PT. Refused while items are waiting: they need this PT's session to send. */
   const signOut = useCallback(async (): Promise<string | null> => {
     if ((await queueAll()).some((q) => q.status === 'pending')) return 'Items from this phone are still waiting to sync. Wait for the connection first.'
-    await cmCall('/api/cm/logout', { method: 'POST', body: me ? { staff_id: me.id } : {} })
-    setMe(null)
-    void cachePut('me', null)
-    return null
-  }, [])
+    if (!me) return null
+    return logoutPt(me.id)
+  }, [me, logoutPt])
 
   // ── Actions ────────────────────────────────────────────────────────────
   /** Direct when online and nothing is waiting, otherwise queued (never blocks on stock). */
@@ -278,34 +291,26 @@ export function useCmSession() {
     return out
   }, [me, state, submit, refreshSales, refreshState])
 
+  /** End of day (no incoming PT): blind DISPLAY and BACK, cash, card. Queued when offline. */
   const submitEnd = useCallback(async (args: {
     display: { product_id: string; counted: number }[]
-    back: { product_id: string; counted: number }[] | null
-    incomingStaffId: string | null; flags: string[]; recounts: { product_id: string; count_a: number; count_b: number }[]
-    keepHelper: boolean
-    cashCounted: number; cardTotal: number
-    rows: CmHandoverRow[]
+    back: { product_id: string; counted: number }[]
+    cashCounted: number
+    cardTotal: number
   }): Promise<Outcome> => {
     const shift = state?.open_shift
     if (!shift) return { state: 'refused', message: 'There is no open shift.' }
     const payload: EndPayload = {
       client_id: newId(), shift_id: shift.id, outgoing_staff_id: shift.staff_id,
-      incoming_staff_id: args.incomingStaffId, display: args.display, back: args.back,
+      incoming_staff_id: null, display: args.display, back: args.back,
       cash_counted: args.cashCounted, card_terminal_total: args.cardTotal,
-      flags: args.flags, recounts: args.recounts, keep_helper: args.keepHelper,
+      flags: [], recounts: [], keep_helper: false,
     }
-    const out = await submit('end_shift', payload, `Shift end · cash counted ${formatRm(args.cashCounted)}`)
-    if (out.state !== 'refused') {
-      // Locally the shift is over and its counts are the handover for the next PT.
-      if (state) {
-        const next: CmState = {
-          ...state,
-          open_shift: null,
-          handover: { shift_id: shift.id, ended_at: new Date().toISOString(), display: args.rows },
-        }
-        setState(next)
-        void cachePut('state', next)
-      }
+    const out = await submit('end_shift', payload, `End of day · cash counted ${formatRm(args.cashCounted)}`)
+    if (out.state !== 'refused' && state) {
+      const next: CmState = { ...state, open_shift: null, handover: { shift_id: shift.id, ended_at: new Date().toISOString() } }
+      setState(next)
+      void cachePut('state', next)
     }
     if (out.state === 'done') {
       setLastResult((await cacheGet<LastResult>('lastResult')) ?? null)
@@ -315,15 +320,44 @@ export function useCmSession() {
   }, [state, submit, refreshState])
 
   /**
-   * Opens the FIRST shift of the day. Later shifts start through the handover (the
-   * outgoing PT's count + the incoming PT's agreement in one sitting), which this
-   * screen does not drive yet.
+   * The handover with an incoming PT. Online only and never queued: the outgoing count,
+   * the incoming PT's flags and the recounts are one request. Waits for queued items first
+   * so the shift does not close with sales still on this phone.
    */
+  const submitHandover = useCallback(async (args: HandoverArgs): Promise<Outcome> => {
+    const shift = state?.open_shift
+    if (!shift) return { state: 'refused', message: 'There is no open shift.' }
+    if (!netRef.current) return { state: 'refused', message: 'Handover needs a connection. Try again when online.' }
+    await syncNow()
+    if ((await queueAll()).some((q) => q.status === 'pending')) {
+      return { state: 'refused', message: 'Items from this phone are still waiting to sync. Wait for them, then hand over.' }
+    }
+    const payload: EndPayload = {
+      client_id: args.clientId, shift_id: shift.id, outgoing_staff_id: shift.staff_id,
+      incoming_staff_id: args.incomingStaffId, display: args.display, back: null,
+      cash_counted: args.cashCounted, card_terminal_total: args.cardTotal,
+      flags: args.flags, recounts: args.recounts, keep_helper: args.keepHelper,
+    }
+    const r = await cmCall<Record<string, unknown>>('/api/cm/shift/handover', { method: 'POST', timeoutMs: 30000, body: payload })
+    if (!r.ok) {
+      if (r.network) {
+        setNet(false)
+        return { state: 'refused', message: 'Handover needs a connection. Try again when online.' }
+      }
+      return { state: 'refused', message: r.error }
+    }
+    await applySuccess('end_shift', payload, r.data).catch(() => undefined)
+    await refreshState()
+    return { state: 'done', data: r.data }
+  }, [state, syncNow, refreshState, setNet])
+
+  /** Opens the FIRST shift of the day only. Later shifts start through the handover. */
   const startShift = useCallback(async (body: {
-    client_id: string; opening_float?: number
+    client_id: string; opening_float: number
   }): Promise<{ ok: true } | { ok: false; message: string }> => {
     if (!me) return { ok: false, message: 'Sign in with your PIN first.' }
-    if (!state?.first_of_day) return { ok: false, message: 'A shift is already open. The handover starts it.' }
+    if (state?.open_shift) return { ok: false, message: 'A shift is open. Start it with a handover.' }
+    if (!state?.first_of_day) return { ok: false, message: 'Today\'s shifts are closed.' }
     if (!netRef.current) return { ok: false, message: 'Starting a shift needs a connection. Try again when online.' }
     await syncNow()
     if ((await queueAll()).some((q) => q.status === 'pending')) {
@@ -331,7 +365,7 @@ export function useCmSession() {
     }
     const r = await cmCall<{ shift_id: string }>('/api/cm/shift/open', {
       method: 'POST', timeoutMs: 15000,
-      body: { client_id: body.client_id, staff_id: me.id, opening_float: body.opening_float ?? 0 },
+      body: { client_id: body.client_id, staff_id: me.id, opening_float: body.opening_float },
     })
     if (r.ok) {
       await refreshState()
@@ -360,15 +394,6 @@ export function useCmSession() {
   }, [])
 
   // ── Derived ────────────────────────────────────────────────────────────
-  const pendingQty = useMemo(() => {
-    const m: Record<string, number> = {}
-    for (const q of queue) {
-      if (q.kind !== 'sale' || q.status !== 'pending') continue
-      for (const l of (q.payload as SalePayload).lines) m[l.key] = (m[l.key] ?? 0) + l.qty
-    }
-    return m
-  }, [queue])
-
   /** Today's figures from the server plus sales still waiting on this phone. */
   const today = useMemo(() => {
     if (!state) return null
@@ -394,8 +419,8 @@ export function useCmSession() {
 
   return {
     booted, online: netUp, me, state, catalog, staffList, queue, sales, lastResult, photos, needSignIn,
-    today, openShift: state?.open_shift ?? null, pendingQty, waiting, attention,
-    signIn, signOut, refreshStaff, recordSale, submitRefill, submitVoid, submitEnd, startShift,
+    today, openShift: state?.open_shift ?? null, waiting, attention,
+    signIn, signOut, logoutPt, refreshStaff, recordSale, submitRefill, submitVoid, submitEnd, submitHandover, startShift,
     retryItem, dismissLastResult, syncNow,
   }
 }

@@ -1091,6 +1091,14 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   pre-existing errors remain), `next build` passes.
 - **Admin members:** the shifts list and the shift detail page show owner and
   helpers with join and leave times, and the shifts CSV has a `members` column.
+- **PT screens:** the handover (`Handover.tsx`: sign-ins, blind outgoing count,
+  incoming agree/flag, blind recount, stay helper or log out, result), the
+  end-of-day count (queued offline), the refill list (below-par SKUs, top-up
+  target only), sell by in-stock flag, the first-shift start, and the home screen
+  are built. The handover needs a connection and is never queued.
+- **Open for the PR:** `lib/cm/pricing.ts` takes tiles typed with `left`; the POS
+  screens pass a placeholder. `lib/pos/catalog.ts` (event code, not edited here)
+  is the shared source of that type.
 - **Not verified:** sign-in, sales, sync, handover and offline have not been run
   against a live database or in a browser. Only the pure rules and the SQL
   scenario have been checked.
