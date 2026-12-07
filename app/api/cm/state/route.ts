@@ -1,6 +1,6 @@
 import { type NextRequest } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { cmSession } from '@/lib/cm/session'
+import { cmDevicePts } from '@/lib/cm/session'
 import { cmBusinessDay } from '@/lib/cm/day'
 import { sumRm } from '@/lib/cm/money'
 
@@ -11,8 +11,9 @@ export const dynamic = 'force-dynamic'
 // "I agree" check) and today's totals. No expected stock figures (blind counts).
 export async function GET(req: NextRequest) {
   const db = await createServiceClient()
-  const staff = await cmSession(req, db)
-  if (!staff) return Response.json({ error: 'Sign in with your PIN.' }, { status: 401 })
+  const devicePts = await cmDevicePts(req, db)
+  if (devicePts.length === 0) return Response.json({ error: 'Sign in with your PIN.' }, { status: 401 })
+  const staff = devicePts[0]
 
   const today = cmBusinessDay()
   const [{ data: settings }, { data: openRows }, { data: lastClosed }, { data: todayShifts }, { data: todaySales }] = await Promise.all([
@@ -41,6 +42,16 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // Everyone on the open shift: the owner plus any helpers who have not logged out.
+  let helpers: { staff_id: string; staff_name: string }[] = []
+  if (open) {
+    const { data: members } = await db.from('cm_shift_staff')
+      .select('staff_id, role, left_at, cm_staff(name)')
+      .eq('shift_id', open.id).is('left_at', null).eq('role', 'helper')
+    helpers = ((members ?? []) as unknown as { staff_id: string; cm_staff: { name: string } | null }[])
+      .map((m) => ({ staff_id: m.staff_id, staff_name: m.cm_staff?.name ?? 'Unknown' }))
+  }
+
   const sales = todaySales ?? []
   const live = sales.filter((s) => s.voided_at === null)
   const sumBy = (m: string) => sumRm(live.filter((s) => s.payment_method === m).map((s) => s.total))
@@ -48,6 +59,7 @@ export async function GET(req: NextRequest) {
 
   return Response.json({
     staff,
+    device_pts: devicePts,
     live: Boolean(settings?.baseline_at),
     default_float: Number(settings?.default_float ?? 200),
     first_of_day: (todayShifts ?? []).length === 0,
@@ -58,7 +70,8 @@ export async function GET(req: NextRequest) {
           staff_name: open.cm_staff?.name ?? 'Unknown',
           opening_float: Number(open.opening_float),
           started_at: open.started_at,
-          mine: open.staff_id === staff.id,
+          mine: devicePts.some((p) => p.id === open.staff_id),
+          helpers,
         }
       : null,
     handover,

@@ -36,7 +36,8 @@ export interface CmState {
   live: boolean
   default_float: number
   first_of_day: boolean
-  open_shift: { id: string; staff_id: string; staff_name: string; opening_float: number; started_at: string; mine: boolean } | null
+  device_pts: { id: string; name: string }[]
+  open_shift: { id: string; staff_id: string; staff_name: string; opening_float: number; started_at: string; mine: boolean; helpers: { staff_id: string; staff_name: string }[] } | null
   handover: { shift_id: string; ended_at: string; display: CmHandoverRow[] } | null
   today: { business_day: string; sales_count: number; total: number; cash: number; card: number; qr: number; voided_count: number }
 }
@@ -72,22 +73,28 @@ export interface CmCartLine { key: string; qty: number }
 export interface SalePayload {
   client_id: string
   shift_id: string
+  staff_id: string // the PT ringing the sale (stamped on the sale)
   payment: CmPayment
   lines: CmCartLine[]
   discount_id: string | null
   cash_received?: number | null
   offline: boolean
 }
-export interface VoidPayload { client_id: string; shift_id: string; sale_id: string; reason: string }
-export interface RefillPayload { client_id: string; shift_id: string; items: { product_id: string; qty: number }[] }
+export interface VoidPayload { client_id: string; shift_id: string; staff_id: string; sale_id: string; reason: string }
+export interface RefillPayload { client_id: string; shift_id: string; staff_id: string; items: { product_id: string; qty: number }[] }
+/** The handover: the outgoing PT's blind count closes the shift; the incoming PT agrees or flags. */
 export interface EndPayload {
   client_id: string
   shift_id: string
+  outgoing_staff_id: string
+  incoming_staff_id: string | null // null = last shift of the day (back counted)
   display: { product_id: string; counted: number }[]
   back: { product_id: string; counted: number }[] | null
-  closing: boolean
   cash_counted: number
   card_terminal_total: number
+  flags: string[]
+  recounts: { product_id: string; count_a: number; count_b: number }[]
+  keep_helper: boolean
 }
 export type QueuePayload = SalePayload | VoidPayload | RefillPayload | EndPayload
 export type QueueKind = 'sale' | 'void' | 'refill' | 'end_shift'

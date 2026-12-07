@@ -76,7 +76,24 @@ export async function GET(request: NextRequest) {
 
     if (by === 'pt') {
       const countsBy = groupBy(countRows, (c) => c.shift_id)
-      const perShift = shiftRows.map((s) => ({ staff_id: s.staff_id, pt_name: s.pt_name, shift: s, sum: summariseShift(s, [], countsBy.get(s.id) ?? []) }))
+      // Every PT on the shift (owner + helpers) carries the shift's variance.
+      const memberRows = await fetchAll<Record<string, unknown>>((a, b) =>
+        db.from('cm_shift_staff')
+          .select('shift_id, staff_id, cm_staff(name), cm_shifts!inner(business_day)')
+          .gte('cm_shifts.business_day', from)
+          .lte('cm_shifts.business_day', to)
+          .order('shift_id')
+          .order('staff_id')
+          .range(a, b))
+      const membersBy = groupBy(
+        memberRows.map((m) => ({ shift_id: m.shift_id as string, staff_id: m.staff_id as string, pt_name: nameOf(m.cm_staff as Named) })),
+        (m) => m.shift_id,
+      )
+      const perShift = shiftRows.flatMap((s) => {
+        const sum = summariseShift(s, [], countsBy.get(s.id) ?? [])
+        const members = membersBy.get(s.id) ?? [{ shift_id: s.id, staff_id: s.staff_id, pt_name: s.pt_name }]
+        return members.map((m) => ({ staff_id: m.staff_id, pt_name: m.pt_name, shift: s, sum }))
+      })
       const pts = groupBy(perShift, (x) => x.staff_id)
       const rows = [...pts.values()].map((list) => {
         const cashCents = list.reduce((n, x) => n + (x.sum.cash_variance == null ? 0 : toSen(x.sum.cash_variance)), 0)

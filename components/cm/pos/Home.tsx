@@ -27,7 +27,6 @@ export function Home({ name, state, today, online, waiting, attention, needSignI
   onDismissResult: () => void
 }) {
   const shift = state?.open_shift ?? null
-  const needsOnline = (label: string) => (online ? label : `${label} (needs internet)`)
 
   return (
     <div className="min-h-[100dvh] bg-gray-100 pb-8">

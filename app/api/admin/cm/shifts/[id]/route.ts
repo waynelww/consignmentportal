@@ -21,6 +21,19 @@ export async function GET(
   const s = shiftRes.data
   if (!s) return json({ error: 'Shift not found' }, 404)
 
+  // Every PT on this shift: the owner plus helpers (helpers have left_at once they logged out).
+  const membersRes = await db.from('cm_shift_staff')
+    .select('staff_id, role, joined_at, left_at, cm_staff(name)')
+    .eq('shift_id', id).order('joined_at')
+  if (membersRes.error) return dbError(membersRes.error)
+  const members = (membersRes.data ?? []).map((m) => ({
+    staff_id: m.staff_id as string,
+    name: nameOf(m.cm_staff as Named),
+    role: m.role as 'owner' | 'helper',
+    joined_at: m.joined_at as string,
+    left_at: (m.left_at as string | null) ?? null,
+  }))
+
   const [checksRes, countsRes, salesRes, refillsRes, flagsRes] = await Promise.all([
     db.from('cm_start_checks')
       .select('product_id, previous_count, recount_by_a, recount_by_b, products(sku, name), second:cm_staff!second_staff_id(name)')
@@ -144,6 +157,7 @@ export async function GET(
   }
 
   return json({
+    members,
     shift: {
       id: shift.id,
       business_day: shift.business_day,

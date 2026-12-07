@@ -7,7 +7,7 @@
 import { cn } from '@/lib/utils'
 import { buildShareText, whatsappUrl } from '@/lib/cm/share'
 import { fromSen, toSen } from '@/lib/cm/money'
-import type { DisplayRow, EndResponse } from '@/lib/cm/client-types'
+import type { EndResponse } from '@/lib/cm/client-types'
 import { FullScreen, rm } from './ui'
 
 const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n)}`

@@ -33,6 +33,11 @@ const MAP: Record<string, Mapper> = {
   NOT_ELIGIBLE: { status: 400, message: () => 'That product cannot be sold at Central Market.' },
   BAD_ZONE: { status: 400, message: () => 'Zone must be display or back.' },
   ADJUST_NEGATIVE: { status: 409, message: ([zone, have]) => `That adjustment would take ${zone} below 0 (it has ${have}).` },
+  NOT_ON_SHIFT: { status: 409, message: () => 'You are not on this shift. Sign in as the PT who is on it.' },
+  OWNER_ON_SHIFT: { status: 409, message: () => 'You own the open shift. Do the handover before logging out.' },
+  SAME_PT: { status: 400, message: () => 'The outgoing and incoming PT must be different people.' },
+  INCOMING_UNKNOWN: { status: 400, message: () => 'The incoming PT is not an active Central Market PT.' },
+  BACK_ON_HANDOVER: { status: 400, message: () => 'Back stock is counted only when the day closes, not at a normal handover.' },
   BACK_SHORT: { status: 409, message: () => 'That change would take BACK below 0. Stock on display cannot be moved out this way.' },
 }
 

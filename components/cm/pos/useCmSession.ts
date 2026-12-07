@@ -39,8 +39,9 @@ export function useCmSession() {
   const knownPhotos = useRef(new Set<string>())
 
   const setNet = useCallback((up: boolean) => { netRef.current = up; setNetUp(up) }, [])
-  const refreshQueue = useCallback(async () => { setQueue(await queueAll()) }, [])
-  const refreshSales = useCallback(async () => { setSales(await salesAll()) }, [])
+  // Storage can be unavailable: a failed read keeps what is on screen rather than crashing.
+  const refreshQueue = useCallback(async () => { try { setQueue(await queueAll()) } catch { /* keep last */ } }, [])
+  const refreshSales = useCallback(async () => { try { setSales(await salesAll()) } catch { /* keep last */ } }, [])
 
   const refreshStaff = useCallback(async (): Promise<boolean> => {
     const r = await cmCall<{ staff: CmStaff[] }>('/api/cm/staff')
@@ -141,12 +142,13 @@ export function useCmSession() {
     }, SYNC_TICK_MS)
 
     ;(async () => {
+      // IndexedDB can be unavailable (some private modes): then the till works online only.
       const [cMe, cState, cCatalog, cStaff, cLast] = await Promise.all([
-        cacheGet<CachedValues['me']>('me'),
-        cacheGet<CachedValues['state']>('state'),
-        cacheGet<CachedValues['catalog']>('catalog'),
-        cacheGet<CachedValues['staff']>('staff'),
-        cacheGet<CachedValues['lastResult']>('lastResult'),
+        cacheGet<CachedValues['me']>('me').catch(() => undefined),
+        cacheGet<CachedValues['state']>('state').catch(() => undefined),
+        cacheGet<CachedValues['catalog']>('catalog').catch(() => undefined),
+        cacheGet<CachedValues['staff']>('staff').catch(() => undefined),
+        cacheGet<CachedValues['lastResult']>('lastResult').catch(() => undefined),
       ])
       const stored = await photoAll().catch(() => [])
       if (cancelled) return
@@ -161,8 +163,8 @@ export function useCmSession() {
       setCatalog(cCatalog ?? null)
       setStaffList(cStaff ?? [])
       setLastResult(cLast ?? null)
-      await refreshQueue()
-      await refreshSales()
+      await refreshQueue().catch(() => undefined)
+      await refreshSales().catch(() => undefined)
       setBooted(true)
 
       if (typeof navigator !== 'undefined' && !navigator.onLine) return
@@ -172,7 +174,7 @@ export function useCmSession() {
           await refreshCatalog()
         }
       }
-      await syncNow()
+      await syncNow().catch(() => undefined)
     })()
 
     return () => {
@@ -200,7 +202,7 @@ export function useCmSession() {
   /** Refused while items are waiting: they need this PT's session to send. */
   const signOut = useCallback(async (): Promise<string | null> => {
     if ((await queueAll()).some((q) => q.status === 'pending')) return 'Items from this phone are still waiting to sync. Wait for the connection first.'
-    await cmCall('/api/cm/logout', { method: 'POST' })
+    await cmCall('/api/cm/logout', { method: 'POST', body: me ? { staff_id: me.id } : {} })
     setMe(null)
     void cachePut('me', null)
     return null
@@ -210,18 +212,23 @@ export function useCmSession() {
   /** Direct when online and nothing is waiting, otherwise queued (never blocks on stock). */
   const submit = useCallback(async (kind: QueueKind, payload: QueuePayload, summary: string, extra?: { total?: number; payment?: CmPayment }): Promise<Outcome> => {
     const shiftId = 'shift_id' in payload ? payload.shift_id : null
-    const waiting = (await queueAll()).some((q) => q.status === 'pending')
-    if (!waiting && netRef.current) {
-      const out = await sendItem(kind, payload, DIRECT_TIMEOUT_MS)
-      if (out.ok) {
-        await applySuccess(kind, payload, out.data)
-        return { state: 'done', data: out.data }
+    try {
+      const waiting = (await queueAll()).some((q) => q.status === 'pending')
+      if (!waiting && netRef.current) {
+        const out = await sendItem(kind, payload, DIRECT_TIMEOUT_MS)
+        if (out.ok) {
+          await applySuccess(kind, payload, out.data).catch(() => undefined)
+          return { state: 'done', data: out.data }
+        }
+        if (out.reason === 'refused') return { state: 'refused', message: out.message }
+        if (out.reason === 'network') setNet(false)
       }
-      if (out.reason === 'refused') return { state: 'refused', message: out.message }
-      if (out.reason === 'network') setNet(false)
+      await enqueue(kind, payload, shiftId, summary, extra)
+    } catch {
+      // Storage failed: nothing was saved, so tell the PT rather than pretend it was.
+      return { state: 'refused', message: 'This phone could not save the action. Check the device storage and try again.' }
     }
-    await enqueue(kind, payload, shiftId, summary, extra)
-    await refreshQueue()
+    await refreshQueue().catch(() => undefined)
     void syncNow()
     return { state: 'queued' }
   }, [refreshQueue, setNet, syncNow])
@@ -230,54 +237,62 @@ export function useCmSession() {
     clientId: string; shiftId: string; payment: CmPayment; lines: { key: string; name: string; qty: number }[]
     discountId: string | null; cashReceived: number | null; total: number
   }): Promise<Outcome> => {
+    if (!me) return { state: 'refused', message: 'Sign in with your PIN first.' }
     const lines: CmCartLine[] = input.lines.map(({ key, qty }) => ({ key, qty }))
     const payload: SalePayload = {
-      client_id: input.clientId, shift_id: input.shiftId, payment: input.payment, lines,
+      client_id: input.clientId, shift_id: input.shiftId, staff_id: me.id, payment: input.payment, lines,
       discount_id: input.discountId, cash_received: input.cashReceived, offline: false,
     }
+    // This device's record of the sale (for the void list). Never blocks the till.
     await salesPut({
       client_id: input.clientId, shiftId: input.shiftId, saleId: null, saleNo: null, total: input.total,
       payment: input.payment, lines: input.lines, createdAt: Date.now(),
-    })
+    }).catch(() => undefined)
     const count = input.lines.reduce((s, l) => s + l.qty, 0)
     const out = await submit('sale', payload, `Sale ${formatRm(input.total)} · ${input.payment} · ${count} item${count === 1 ? '' : 's'}`, { total: input.total, payment: input.payment })
-    if (out.state === 'refused') await salesDelete(input.clientId)
+    if (out.state === 'refused') await salesDelete(input.clientId).catch(() => undefined)
     if (out.state === 'done') void refreshState()
-    await refreshSales()
+    await refreshSales().catch(() => undefined)
     return out
-  }, [submit, refreshSales, refreshState])
+  }, [me, submit, refreshSales, refreshState])
 
   const submitRefill = useCallback(async (items: { product_id: string; qty: number }[]): Promise<Outcome> => {
     const shift = state?.open_shift
     if (!shift) return { state: 'refused', message: 'There is no open shift. Start a shift first.' }
     const total = items.reduce((s, i) => s + i.qty, 0)
-    const payload: RefillPayload = { client_id: newId(), shift_id: shift.id, items }
+    if (!me) return { state: 'refused', message: 'Sign in with your PIN first.' }
+    const payload: RefillPayload = { client_id: newId(), shift_id: shift.id, staff_id: me.id, items }
     const out = await submit('refill', payload, `Refill ${total} unit${total === 1 ? '' : 's'} (${items.length} SKU${items.length === 1 ? '' : 's'})`)
     if (out.state !== 'refused') void refreshCatalog()
     return out
-  }, [state, submit, refreshCatalog])
+  }, [me, state, submit, refreshCatalog])
 
   const submitVoid = useCallback(async (sale: SaleRecord, reason: string): Promise<Outcome> => {
     const shift = state?.open_shift
     if (!shift || !sale.saleId) return { state: 'refused', message: 'Sync this sale first, then void it.' }
-    const payload: VoidPayload = { client_id: newId(), shift_id: shift.id, sale_id: sale.saleId, reason }
+    if (!me) return { state: 'refused', message: 'Sign in with your PIN first.' }
+    const payload: VoidPayload = { client_id: newId(), shift_id: shift.id, staff_id: me.id, sale_id: sale.saleId, reason }
     const out = await submit('void', payload, `Void ${sale.saleNo ? `#${sale.saleNo}` : 'sale'}: ${reason}`)
     await refreshSales()
     if (out.state === 'done') void refreshState()
     return out
-  }, [state, submit, refreshSales, refreshState])
+  }, [me, state, submit, refreshSales, refreshState])
 
   const submitEnd = useCallback(async (args: {
     display: { product_id: string; counted: number }[]
     back: { product_id: string; counted: number }[] | null
-    closing: boolean; cashCounted: number; cardTotal: number
+    incomingStaffId: string | null; flags: string[]; recounts: { product_id: string; count_a: number; count_b: number }[]
+    keepHelper: boolean
+    cashCounted: number; cardTotal: number
     rows: CmHandoverRow[]
   }): Promise<Outcome> => {
     const shift = state?.open_shift
     if (!shift) return { state: 'refused', message: 'There is no open shift.' }
     const payload: EndPayload = {
-      client_id: newId(), shift_id: shift.id, display: args.display, back: args.back, closing: args.closing,
+      client_id: newId(), shift_id: shift.id, outgoing_staff_id: shift.staff_id,
+      incoming_staff_id: args.incomingStaffId, display: args.display, back: args.back,
       cash_counted: args.cashCounted, card_terminal_total: args.cardTotal,
+      flags: args.flags, recounts: args.recounts, keep_helper: args.keepHelper,
     }
     const out = await submit('end_shift', payload, `Shift end · cash counted ${formatRm(args.cashCounted)}`)
     if (out.state !== 'refused') {
@@ -299,17 +314,25 @@ export function useCmSession() {
     return out
   }, [state, submit, refreshState])
 
-  /** Starting a shift always needs the connection and an empty queue (order matters). */
+  /**
+   * Opens the FIRST shift of the day. Later shifts start through the handover (the
+   * outgoing PT's count + the incoming PT's agreement in one sitting), which this
+   * screen does not drive yet.
+   */
   const startShift = useCallback(async (body: {
-    client_id: string; opening_float?: number; flags: string[]; second_staff_id?: string | null
-    second_pin?: string | null; recounts: { product_id: string; count_a: number; count_b: number }[]
+    client_id: string; opening_float?: number
   }): Promise<{ ok: true } | { ok: false; message: string }> => {
+    if (!me) return { ok: false, message: 'Sign in with your PIN first.' }
+    if (!state?.first_of_day) return { ok: false, message: 'A shift is already open. The handover starts it.' }
     if (!netRef.current) return { ok: false, message: 'Starting a shift needs a connection. Try again when online.' }
     await syncNow()
     if ((await queueAll()).some((q) => q.status === 'pending')) {
       return { ok: false, message: 'Items from this phone are still waiting to sync. Wait for them, then start the shift.' }
     }
-    const r = await cmCall<{ shift_id: string }>('/api/cm/shift/start', { method: 'POST', body, timeoutMs: 15000 })
+    const r = await cmCall<{ shift_id: string }>('/api/cm/shift/open', {
+      method: 'POST', timeoutMs: 15000,
+      body: { client_id: body.client_id, staff_id: me.id, opening_float: body.opening_float ?? 0 },
+    })
     if (r.ok) {
       await refreshState()
       return { ok: true }

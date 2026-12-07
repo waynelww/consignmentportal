@@ -10,17 +10,19 @@ const Body = z.object({
   client_id: z.string().uuid(),
   shift_id: z.string().uuid(),
   reason: z.string().trim().min(1).max(200),
+  // The PT voiding (stamped on the audit row). Must be signed in on this device.
+  staff_id: z.string().uuid(),
 })
 
 // POST — void a sale made in the open shift. Reason required; stock goes back to DISPLAY.
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const db = await createServiceClient()
-  const staff = await cmSession(req, db)
-  if (!staff) return Response.json({ error: 'Sign in with your PIN.' }, { status: 401 })
   const { id } = await params
   if (!z.string().uuid().safeParse(id).success) return Response.json({ error: 'Sale not found.' }, { status: 404 })
 
   const parsed = Body.safeParse(await req.json().catch(() => null))
+  const staff = await cmSession(req, db, parsed.success ? parsed.data.staff_id : null)
+  if (!staff) return Response.json({ error: 'Sign in with your PIN.' }, { status: 401 })
   if (!parsed.success) return Response.json({ error: 'A reason is required to void a sale.' }, { status: 400 })
 
   const { data, error } = await db.rpc('cm_void_sale', {

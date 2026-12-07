@@ -13,6 +13,8 @@ export const dynamic = 'force-dynamic'
 const Body = z.object({
   client_id: z.string().uuid(),
   shift_id: z.string().uuid(),
+  // The PT ringing the sale (stamped on the sale). Must be signed in on this device.
+  staff_id: z.string().uuid(),
   payment: z.enum(['cash', 'card', 'qr']),
   lines: z.array(z.object({ key: z.string().min(1).max(64), qty: z.number().int() })).min(1),
   discount_id: z.string().uuid().nullable().optional(),
@@ -25,10 +27,9 @@ const Body = z.object({
 // Offline replays (offline = true) are never blocked on stock: the SQL flags any shortfall.
 export async function POST(req: NextRequest) {
   const db = await createServiceClient()
-  const staff = await cmSession(req, db)
-  if (!staff) return Response.json({ error: 'Sign in with your PIN.' }, { status: 401 })
-
   const parsed = Body.safeParse(await req.json().catch(() => null))
+  const staff = await cmSession(req, db, parsed.success ? parsed.data.staff_id : null)
+  if (!staff) return Response.json({ error: 'Sign in with your PIN.' }, { status: 401 })
   if (!parsed.success) return Response.json({ error: 'Check the cart and try again.' }, { status: 400 })
   const body = parsed.data
 

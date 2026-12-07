@@ -50,8 +50,13 @@ export function CmApp() {
             }}
             onOpenQueue={() => setQueueOpen(true)}
             onSignOut={async () => {
+              if (cart.order.some((k) => (cart.counts[k] ?? 0) > 0)) {
+                toast.error('Finish or clear the cart before switching person')
+                return
+              }
               const err = await s.signOut()
               if (err) toast.error(err)
+              else setScreen('home')
             }}
             onOpenResult={() => {
               if (!s.lastResult) return
@@ -97,14 +102,16 @@ export function CmApp() {
             qrToday={s.state?.today.qr ?? 0}
             online={s.online}
             onBack={home}
-            onSubmit={s.submitEnd}
+            onSubmit={(a) => (a.closing
+              ? s.submitEnd({ ...a, incomingStaffId: null, flags: [], recounts: [], keepHelper: false })
+              : Promise.resolve({ state: 'refused' as const, message: 'A mid-day handover needs the incoming PT. That screen is not finished yet.' }))}
             onResult={(res) => { setResult(res); setScreen('result') }}
             onQueued={() => { toast.success('Shift end saved on this phone. It sends when online.'); home() }}
           />
         )
 
       case 'start':
-        if (!catalog || !s.state) return <NeedsShift onBack={home} />
+        if (!catalog || !s.state) return <NeedsShift onBack={home} message="Connect once to load the shift." />
         if (shift) return <NeedsShift onBack={home} message="A shift is already open. End it first." />
         return (
           <StartShift
@@ -146,7 +153,11 @@ export function CmApp() {
           waiting={s.waiting}
           attention={s.attention}
           needSignIn={s.needSignIn}
-          onSignIn={s.signIn}
+          onSignIn={async (staffId, pin) => {
+            const err = await s.signIn(staffId, pin)
+            if (!err) setScreen('home')
+            return err
+          }}
           onOpenQueue={() => setQueueOpen(true)}
         />
       )}

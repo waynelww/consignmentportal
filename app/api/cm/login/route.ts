@@ -1,12 +1,14 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
-import { CM_COOKIE, CM_PIN_PATTERN, checkCmPin, cmCookieOptions, cmToken, pinHashOf } from '@/lib/cm/session'
+import { CM_COOKIE, CM_PIN_PATTERN, checkCmPin, cmCookieOptions, cmCookieWithPt, cmDevicePts, pinHashOf } from '@/lib/cm/session'
 
 export const dynamic = 'force-dynamic'
 
 const Body = z.object({ staff_id: z.string().uuid(), pin: z.string().regex(CM_PIN_PATTERN) })
 
+// POST — a PT signs in on this device. Adds them to the device's PT list (the outgoing
+// PT stays signed in during a weekend overlap). Wrong PINs are counted per PT.
 export async function POST(req: NextRequest) {
   const parsed = Body.safeParse(await req.json().catch(() => null))
   if (!parsed.success) return Response.json({ error: 'Enter your 4-digit PIN.' }, { status: 400 })
@@ -23,6 +25,6 @@ export async function POST(req: NextRequest) {
 
   const hash = await pinHashOf(db, staff_id)
   const res = NextResponse.json({ ok: true, staff: { id: staff.id, name: staff.name } })
-  res.cookies.set(CM_COOKIE, cmToken(staff_id, hash!), cmCookieOptions())
+  res.cookies.set(CM_COOKIE, cmCookieWithPt(req, staff_id, hash!), cmCookieOptions())
   return res
 }

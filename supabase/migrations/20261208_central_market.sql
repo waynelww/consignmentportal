@@ -94,6 +94,20 @@ CREATE TABLE IF NOT EXISTS public.cm_shifts (
   card_terminal_total NUMERIC(10,2),
   qr_total NUMERIC(10,2)
 );
+-- Who worked a shift: the owner (opened it or took the handover) and any helpers
+-- (the outgoing PT who stayed on during an overlap). A PT acts on a shift only
+-- while they have a row with left_at IS NULL. Every sale, void and refill is
+-- stamped with the acting PT's staff_id; variance lists all of these PTs.
+CREATE TABLE IF NOT EXISTS public.cm_shift_staff (
+  shift_id UUID NOT NULL REFERENCES public.cm_shifts(id) ON DELETE CASCADE,
+  staff_id UUID NOT NULL REFERENCES public.cm_staff(id),
+  role TEXT NOT NULL CHECK (role IN ('owner', 'helper')),
+  joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  left_at TIMESTAMPTZ,
+  PRIMARY KEY (shift_id, staff_id)
+);
+CREATE INDEX IF NOT EXISTS idx_cm_shift_staff_open ON public.cm_shift_staff (staff_id) WHERE left_at IS NULL;
+
 CREATE UNIQUE INDEX IF NOT EXISTS cm_one_open_shift ON public.cm_shifts (status) WHERE status = 'open';
 CREATE INDEX IF NOT EXISTS idx_cm_shifts_day ON public.cm_shifts (business_day, started_at);
 
@@ -115,6 +129,7 @@ CREATE TABLE IF NOT EXISTS public.cm_shift_counts (
   zone TEXT NOT NULL CHECK (zone IN ('display', 'back')),
   expected INT NOT NULL,
   counted INT NOT NULL CHECK (counted >= 0),
+  first_counted INT,            -- the outgoing PT's blind count, when the incoming PT's recount changed it
   variance INT GENERATED ALWAYS AS (counted - expected) STORED,
   PRIMARY KEY (shift_id, product_id, zone)
 );
@@ -222,10 +237,11 @@ ALTER TABLE public.cm_sale_audit ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cm_refills ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cm_adjustments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cm_flags ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.cm_shift_staff ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.cm_settings, public.cm_staff, public.cm_staff_pins, public.cm_stock_zones,
   public.cm_discounts, public.cm_shifts, public.cm_start_checks, public.cm_shift_counts,
   public.cm_sales, public.cm_sale_items, public.cm_sale_audit, public.cm_refills,
-  public.cm_adjustments, public.cm_flags FROM anon, authenticated;
+  public.cm_adjustments, public.cm_flags, public.cm_shift_staff FROM anon, authenticated;
 
 -- 1 ─────────────────────────────────────────────────────────────────────────
 -- Which products may be CM stock. Collab products (Luwis / We Want Jam / WWJ),
@@ -256,9 +272,9 @@ ON CONFLICT (product_id) DO NOTHING;
 
 -- 2 ─────────────────────────────────────────────────────────────────────────
 -- Keeps Display + Back = CM location total for changes NOT made by CM code
--- (e.g. Office -> CM transfers via transferStock, which land in BACK).
--- CM code sets xcms.cm_internal = 'on' (transaction-local) and does its own
--- zone bookkeeping, so this trigger skips those writes.
+-- (Office -> CM transfers land in BACK). Covers INSERT, UPDATE and DELETE of a
+-- CM location row (DELETE counts as quantity -> 0). Same Back guard for all three:
+-- BACK may never go below 0, so moving stock out can never take Display stock.
 CREATE OR REPLACE FUNCTION public.cm_location_sync()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -266,47 +282,48 @@ SET search_path = public
 AS $$
 DECLARE
   v_cm UUID;
-  v_delta INT;
+  v_pid UUID := COALESCE(NEW.product_id, OLD.product_id);
+  v_loc UUID := COALESCE(NEW.location_id, OLD.location_id);
+  v_delta INT := COALESCE(NEW.quantity, 0) - COALESCE(OLD.quantity, 0);
   v_back INT;
 BEGIN
   IF current_setting('xcms.cm_internal', true) = 'on' THEN
-    RETURN NEW;
+    RETURN COALESCE(NEW, OLD);
   END IF;
   SELECT location_id INTO v_cm FROM public.cm_settings WHERE id = 1;
-  IF NEW.location_id IS DISTINCT FROM v_cm THEN
-    RETURN NEW;
+  IF v_loc IS DISTINCT FROM v_cm THEN
+    RETURN COALESCE(NEW, OLD);
   END IF;
-  v_delta := NEW.quantity - COALESCE(OLD.quantity, 0);
 
-  -- A SKU new to the CM location gets a zone row. Ineligible SKUs (collab,
-  -- Special Patches, Patches) get one too, inactive, so their stock reconciles.
+  -- A SKU new to the CM location gets a zone row. Ineligible SKUs get one too,
+  -- inactive, so any stock they hold still reconciles.
   INSERT INTO public.cm_stock_zones (product_id, display_qty, back_qty, par_display, active)
-  SELECT NEW.product_id, 0, 0, (SELECT default_par FROM public.cm_settings WHERE id = 1),
+  SELECT v_pid, 0, 0, (SELECT default_par FROM public.cm_settings WHERE id = 1),
          (public.cm_is_eligible(p.name, p.sku) AND p.is_active)
-  FROM public.products p WHERE p.id = NEW.product_id
+  FROM public.products p WHERE p.id = v_pid
   ON CONFLICT (product_id) DO NOTHING;
+
   IF v_delta = 0 THEN
-    RETURN NEW;
+    RETURN COALESCE(NEW, OLD);
   END IF;
 
-  SELECT back_qty INTO v_back FROM public.cm_stock_zones WHERE product_id = NEW.product_id FOR UPDATE;
+  SELECT back_qty INTO v_back FROM public.cm_stock_zones WHERE product_id = v_pid FOR UPDATE;
   IF v_back + v_delta < 0 THEN
-    RAISE EXCEPTION 'CM:BACK_SHORT:%:%', NEW.product_id, v_back;
+    RAISE EXCEPTION 'CM:BACK_SHORT:%:%', v_pid, GREATEST(0, v_back);
   END IF;
-  UPDATE public.cm_stock_zones
-  SET back_qty = back_qty + v_delta, updated_at = now()
-  WHERE product_id = NEW.product_id;
-  RETURN NEW;
+  UPDATE public.cm_stock_zones SET back_qty = back_qty + v_delta, updated_at = now() WHERE product_id = v_pid;
+  RETURN COALESCE(NEW, OLD);
 END;
 $$;
 
 DROP TRIGGER IF EXISTS cm_location_sync ON public.location_stock;
 CREATE TRIGGER cm_location_sync
-AFTER INSERT OR UPDATE OF quantity ON public.location_stock
+AFTER INSERT OR UPDATE OF quantity OR DELETE ON public.location_stock
 FOR EACH ROW EXECUTE FUNCTION public.cm_location_sync();
 
 -- 3 ─────────────────────────────────────────────────────────────────────────
--- Helpers
+-- The open shift, if p_staff is on it (owner or an active helper). Every PT
+-- action (sale, void, refill) goes through here.
 CREATE OR REPLACE FUNCTION public.cm_open_shift_of(p_shift UUID, p_staff UUID)
 RETURNS public.cm_shifts
 LANGUAGE plpgsql
@@ -315,26 +332,21 @@ AS $$
 DECLARE v_shift public.cm_shifts;
 BEGIN
   SELECT * INTO v_shift FROM public.cm_shifts WHERE id = p_shift FOR UPDATE;
-  IF NOT FOUND OR v_shift.status <> 'open' OR v_shift.staff_id <> p_staff THEN
+  IF NOT FOUND OR v_shift.status <> 'open' THEN
     RAISE EXCEPTION 'CM:NO_OPEN_SHIFT:';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.cm_shift_staff WHERE shift_id = p_shift AND staff_id = p_staff AND left_at IS NULL) THEN
+    RAISE EXCEPTION 'CM:NOT_ON_SHIFT:';
   END IF;
   RETURN v_shift;
 END;
 $$;
 
 -- 4 ─────────────────────────────────────────────────────────────────────────
--- Start shift. Opening shift of the day: p_opening_float is required. Later
--- shifts: the float is the last closed shift's counted cash, and the PT must
--- agree with the previous handover count. p_flags = SKUs disagreed; each one
--- needs p_recounts (two counts, the second PT's). Recounts must match.
--- p_recounts: [{product_id, count_a, count_b, second_staff_id}]
-CREATE OR REPLACE FUNCTION public.cm_start_shift(
-  p_client_id UUID,
-  p_staff_id UUID,
-  p_opening_float NUMERIC,
-  p_flags UUID[],
-  p_recounts JSONB
-)
+-- Open a shift when none is open (the first shift of the day, or the first after
+-- a day was closed). The PT enters the opening float. Mid-day changes over go
+-- through cm_handover, never here.
+CREATE OR REPLACE FUNCTION public.cm_open_shift(p_client_id UUID, p_staff_id UUID, p_opening_float NUMERIC)
 RETURNS JSONB
 LANGUAGE plpgsql
 SET search_path = public
@@ -344,93 +356,26 @@ DECLARE
   v_existing RECORD;
   v_today DATE := (now() AT TIME ZONE 'Asia/Kuala_Lumpur')::date;
   v_first BOOLEAN;
-  v_float NUMERIC;
-  v_shift_id UUID;
-  v_prev_id UUID;
-  r RECORD;
-  v_zone_display INT;
-  v_flags UUID[] := COALESCE(p_flags, '{}');
-  v_checked INT := 0;
+  v_id UUID;
 BEGIN
-  SELECT * INTO v_settings FROM public.cm_settings WHERE id = 1 FOR UPDATE;
-
-  SELECT id, status INTO v_existing FROM public.cm_shifts WHERE client_id = p_client_id;
+  SELECT id INTO v_existing FROM public.cm_shifts WHERE client_id = p_client_id;
   IF FOUND THEN
     RETURN jsonb_build_object('shift_id', v_existing.id, 'duplicate', true);
   END IF;
 
+  SELECT * INTO v_settings FROM public.cm_settings WHERE id = 1 FOR UPDATE;
   IF v_settings.baseline_at IS NULL THEN RAISE EXCEPTION 'CM:NOT_LIVE:'; END IF;
   IF EXISTS (SELECT 1 FROM public.cm_shifts WHERE status = 'open') THEN RAISE EXCEPTION 'CM:SHIFT_OPEN:'; END IF;
+  IF p_opening_float IS NULL OR p_opening_float < 0 THEN RAISE EXCEPTION 'CM:FLOAT_REQUIRED:'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.cm_staff WHERE id = p_staff_id AND active) THEN RAISE EXCEPTION 'CM:INCOMING_UNKNOWN:'; END IF;
 
   v_first := NOT EXISTS (SELECT 1 FROM public.cm_shifts WHERE business_day = v_today);
-  IF v_first THEN
-    IF p_opening_float IS NULL OR p_opening_float < 0 THEN RAISE EXCEPTION 'CM:FLOAT_REQUIRED:'; END IF;
-    v_float := p_opening_float;
-  ELSE
-    SELECT id, cash_counted INTO v_prev_id, v_float FROM public.cm_shifts
-    WHERE status = 'closed' ORDER BY ended_at DESC LIMIT 1;
-    IF v_prev_id IS NULL OR v_float IS NULL THEN RAISE EXCEPTION 'CM:HANDOVER_MISSING:'; END IF;
-  END IF;
+  INSERT INTO public.cm_shifts (client_id, staff_id, business_day, first_of_day, opening_float)
+  VALUES (p_client_id, p_staff_id, v_today, v_first, p_opening_float)
+  RETURNING id INTO v_id;
+  INSERT INTO public.cm_shift_staff (shift_id, staff_id, role) VALUES (v_id, p_staff_id, 'owner');
 
-  -- Recounts must cover exactly the flagged SKUs.
-  IF (SELECT COUNT(DISTINCT (i->>'product_id')) FROM jsonb_array_elements(COALESCE(p_recounts, '[]'::jsonb)) i) <> cardinality(v_flags)
-     OR (SELECT COUNT(*) FROM jsonb_array_elements(COALESCE(p_recounts, '[]'::jsonb))) <> cardinality(v_flags) THEN
-    RAISE EXCEPTION 'CM:RECOUNT_INCOMPLETE:';
-  END IF;
-
-  INSERT INTO public.cm_shifts (client_id, staff_id, business_day, first_of_day, opening_float, handover_flags)
-  VALUES (p_client_id, p_staff_id, v_today, v_first, v_float, v_flags)
-  RETURNING id INTO v_shift_id;
-
-  PERFORM set_config('xcms.cm_internal', 'on', true);
-
-  FOR r IN
-    SELECT (i->>'product_id')::uuid AS product_id,
-           (i->>'count_a')::int AS count_a,
-           (i->>'count_b')::int AS count_b,
-           (i->>'second_staff_id')::uuid AS second_staff_id
-    FROM jsonb_array_elements(COALESCE(p_recounts, '[]'::jsonb)) i
-    ORDER BY 1
-  LOOP
-    IF NOT (r.product_id = ANY (v_flags)) THEN RAISE EXCEPTION 'CM:RECOUNT_NOT_FLAGGED:%', r.product_id; END IF;
-    IF r.count_a IS NULL OR r.count_b IS NULL OR r.count_a < 0 OR r.count_a <> r.count_b THEN
-      RAISE EXCEPTION 'CM:RECOUNT_MISMATCH:%', r.product_id;
-    END IF;
-    IF r.second_staff_id = p_staff_id THEN RAISE EXCEPTION 'CM:RECOUNT_SAME_PERSON:'; END IF;
-    IF NOT EXISTS (SELECT 1 FROM public.cm_staff WHERE id = r.second_staff_id AND active) THEN
-      RAISE EXCEPTION 'CM:RECOUNT_SECOND_UNKNOWN:';
-    END IF;
-
-    SELECT display_qty INTO v_zone_display FROM public.cm_stock_zones WHERE product_id = r.product_id FOR UPDATE;
-    v_zone_display := COALESCE(v_zone_display, 0);
-
-    INSERT INTO public.cm_start_checks (shift_id, product_id, previous_count, recount_by_a, recount_by_b, second_staff_id)
-    VALUES (v_shift_id, r.product_id, v_zone_display, r.count_a, r.count_b, r.second_staff_id);
-
-    IF r.count_a <> v_zone_display THEN
-      INSERT INTO public.cm_stock_zones (product_id, display_qty, back_qty, par_display, active)
-      VALUES (r.product_id, r.count_a, 0, v_settings.default_par, true)
-      ON CONFLICT (product_id) DO UPDATE SET display_qty = EXCLUDED.display_qty, updated_at = now();
-      INSERT INTO public.location_stock (location_id, product_id, quantity)
-      VALUES (v_settings.location_id, r.product_id, GREATEST(0, r.count_a - v_zone_display))
-      ON CONFLICT (location_id, product_id)
-      DO UPDATE SET quantity = public.location_stock.quantity + (r.count_a - v_zone_display), updated_at = now();
-      INSERT INTO public.cm_adjustments (product_id, zone, delta, kind, reason, shift_id, staff_id)
-      VALUES (r.product_id, 'display', r.count_a - v_zone_display, 'recount',
-              'Handover recount (two PTs): ' || v_zone_display || ' → ' || r.count_a, v_shift_id, p_staff_id);
-      INSERT INTO public.stock_transfers (product_id, quantity, from_location_id, to_location_id, reason, created_by)
-      SELECT r.product_id, ABS(r.count_a - v_zone_display),
-             CASE WHEN r.count_a < v_zone_display THEN v_settings.location_id END,
-             CASE WHEN r.count_a > v_zone_display THEN v_settings.location_id END,
-             'CM handover recount', NULL;
-    END IF;
-    v_checked := v_checked + 1;
-  END LOOP;
-
-  PERFORM set_config('xcms.cm_internal', 'off', true);
-
-  RETURN jsonb_build_object('shift_id', v_shift_id, 'duplicate', false, 'opening_float', v_float,
-                            'first_of_day', v_first, 'recounted', v_checked);
+  RETURN jsonb_build_object('shift_id', v_id, 'duplicate', false, 'first_of_day', v_first, 'opening_float', p_opening_float);
 END;
 $$;
 
@@ -660,81 +605,47 @@ END;
 $$;
 
 -- 8 ─────────────────────────────────────────────────────────────────────────
--- End shift = handover. BLIND counts:
---   p_display: [{product_id, counted}] for EVERY active SKU (required)
---   p_back:    same shape for every active SKU when p_closing (last shift of the day), else null
--- Variance = counted - expected (expected = zone at submit). Zones are set to the
--- counted values and the location total moves by the same amount, logged to
--- stock_transfers. Cash expected = float + non-voided cash sales in this shift.
-CREATE OR REPLACE FUNCTION public.cm_end_shift(
-  p_client_id UUID,
-  p_shift_id UUID,
-  p_staff_id UUID,
-  p_display JSONB,
-  p_back JSONB,
-  p_closing BOOLEAN,
-  p_cash_counted NUMERIC,
-  p_card_terminal NUMERIC
-)
-RETURNS JSONB
+-- Apply blind counts to the zones (shared by handover and end of day).
+-- p_display: [{product_id, counted, first_counted?}] every listed SKU.
+-- p_back:    [{product_id, counted}] every listed SKU, end of day only (else []).
+-- Variance = counted − expected (zone at this moment). Zones are set to the
+-- counted values; the location total moves by the same amount (ledger rows).
+CREATE OR REPLACE FUNCTION public.cm_apply_counts(p_shift UUID, p_display JSONB, p_back JSONB)
+RETURNS VOID
 LANGUAGE plpgsql
 SET search_path = public
 AS $$
 DECLARE
-  v_settings RECORD;
-  v_shift public.cm_shifts;
-  v_active INT;
-  v_counted INT;
+  v_loc UUID := (SELECT location_id FROM public.cm_settings WHERE id = 1);
   r RECORD;
   v_expected INT;
   v_delta INT;
-  v_cash NUMERIC;
-  v_card NUMERIC;
-  v_qr NUMERIC;
 BEGIN
-  IF EXISTS (SELECT 1 FROM public.cm_shifts WHERE end_client_id = p_client_id) THEN
-    RETURN jsonb_build_object('shift_id', p_shift_id, 'duplicate', true);
-  END IF;
-
-  SELECT * INTO v_settings FROM public.cm_settings WHERE id = 1 FOR UPDATE;
-  v_shift := public.cm_open_shift_of(p_shift_id, p_staff_id);
-
-  SELECT COUNT(*) INTO v_active FROM public.cm_stock_zones z JOIN public.products p ON p.id = z.product_id WHERE z.active AND p.is_active AND public.cm_is_eligible(p.name, p.sku);
-  IF (SELECT COUNT(DISTINCT (i->>'product_id')) FROM jsonb_array_elements(COALESCE(p_display, '[]'::jsonb)) i)
-     <> v_active THEN
-    RAISE EXCEPTION 'CM:COUNT_INCOMPLETE:display';
-  END IF;
-  IF p_closing AND (SELECT COUNT(DISTINCT (i->>'product_id')) FROM jsonb_array_elements(COALESCE(p_back, '[]'::jsonb)) i)
-     <> v_active THEN
-    RAISE EXCEPTION 'CM:COUNT_INCOMPLETE:back';
-  END IF;
-  IF p_cash_counted IS NULL OR p_cash_counted < 0 THEN RAISE EXCEPTION 'CM:CASH_REQUIRED:'; END IF;
-  IF p_card_terminal IS NULL OR p_card_terminal < 0 THEN RAISE EXCEPTION 'CM:CARD_REQUIRED:'; END IF;
-
   PERFORM set_config('xcms.cm_internal', 'on', true);
-
   FOR r IN
-    SELECT z.product_id, z.zone, z.counted
+    SELECT z.product_id, z.zone, z.counted, z.first_counted
     FROM (
-      SELECT (i->>'product_id')::uuid AS product_id, 'display'::text AS zone, (i->>'counted')::int AS counted
+      SELECT (i->>'product_id')::uuid AS product_id, 'display'::text AS zone,
+             (i->>'counted')::int AS counted, NULLIF(i->>'first_counted', '')::int AS first_counted
       FROM jsonb_array_elements(p_display) i
       UNION ALL
-      SELECT (i->>'product_id')::uuid, 'back', (i->>'counted')::int
-      FROM jsonb_array_elements(CASE WHEN p_closing THEN COALESCE(p_back, '[]'::jsonb) ELSE '[]'::jsonb END) i
+      SELECT (i->>'product_id')::uuid, 'back', (i->>'counted')::int, NULL
+      FROM jsonb_array_elements(COALESCE(p_back, '[]'::jsonb)) i
     ) z
     ORDER BY z.product_id, z.zone
   LOOP
     IF r.counted IS NULL OR r.counted < 0 THEN RAISE EXCEPTION 'CM:BAD_COUNT:%', r.product_id; END IF;
     PERFORM 1 FROM public.cm_stock_zones z JOIN public.products p ON p.id = z.product_id
-    WHERE z.product_id = r.product_id AND z.active AND p.is_active AND public.cm_is_eligible(p.name, p.sku) FOR UPDATE OF z;
+    WHERE z.product_id = r.product_id AND z.active AND p.is_active AND public.cm_is_eligible(p.name, p.sku)
+    FOR UPDATE OF z;
     IF NOT FOUND THEN RAISE EXCEPTION 'CM:NOT_ON_LIST:%', r.product_id; END IF;
 
     SELECT CASE WHEN r.zone = 'display' THEN display_qty ELSE back_qty END INTO v_expected
     FROM public.cm_stock_zones WHERE product_id = r.product_id;
     v_delta := r.counted - v_expected;
 
-    INSERT INTO public.cm_shift_counts (shift_id, product_id, zone, expected, counted)
-    VALUES (p_shift_id, r.product_id, r.zone, v_expected, r.counted);
+    INSERT INTO public.cm_shift_counts (shift_id, product_id, zone, expected, counted, first_counted)
+    VALUES (p_shift, r.product_id, r.zone, v_expected, r.counted, COALESCE(r.first_counted, r.counted));
 
     IF r.zone = 'display' THEN
       UPDATE public.cm_stock_zones SET display_qty = r.counted, updated_at = now() WHERE product_id = r.product_id;
@@ -744,18 +655,125 @@ BEGIN
 
     IF v_delta <> 0 THEN
       INSERT INTO public.location_stock (location_id, product_id, quantity)
-      VALUES (v_settings.location_id, r.product_id, GREATEST(0, v_delta))
+      VALUES (v_loc, r.product_id, GREATEST(0, v_delta))
       ON CONFLICT (location_id, product_id)
       DO UPDATE SET quantity = public.location_stock.quantity + v_delta, updated_at = now();
       INSERT INTO public.stock_transfers (product_id, quantity, from_location_id, to_location_id, reason, created_by)
       SELECT r.product_id, ABS(v_delta),
-             CASE WHEN v_delta < 0 THEN v_settings.location_id END,
-             CASE WHEN v_delta > 0 THEN v_settings.location_id END,
-             'CM count variance (' || r.zone || '): shift ' || left(p_shift_id::text, 8), NULL;
+             CASE WHEN v_delta < 0 THEN v_loc END,
+             CASE WHEN v_delta > 0 THEN v_loc END,
+             'CM count variance (' || r.zone || '): shift ' || left(p_shift::text, 8), NULL;
+    END IF;
+  END LOOP;
+  PERFORM set_config('xcms.cm_internal', 'off', true);
+END;
+$$;
+
+-- Handover: the outgoing PT's blind count closes their shift; the incoming PT
+-- agrees or flags SKUs (flagged SKUs are recounted by BOTH: count_a = incoming,
+-- count_b = outgoing; they must match, and the agreed count is what is stored).
+-- Then the incoming PT owns a new shift, opened with the counted cash as float.
+-- The outgoing PT stays on as a helper when p_keep_helper (overlap). Pass a NULL
+-- incoming PT for the last shift of the day: back is counted too, no new shift.
+-- Idempotent on p_client_id (stored as end_client_id on the closed shift and as
+-- client_id on the new shift).
+CREATE OR REPLACE FUNCTION public.cm_handover(
+  p_client_id UUID,
+  p_shift_id UUID,
+  p_outgoing_staff_id UUID,
+  p_incoming_staff_id UUID,
+  p_display JSONB,
+  p_back JSONB,
+  p_cash_counted NUMERIC,
+  p_card_terminal NUMERIC,
+  p_flags UUID[],
+  p_recounts JSONB,
+  p_keep_helper BOOLEAN
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+  v_settings RECORD;
+  v_shift public.cm_shifts;
+  v_new_id UUID;
+  v_active INT;
+  v_closing BOOLEAN := p_incoming_staff_id IS NULL;
+  v_flags UUID[] := COALESCE(p_flags, '{}');
+  v_recs JSONB := '{}'::jsonb;
+  v_display_eff JSONB := '[]'::jsonb;
+  v_item JSONB;
+  v_pid UUID;
+  v_counted INT;
+  v_rec JSONB;
+  v_cash NUMERIC;
+  v_card NUMERIC;
+  v_qr NUMERIC;
+  v_today DATE := (now() AT TIME ZONE 'Asia/Kuala_Lumpur')::date;
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.cm_shifts WHERE end_client_id = p_client_id) THEN
+    RETURN jsonb_build_object(
+      'shift_id', (SELECT id FROM public.cm_shifts WHERE end_client_id = p_client_id),
+      'new_shift_id', (SELECT id FROM public.cm_shifts WHERE client_id = p_client_id),
+      'duplicate', true);
+  END IF;
+
+  SELECT * INTO v_settings FROM public.cm_settings WHERE id = 1 FOR UPDATE;
+  IF v_settings.baseline_at IS NULL THEN RAISE EXCEPTION 'CM:NOT_LIVE:'; END IF;
+  v_shift := public.cm_open_shift_of(p_shift_id, p_outgoing_staff_id);
+
+  IF NOT v_closing THEN
+    IF p_incoming_staff_id = p_outgoing_staff_id THEN RAISE EXCEPTION 'CM:SAME_PT:'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.cm_staff WHERE id = p_incoming_staff_id AND active) THEN
+      RAISE EXCEPTION 'CM:INCOMING_UNKNOWN:';
+    END IF;
+    IF p_back IS NOT NULL AND jsonb_array_length(p_back) > 0 THEN RAISE EXCEPTION 'CM:BACK_ON_HANDOVER:'; END IF;
+  END IF;
+
+  IF p_cash_counted IS NULL OR p_cash_counted < 0 THEN RAISE EXCEPTION 'CM:CASH_REQUIRED:'; END IF;
+  IF p_card_terminal IS NULL OR p_card_terminal < 0 THEN RAISE EXCEPTION 'CM:CARD_REQUIRED:'; END IF;
+
+  SELECT COUNT(*) INTO v_active FROM public.cm_stock_zones z JOIN public.products p ON p.id = z.product_id
+  WHERE z.active AND p.is_active AND public.cm_is_eligible(p.name, p.sku);
+  IF (SELECT COUNT(DISTINCT (i->>'product_id')) FROM jsonb_array_elements(COALESCE(p_display, '[]'::jsonb)) i) <> v_active THEN
+    RAISE EXCEPTION 'CM:COUNT_INCOMPLETE:display';
+  END IF;
+  IF v_closing AND (SELECT COUNT(DISTINCT (i->>'product_id')) FROM jsonb_array_elements(COALESCE(p_back, '[]'::jsonb)) i) <> v_active THEN
+    RAISE EXCEPTION 'CM:COUNT_INCOMPLETE:back';
+  END IF;
+
+  -- Recounts: exactly the flagged SKUs, each once, each flagged SKU on the display count.
+  SELECT COALESCE(jsonb_object_agg(i->>'product_id', i), '{}'::jsonb) INTO v_recs
+  FROM jsonb_array_elements(COALESCE(p_recounts, '[]'::jsonb)) i;
+  IF EXISTS (SELECT 1 FROM unnest(v_flags) f WHERE NOT (v_recs ? f::text)) THEN RAISE EXCEPTION 'CM:RECOUNT_INCOMPLETE:'; END IF;
+  IF EXISTS (SELECT 1 FROM jsonb_object_keys(v_recs) k WHERE NOT (k::uuid = ANY (v_flags))) THEN
+    RAISE EXCEPTION 'CM:RECOUNT_NOT_FLAGGED:';
+  END IF;
+  IF EXISTS (SELECT 1 FROM unnest(v_flags) f WHERE NOT EXISTS (
+      SELECT 1 FROM jsonb_array_elements(p_display) d WHERE (d->>'product_id')::uuid = f)) THEN
+    RAISE EXCEPTION 'CM:RECOUNT_NOT_FLAGGED:';
+  END IF;
+
+  -- Effective display counts: a flagged SKU takes the agreed recount.
+  FOR v_item IN SELECT value FROM jsonb_array_elements(p_display) LOOP
+    v_pid := (v_item->>'product_id')::uuid;
+    v_counted := (v_item->>'counted')::int;
+    IF v_pid = ANY (v_flags) THEN
+      v_rec := v_recs -> (v_pid::text);
+      IF (v_rec->>'count_a')::int < 0 OR (v_rec->>'count_a')::int <> (v_rec->>'count_b')::int THEN
+        RAISE EXCEPTION 'CM:RECOUNT_MISMATCH:%', v_pid;
+      END IF;
+      INSERT INTO public.cm_start_checks (shift_id, product_id, previous_count, recount_by_a, recount_by_b, second_staff_id)
+      VALUES (p_shift_id, v_pid, v_counted, (v_rec->>'count_a')::int, (v_rec->>'count_b')::int, p_outgoing_staff_id);
+      v_display_eff := v_display_eff || jsonb_build_array(jsonb_build_object(
+        'product_id', v_pid, 'counted', (v_rec->>'count_a')::int, 'first_counted', v_counted));
+    ELSE
+      v_display_eff := v_display_eff || jsonb_build_array(jsonb_build_object('product_id', v_pid, 'counted', v_counted));
     END IF;
   END LOOP;
 
-  PERFORM set_config('xcms.cm_internal', 'off', true);
+  PERFORM public.cm_apply_counts(p_shift_id, v_display_eff, CASE WHEN v_closing THEN p_back ELSE '[]'::jsonb END);
 
   SELECT
     COALESCE(SUM(total) FILTER (WHERE payment_method = 'cash' AND voided_at IS NULL), 0),
@@ -765,14 +783,45 @@ BEGIN
   FROM public.cm_sales WHERE shift_id = p_shift_id;
 
   UPDATE public.cm_shifts
-  SET status = 'closed', ended_at = now(), end_client_id = p_client_id, closing_day = COALESCE(p_closing, false),
+  SET status = 'closed', ended_at = now(), end_client_id = p_client_id, closing_day = v_closing,
       cash_expected = v_shift.opening_float + v_cash, cash_counted = p_cash_counted,
       card_expected = v_card, card_terminal_total = p_card_terminal, qr_total = v_qr
   WHERE id = p_shift_id;
 
-  RETURN jsonb_build_object('shift_id', p_shift_id, 'duplicate', false,
-                            'cash_expected', v_shift.opening_float + v_cash, 'cash_counted', p_cash_counted,
-                            'card_expected', v_card, 'card_terminal_total', p_card_terminal, 'qr_total', v_qr);
+  IF NOT v_closing THEN
+    INSERT INTO public.cm_shifts (client_id, staff_id, business_day, first_of_day, opening_float, handover_flags)
+    VALUES (p_client_id, p_incoming_staff_id, v_today, false, p_cash_counted, v_flags)
+    RETURNING id INTO v_new_id;
+    INSERT INTO public.cm_shift_staff (shift_id, staff_id, role) VALUES (v_new_id, p_incoming_staff_id, 'owner');
+    IF COALESCE(p_keep_helper, false) THEN
+      INSERT INTO public.cm_shift_staff (shift_id, staff_id, role) VALUES (v_new_id, p_outgoing_staff_id, 'helper');
+    END IF;
+  END IF;
+
+  RETURN jsonb_build_object('shift_id', p_shift_id, 'new_shift_id', v_new_id, 'duplicate', false,
+    'closed_day', v_closing,
+    'cash_expected', v_shift.opening_float + v_cash, 'cash_counted', p_cash_counted,
+    'card_expected', v_card, 'card_terminal_total', p_card_terminal, 'qr_total', v_qr);
+END;
+$$;
+
+-- A helper signing out. Owners cannot leave an open shift (they hand it over).
+CREATE OR REPLACE FUNCTION public.cm_leave_shift(p_staff UUID)
+RETURNS JSONB
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM public.cm_shift_staff m JOIN public.cm_shifts s ON s.id = m.shift_id
+    WHERE s.status = 'open' AND m.staff_id = p_staff AND m.role = 'owner' AND m.left_at IS NULL
+  ) THEN
+    RAISE EXCEPTION 'CM:OWNER_ON_SHIFT:';
+  END IF;
+  UPDATE public.cm_shift_staff m SET left_at = now()
+  FROM public.cm_shifts s
+  WHERE m.shift_id = s.id AND s.status = 'open' AND m.staff_id = p_staff AND m.left_at IS NULL;
+  RETURN jsonb_build_object('ok', true);
 END;
 $$;
 
@@ -921,18 +970,22 @@ $$;
 -- Functions: service role only.
 REVOKE ALL ON FUNCTION public.cm_location_sync() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.cm_open_shift_of(UUID, UUID) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.cm_start_shift(UUID, UUID, NUMERIC, UUID[], JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.cm_open_shift(UUID, UUID, NUMERIC) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.cm_apply_counts(UUID, JSONB, JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.cm_handover(UUID, UUID, UUID, UUID, JSONB, JSONB, NUMERIC, NUMERIC, UUID[], JSONB, BOOLEAN) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.cm_leave_shift(UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.cm_record_sale(UUID, UUID, UUID, TEXT, NUMERIC, TEXT, NUMERIC, NUMERIC, NUMERIC, NUMERIC, JSONB, BOOLEAN) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.cm_void_sale(UUID, UUID, UUID, UUID, TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.cm_refill(UUID, UUID, UUID, JSONB) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.cm_end_shift(UUID, UUID, UUID, JSONB, JSONB, BOOLEAN, NUMERIC, NUMERIC) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.cm_admin_adjust(UUID, UUID, TEXT, INT, TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.cm_confirm_opening(UUID, JSONB) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.cm_open_shift_of(UUID, UUID) TO service_role;
-GRANT EXECUTE ON FUNCTION public.cm_start_shift(UUID, UUID, NUMERIC, UUID[], JSONB) TO service_role;
+GRANT EXECUTE ON FUNCTION public.cm_open_shift(UUID, UUID, NUMERIC) TO service_role;
+GRANT EXECUTE ON FUNCTION public.cm_apply_counts(UUID, JSONB, JSONB) TO service_role;
+GRANT EXECUTE ON FUNCTION public.cm_handover(UUID, UUID, UUID, UUID, JSONB, JSONB, NUMERIC, NUMERIC, UUID[], JSONB, BOOLEAN) TO service_role;
+GRANT EXECUTE ON FUNCTION public.cm_leave_shift(UUID) TO service_role;
 GRANT EXECUTE ON FUNCTION public.cm_record_sale(UUID, UUID, UUID, TEXT, NUMERIC, TEXT, NUMERIC, NUMERIC, NUMERIC, NUMERIC, JSONB, BOOLEAN) TO service_role;
 GRANT EXECUTE ON FUNCTION public.cm_void_sale(UUID, UUID, UUID, UUID, TEXT) TO service_role;
 GRANT EXECUTE ON FUNCTION public.cm_refill(UUID, UUID, UUID, JSONB) TO service_role;
-GRANT EXECUTE ON FUNCTION public.cm_end_shift(UUID, UUID, UUID, JSONB, JSONB, BOOLEAN, NUMERIC, NUMERIC) TO service_role;
 GRANT EXECUTE ON FUNCTION public.cm_admin_adjust(UUID, UUID, TEXT, INT, TEXT) TO service_role;
 GRANT EXECUTE ON FUNCTION public.cm_confirm_opening(UUID, JSONB) TO service_role;

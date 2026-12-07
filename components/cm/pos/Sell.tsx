@@ -221,7 +221,13 @@ export function Sell({ catalog, cart, setCart, pendingQty, online, onBack, onSal
                         <p className="text-sm font-semibold text-gray-900 truncate">{n.title}</p>
                         <p className="text-xs text-gray-400 truncate">{t.sku} · {t.price === 0 ? 'FREE' : rm(t.price)}{!t.is_pair ? ' · add-on' : ''}</p>
                       </div>
-                      <Stepper value={qty} onChange={(v) => setQty(key, v)} />
+                      <Stepper value={qty} onChange={(v) => {
+                        if (v > qty && online && !t.unlimited && remaining(t) < 1) {
+                          toast.error(`No more ${splitName(t.name).title} left`)
+                          return
+                        }
+                        setQty(key, v)
+                      }} />
                     </div>
                   )
                 })}

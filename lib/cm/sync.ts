@@ -5,7 +5,7 @@
 //   - any other 4xx: the server refused it. Mark it needs_attention with the message and
 //     keep going. It is never silently dropped.
 import { cmCall } from './client-api'
-import { cacheGet, cachePut, queueAll, queueDelete, queuePut, salesAll, salesPut } from './offline-queue'
+import { cachePut, queueAll, queueDelete, queuePut, salesAll, salesPut } from './offline-queue'
 import type { CmPayment, EndPayload, EndResponse, LastResult, QueueItem, QueueKind, QueuePayload, RefillPayload, SalePayload, VoidPayload } from './client-types'
 
 export const QUEUE_EVENT = 'cm:queue'
@@ -66,7 +66,7 @@ function endpointFor(kind: QueueKind, payload: QueuePayload): { url: string; bod
     case 'refill':
       return { url: '/api/cm/refills', body: payload as RefillPayload }
     case 'end_shift':
-      return { url: '/api/cm/shift/end', body: payload as EndPayload }
+      return { url: '/api/cm/shift/handover', body: payload as EndPayload }
   }
 }
 
