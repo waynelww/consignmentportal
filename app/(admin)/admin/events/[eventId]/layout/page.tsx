@@ -10,6 +10,7 @@ import { LayoutBuilder } from '@/components/layout/LayoutBuilder'
 import { LayoutOutputs } from '@/components/layout/LayoutOutputs'
 import { LayoutHistory, ChangedAfterFinalBanner } from '@/components/layout/LayoutHistory'
 import { ShareLinkCard } from '@/components/layout/ShareLinkCard'
+import { FinalMarkCard } from '@/components/layout/FinalMarkCard'
 import { View3D } from '@/components/layout/View3D'
 
 type Tab = 'plan' | 'view3d' | 'outputs' | 'history'
@@ -70,6 +71,7 @@ export default function EventLayoutPage() {
         </span>
       </div>
 
+      <FinalMarkCard view={view} eventId={eventId} planDirty={planDirty} onChanged={load} />
       <ChangedAfterFinalBanner view={view} />
       <ShareLinkCard eventId={eventId} token={view.share.token} onChanged={load} />
 

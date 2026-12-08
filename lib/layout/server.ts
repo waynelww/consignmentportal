@@ -7,7 +7,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { buildOutputs, type LayoutOutputs, type OutputProduct, type PosHistory } from './outputs'
 import { diffLayout } from './diff'
 import { checkLayoutGeometry, isLayoutColour } from './validate'
-import { eventDays, layoutStatus, finalFrom, mytToday } from './status'
+import { eventDays, layoutStatus, finalReminder, changesSinceFinal, mytToday } from './status'
 import { DEFAULT_LAYOUT_CONTENT, type Accessory, type FixtureDef, type LayoutContent, type LayoutUnit } from './types'
 
 type Svc = Awaited<ReturnType<typeof createServiceClient>>
@@ -27,6 +27,9 @@ export interface LayoutRow {
   share_token: string | null
   updated_at: string
   updated_by: string | null
+  /** When the layout was marked final; NULL = Draft. */
+  final_at: string | null
+  final_by: string | null
 }
 
 export class LayoutError extends Error {
@@ -111,7 +114,7 @@ export async function loadPosHistory(svc: Svc, eventId: string): Promise<PosHist
 
 export async function loadLayoutRow(svc: Svc, eventId: string): Promise<LayoutRow | null> {
   const { data, error } = await svc.from('event_layouts')
-    .select('event_id, content, version, share_token, updated_at, updated_by')
+    .select('event_id, content, version, share_token, updated_at, updated_by, final_at, final_by')
     .eq('event_id', eventId)
     .maybeSingle()
   if (error) throw new Error(error.message)
@@ -159,7 +162,6 @@ async function loadChanges(svc: Svc, eventId: string, limit: number): Promise<Ch
 /** Everything the layout page shows for one event (admin view, token included). */
 export async function buildAdminView(svc: Svc, event: EventRow) {
   const today = mytToday()
-  const status = layoutStatus(event.start_date, today)
   const [fixtures, colours, history, row, versions, changes] = await Promise.all([
     loadFixtures(svc),
     loadColours(svc),
@@ -184,13 +186,15 @@ export async function buildAdminView(svc: Svc, event: EventRow) {
   })
   const editorNames = await nameMap(svc, [
     row?.updated_by ?? '',
+    row?.final_by ?? '',
     ...versions.map((v: { created_by: string | null }) => v.created_by ?? ''),
   ])
   return {
     event: { id: event.id, name: event.name, start_date: event.start_date, end_date: event.end_date, status: event.status },
     today,
-    status,
-    final_from: finalFrom(event.start_date),
+    status: layoutStatus(row?.final_at),
+    final: row?.final_at ? { at: row.final_at, by_name: row.final_by ? editorNames.get(row.final_by) ?? null : null } : null,
+    final_reminder: finalReminder(event.start_date, event.end_date, today, row?.final_at),
     layout: {
       version: row?.version ?? 0,
       content,
@@ -216,7 +220,7 @@ export async function buildAdminView(svc: Svc, event: EventRow) {
       created_by_name: v.created_by ? editorNames.get(v.created_by) ?? null : null,
     })),
     changes,
-    changes_after_final: changes.filter((c) => c.after_final),
+    changes_after_final: changesSinceFinal(changes, row?.final_at),
   }
 }
 
@@ -264,8 +268,8 @@ export async function saveLayout(svc: Svc, input: SaveInput): Promise<SaveResult
   const geometry = checkLayoutGeometry(input.content, fixtures, { fixtureName: (id) => fixtureById.get(id)?.name ?? 'A fixture' })
   if (geometry.length) throw new LayoutError(400, geometry[0])
 
-  const today = mytToday()
-  const afterFinal = layoutStatus(event.start_date, today) === 'final'
+  // Early check for a clear message; event_layout_save checks again under the row lock.
+  const afterFinal = layoutStatus(row?.final_at) === 'final'
   const reason = input.reason?.trim() || null
   if (afterFinal && (!reason || reason.length < 3)) {
     throw new LayoutError(400, 'This layout is Final. Say briefly why it changed (at least 3 letters).')
@@ -294,9 +298,41 @@ export async function saveLayout(svc: Svc, input: SaveInput): Promise<SaveResult
     if (error.message.includes('layout_conflict')) {
       throw new LayoutError(409, 'Someone saved this layout since you opened it. Reload to see their changes, then make your edit again.')
     }
+    if (error.message.includes('layout_reason_required')) {
+      throw new LayoutError(409, 'This layout was just marked final. Reload, then save again with a reason (at least 3 letters).')
+    }
     throw new LayoutError(500, `Could not save the layout: ${error.message}`)
   }
   return { changed: true, version: Number(data), lines, after_final: afterFinal }
+}
+
+/**
+ * Mark the current version final, or unmark it (reason required). One
+ * transaction in event_layout_set_final: row lock, base-version check, the
+ * final_at/final_by change and one line in the change log.
+ */
+export async function setLayoutFinal(svc: Svc, input: { eventId: string; baseVersion: number; final: boolean; userId: string; reason: string | null }): Promise<{ final_at: string | null }> {
+  const reason = input.reason?.trim() || null
+  if (!input.final && (!reason || reason.length < 3)) {
+    throw new LayoutError(400, 'Say briefly why the layout is no longer final (at least 3 letters).')
+  }
+  const { data, error } = await svc.rpc('event_layout_set_final', {
+    p_event_id: input.eventId,
+    p_base_version: input.baseVersion,
+    p_final: input.final,
+    p_user: input.userId,
+    p_reason: reason,
+  })
+  if (error) {
+    const m = error.message
+    if (m.includes('layout_not_saved')) throw new LayoutError(400, 'Save the layout first, then mark it as final.')
+    if (m.includes('layout_conflict')) throw new LayoutError(409, 'Someone saved this layout since you opened it. Reload and check it, then try again.')
+    if (m.includes('layout_already_final')) throw new LayoutError(409, 'This layout is already final. Reload to see who marked it.')
+    if (m.includes('layout_not_final')) throw new LayoutError(409, 'This layout is not final any more. Reload to see the latest.')
+    if (m.includes('layout_reason_required')) throw new LayoutError(400, 'Say briefly why the layout is no longer final (at least 3 letters).')
+    throw new LayoutError(500, `Could not change the final mark: ${m}`)
+  }
+  return { final_at: (data as string | null) ?? null }
 }
 
 export function newShareToken(): string {
@@ -321,12 +357,12 @@ export async function loadVersion(svc: Svc, eventId: string, versionNo: number) 
  */
 export async function buildPublicView(svc: Svc, token: string) {
   const { data, error } = await svc.from('event_layouts')
-    .select('event_id, content, version, updated_at')
+    .select('event_id, content, version, updated_at, final_at')
     .eq('share_token', token)
     .maybeSingle()
   if (error) throw new Error(error.message)
   if (!data) return null
-  const layout = data as unknown as { event_id: string; content: LayoutContent; version: number; updated_at: string }
+  const layout = data as unknown as { event_id: string; content: LayoutContent; version: number; updated_at: string; final_at: string | null }
   const event = await loadEvent(svc, layout.event_id)
   if (!event) return null
 
@@ -340,7 +376,8 @@ export async function buildPublicView(svc: Svc, token: string) {
   const outputs = buildOutputs({ content, fixtures, products: colours, history, eventDays: eventDays(event.start_date, event.end_date) })
   return {
     event: { name: event.name, start_date: event.start_date, end_date: event.end_date },
-    status: layoutStatus(event.start_date, mytToday()),
+    status: layoutStatus(layout.final_at),
+    final_at: layout.final_at,
     version: layout.version,
     updated_at: layout.updated_at,
     content,
@@ -349,7 +386,7 @@ export async function buildPublicView(svc: Svc, token: string) {
     })),
     colours: colours.map((c) => ({ id: c.id, sku: c.sku, name: c.name, image_url: c.image_url, category: c.category })),
     outputs,
-    changes_after_final: changes.filter((c) => c.after_final).map((c) => ({
+    changes_after_final: changesSinceFinal(changes, layout.final_at).map((c) => ({
       version_no: c.version_no, description: c.description, reason: c.reason, changed_at: c.changed_at,
     })),
   }

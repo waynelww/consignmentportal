@@ -23,13 +23,45 @@ export function diffDays(a: string, b: string): number {
   return Math.round((ms(b) - ms(a)) / 86_400_000)
 }
 
-/** The layout is Final from one day before the event start date. */
-export function finalFrom(startDate: string): string {
+/**
+ * Draft or Final. A layout is Final only when someone marked it final
+ * (event_layouts.final_at); there is no automatic switch by date.
+ */
+export function layoutStatus(finalAt: string | null | undefined): 'draft' | 'final' {
+  return finalAt ? 'final' : 'draft'
+}
+
+/** The day the "mark it final" reminder starts: one day before the event start (MYT). */
+export function finalReminderFrom(startDate: string): string {
   return addDays(startDate, -1)
 }
 
-export function layoutStatus(startDate: string, today: string): 'draft' | 'final' {
-  return today >= finalFrom(startDate) ? 'final' : 'draft'
+/**
+ * Yellow reminder on a layout that is not final yet: 'tomorrow' on the day
+ * before the start, 'started' from the start to the last event day, else null.
+ * It never locks anything.
+ */
+export function finalReminder(
+  startDate: string,
+  endDate: string | null | undefined,
+  today: string,
+  finalAt: string | null | undefined,
+): 'tomorrow' | 'started' | null {
+  if (finalAt) return null
+  const end = endDate && endDate >= startDate ? endDate : startDate
+  if (today < finalReminderFrom(startDate) || today > end) return null
+  return today < startDate ? 'tomorrow' : 'started'
+}
+
+/**
+ * The "Changed after final" list: last-minute changes made since the CURRENT
+ * final mark. Empty while the layout is Draft. Older last-minute lines (from
+ * before an unmark) stay in the change log, marked last-minute.
+ */
+export function changesSinceFinal<T extends { after_final: boolean; changed_at: string }>(changes: T[], finalAt: string | null | undefined): T[] {
+  if (!finalAt) return []
+  const from = Date.parse(finalAt)
+  return changes.filter((c) => c.after_final && Date.parse(c.changed_at) >= from)
 }
 
 /** Event days for backup stock: end − start + 1, and 1 when there is no end date. */

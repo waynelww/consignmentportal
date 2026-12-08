@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { measureToCells, gridSize, footprint, overlaps, canPlace, firstFreeSpot, rectOf } from '../lib/layout/geometry'
 import { buildOutputs, pairsFor, defaultPairsEach, type OutputProduct, type PosHistory } from '../lib/layout/outputs'
-import { layoutStatus, finalFrom, eventDays, addDays, mytToday } from '../lib/layout/status'
+import { layoutStatus, finalReminder, finalReminderFrom, changesSinceFinal, eventDays, addDays, mytToday } from '../lib/layout/status'
 import { diffLayout } from '../lib/layout/diff'
 import { checkLayoutGeometry, parseLayoutContent, isLayoutColour } from '../lib/layout/validate'
 import type { FixtureDef, LayoutContent, PlacedFixture } from '../lib/layout/types'
@@ -128,11 +128,32 @@ const none = buildOutputs({ content, fixtures, products, history: { past_event_d
 assert.equal(none.totals.backup, 0)
 assert.ok(none.warnings.some((w) => w.startsWith('No past event')))
 
-// ── Status: Draft until one day before the start, Final from then on ──────
-assert.equal(finalFrom('2027-01-10'), '2027-01-09')
-assert.equal(layoutStatus('2027-01-10', '2027-01-08'), 'draft')
-assert.equal(layoutStatus('2027-01-10', '2027-01-09'), 'final')
-assert.equal(layoutStatus('2027-01-10', '2027-01-20'), 'final')
+// ── Status: Draft until someone marks it final; no switch by date ─────────
+assert.equal(layoutStatus(null), 'draft')
+assert.equal(layoutStatus(undefined), 'draft')
+assert.equal(layoutStatus('2027-01-08T10:00:00+00:00'), 'final')
+// The reminder starts one day before the start (MYT) and never locks.
+assert.equal(finalReminderFrom('2027-01-10'), '2027-01-09')
+assert.equal(finalReminder('2027-01-10', '2027-01-12', '2027-01-08', null), null)
+assert.equal(finalReminder('2027-01-10', '2027-01-12', '2027-01-09', null), 'tomorrow')
+assert.equal(finalReminder('2027-01-10', '2027-01-12', '2027-01-10', null), 'started')
+assert.equal(finalReminder('2027-01-10', '2027-01-12', '2027-01-12', null), 'started')
+assert.equal(finalReminder('2027-01-10', '2027-01-12', '2027-01-13', null), null)
+// One-day event (no end date): reminder on the day before and the day itself.
+assert.equal(finalReminder('2027-01-10', null, '2027-01-10', null), 'started')
+assert.equal(finalReminder('2027-01-10', null, '2027-01-11', null), null)
+// Already final: no reminder.
+assert.equal(finalReminder('2027-01-10', '2027-01-12', '2027-01-09', '2027-01-08T10:00:00+00:00'), null)
+// "Changed after final": last-minute lines since the CURRENT final mark only.
+const finalLines = [
+  { after_final: true, changed_at: '2027-01-05T10:00:00+00:00', description: 'before an unmark' },
+  { after_final: false, changed_at: '2027-01-08T09:00:00+00:00', description: 'draft edit' },
+  { after_final: true, changed_at: '2027-01-08T11:00:00+00:00', description: 'after the mark' },
+]
+assert.deepEqual(changesSinceFinal(finalLines, null), [])
+assert.deepEqual(changesSinceFinal(finalLines, '2027-01-08T10:00:00+00:00').map((c) => c.description), ['after the mark'])
+// Postgres may return a different offset format; times are compared, not strings.
+assert.deepEqual(changesSinceFinal(finalLines, '2027-01-08T18:00:00+08:00').map((c) => c.description), ['after the mark'])
 assert.equal(addDays('2027-02-28', 1), '2027-03-01')
 assert.equal(eventDays('2027-01-10', '2027-01-12'), 3)
 assert.equal(eventDays('2027-01-10', null), 1)

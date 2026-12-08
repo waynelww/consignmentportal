@@ -1295,6 +1295,15 @@ and types go on each, and the stock list that comes out of it.
   deploying this change: the fixture queries now select `height`, so until it is
   applied the Fixtures page, the event Layout page and the share page cannot load
   fixtures. It only touches `layout_fixtures`.
+- **Mark-final migration:** `supabase/migrations/20261210_event_layout_mark_final.sql`
+  adds `event_layouts.final_at` / `final_by`, replaces `event_layout_save` (same
+  signature; it now decides "after final" from `final_at` under the row lock and
+  refuses a final-layout save without a reason: `layout_reason_required`) and adds
+  `event_layout_set_final` (mark/unmark in one transaction with a base-version
+  check, plus one change-log line). **Applied** on XCMS (`mhdyurnrmpjxsjbhbxrp`)
+  via the Supabase connector before the code was merged (PR #67, 2026-12-08). Do
+  not apply it again. The layout queries select `final_at`, so the code depends on
+  it. Existing layouts started as Draft.
 - **Units:** booth and fixtures in m, ft, cm or grid squares. Grid cell size
   in m, ft or cm. Cells = ceil(size ÷ cell size), so a 7 m booth on 0.5 m
   cells is 14×14. Each side is capped at 120 cells.
@@ -1307,6 +1316,9 @@ and types go on each, and the stock list that comes out of it.
   no-show, kids, muslimah, design) and SKUs. Pairs per colour default to the
   fixture's display capacity ÷ colours; you can override them. Patches are
   listed, not counted. Collab products are excluded.
+- **Event page card:** the Layout card shows Draft/Final (with the date and who
+  marked it), version, fixtures, pairs, the "changed after final" count and the
+  yellow reminder.
 - **Over-owned:** if a plan uses more of a fixture than you own, it is a
   warning, not a block.
 - **Outputs:** Fixtures table (used vs owned, accessory totals) and stock list
@@ -1317,14 +1329,33 @@ and types go on each, and the stock list that comes out of it.
   closed, or whose end date is before today (MYT), and that has POS sales. If a colour has no history,
   use the average over that type's colours with history. The multiplier
   defaults to 1.0 and is shown with the formula.
-- **Draft and Final:** a layout is Draft until 1 day before the event start
-  (MYT, Asia/Kuala_Lumpur), then Final automatically. Edits after Final need a
-  reason of at least 3 letters and are marked last-minute, with a "Changed
-  after final" banner on the share view.
+- **Draft and Final:** a layout is Draft until an admin or ops manager presses
+  **Mark as final** (card at the top of the layout page, with a confirm). There
+  is no automatic switch by date. Marking needs a saved layout and no unsaved
+  Plan edits, and marks the version the page shows (a newer save by someone else
+  is refused with "reload"). Who and when are stored (`final_at`, `final_by`) and
+  a "Marked as final (version N)" line goes in the change log.
+  - While Draft, **Save layout** is a plain save: new version, change-log lines,
+    no reason.
+  - While Final, every save (and restore) needs a reason of at least 3 letters,
+    is marked last-minute, and is listed in the **Changed after final** banner
+    (layout page, History tab, event page card count, share link). The banner
+    lists last-minute changes since the current final mark only; older ones stay
+    in the change log, marked last-minute.
+  - **Unmark final** (admin/ops) needs a reason of at least 3 letters and logs
+    "Unmarked final (was final since …)" with the reason. The layout is Draft again.
+  - From 1 day before the event start (MYT, Asia/Kuala_Lumpur) to the last event
+    day, a Draft layout shows a yellow note: "Event starts tomorrow — mark the
+    layout as final when it's agreed." (on the start day and after: "Event has
+    started — …"). Nothing is locked.
+  - Pure helpers in `lib/layout/status.ts` (`layoutStatus`, `finalReminder`,
+    `changesSinceFinal`); API `POST /api/events/<id>/layout/final`
+    (`{ final, base_version, reason }`).
 - **History:** every save is a version with who, when and what changed. Old
   versions can be viewed and restored; a restore creates a new version.
 - **Share link:** view-only at `/layout-view/<token>`, always shows the latest
-  saved version, no login. It has the same 3D view as the admin page (see below),
+  saved version, no login. The header shows **Draft**, or **Final** with the date
+  it was marked (no name). It has the same 3D view as the admin page (see below),
   with sock photos off to start. The token is 24 random bytes. Regenerate
   invalidates the old link. The public page shows no names and no notes beyond
   the fixture and SKU names it already lists. Path is allowed in `proxy.ts`.

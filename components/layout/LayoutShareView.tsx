@@ -69,6 +69,7 @@ export function LayoutShareView({ token }: { token: string }) {
             {formatMYDate(data.event.start_date)}{data.event.end_date && data.event.end_date !== data.event.start_date ? ` – ${formatMYDate(data.event.end_date)}` : ''}
             {' · '}{out.formula.event_days} day{out.formula.event_days === 1 ? '' : 's'}
             {' · '}<span className={cn('rounded px-1.5 py-0.5 font-semibold', data.status === 'final' ? 'bg-[#0A0A0A] text-[#FFD700]' : 'bg-gray-200 text-gray-800')}>{data.status === 'final' ? 'Final' : 'Draft'}</span>
+            {data.status === 'final' && data.final_at ? ` marked ${formatMYDate(data.final_at)}` : ''}
             {' · '}version {data.version}{data.updated_at ? `, updated ${when(data.updated_at)}` : ''}
           </p>
         </header>
