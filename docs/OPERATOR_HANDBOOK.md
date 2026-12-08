@@ -1300,10 +1300,10 @@ and types go on each, and the stock list that comes out of it.
   signature; it now decides "after final" from `final_at` under the row lock and
   refuses a final-layout save without a reason: `layout_reason_required`) and adds
   `event_layout_set_final` (mark/unmark in one transaction with a base-version
-  check, plus one change-log line). **Not applied.** Apply it before deploying the
-  mark-final code: the layout queries select `final_at`, so until it is applied the
-  layout page, the event page's Layout card and the share page cannot load.
-  Existing layouts start as Draft.
+  check, plus one change-log line). **Applied** on XCMS (`mhdyurnrmpjxsjbhbxrp`)
+  via the Supabase connector before the code was merged (PR #67, 2026-12-08). Do
+  not apply it again. The layout queries select `final_at`, so the code depends on
+  it. Existing layouts started as Draft.
 - **Units:** booth and fixtures in m, ft, cm or grid squares. Grid cell size
   in m, ft or cm. Cells = ceil(size ÷ cell size), so a 7 m booth on 0.5 m
   cells is 14×14. Each side is capped at 120 cells.
