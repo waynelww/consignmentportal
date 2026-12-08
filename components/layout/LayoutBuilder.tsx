@@ -684,9 +684,7 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
             <span className={cn('rounded-full px-2.5 py-1 font-semibold', view.status === 'final' ? 'bg-[#0A0A0A] text-[#FFD700]' : 'bg-gray-100 text-gray-700')}>
               {view.status === 'final' ? 'Final' : 'Draft'}
             </span>
-            <span className="text-gray-500">
-              {view.status === 'final' ? 'Final since ' : 'Becomes Final on '}{view.final_from}
-            </span>
+            {view.status === 'final' && <span className="text-gray-500">Saves need a reason</span>}
             <span className="text-gray-400">· version {savedVersion}</span>
             {dirty && <span className="font-semibold text-amber-700">Unsaved changes</span>}
           </div>

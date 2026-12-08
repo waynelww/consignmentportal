@@ -21,7 +21,7 @@ export function ChangedAfterFinalBanner({ view }: { view: AdminLayoutView }) {
   return (
     <div className="rounded-xl border border-amber-300 bg-amber-50 p-4">
       <p className="text-sm font-semibold text-amber-900">Changed after final</p>
-      <p className="text-[11px] text-amber-800 mb-2">These changes were made after the layout became Final. Each one has the reason given.</p>
+      <p className="text-[11px] text-amber-800 mb-2">These changes were made after the layout was marked final. Each one has the reason given.</p>
       <ul className="space-y-1.5 text-xs text-amber-950">
         {view.changes_after_final.map((c, i) => (
           <li key={`${c.changed_at}-${i}`} className="flex flex-wrap gap-x-2">
@@ -158,7 +158,7 @@ export function LayoutHistory({ view, eventId, onChanged }: { view: AdminLayoutV
 
       <section className="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
         <h3 className="text-sm font-semibold text-gray-900">Change log</h3>
-        <p className="text-[11px] text-gray-500 mb-3">Who changed what, and when. Last-minute changes are marked.</p>
+        <p className="text-[11px] text-gray-500 mb-3">Who changed what, and when. Last-minute changes (saved while the layout was final) are marked.</p>
         {view.changes.length === 0 ? (
           <p className="text-xs text-gray-400 py-4">No changes yet.</p>
         ) : (
@@ -173,7 +173,10 @@ export function LayoutHistory({ view, eventId, onChanged }: { view: AdminLayoutV
             ))}
           </ul>
         )}
-        <p className="mt-2 text-[10px] text-gray-400">Final from {formatMYDate(view.final_from)} (Malaysia time).</p>
+        <p className="mt-2 text-[10px] text-gray-400">
+          {view.final ? `Marked final ${when(view.final.at)}${view.final.by_name ? ` by ${view.final.by_name}` : ''} (Malaysia time).` : 'Draft: not marked final.'}
+          {' '}Marking and unmarking final are listed here too.
+        </p>
       </section>
     </div>
   )

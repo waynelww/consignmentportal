@@ -10,7 +10,8 @@ import { cn } from '@/lib/utils'
 
 interface Summary {
   status: 'draft' | 'final'
-  final_from: string
+  final: { at: string; by_name: string | null } | null
+  final_reminder: 'tomorrow' | 'started' | null
   layout: { version: number; updated_at: string | null }
   changes_after_final: unknown[]
   outputs: { totals: { total: number }; fixtures: { used: number }[] }
@@ -44,9 +45,17 @@ export function LayoutSummaryCard({ eventId }: { eventId: string }) {
           <span className={cn('rounded-full px-2.5 py-1 font-semibold', s.status === 'final' ? 'bg-[#0A0A0A] text-[#FFD700]' : 'bg-gray-100 text-gray-700')}>
             {s.status === 'final' ? 'Final' : 'Draft'}
           </span>
+          {s.final && (
+            <span className="text-gray-500">marked {new Date(s.final.at).toLocaleDateString('en-MY', { timeZone: 'Asia/Kuala_Lumpur', day: 'numeric', month: 'short', year: 'numeric' })}{s.final.by_name ? ` by ${s.final.by_name}` : ''} ·</span>
+          )}
           <span className="text-gray-500">version {s.layout.version} · {s.outputs.fixtures.reduce((n, f) => n + f.used, 0)} fixtures placed · {s.outputs.totals.total} pairs to bring</span>
           {s.changes_after_final.length > 0 && (
             <span className="rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-900">{s.changes_after_final.length} changed after final</span>
+          )}
+          {s.final_reminder && (
+            <span className="w-full rounded bg-yellow-50 border border-yellow-300 px-2 py-1 text-yellow-900">
+              {s.final_reminder === 'tomorrow' ? 'Event starts tomorrow — mark the layout as final when it\u2019s agreed.' : 'Event has started — mark the layout as final when it\u2019s agreed.'}
+            </span>
           )}
         </div>
       )}

@@ -33,7 +33,10 @@ export interface AdminLayoutView {
   event: { id: string; name: string; start_date: string; end_date: string | null; status: 'active' | 'closed' }
   today: string
   status: 'draft' | 'final'
-  final_from: string
+  /** Who marked the layout final, and when (ISO). null = Draft. */
+  final: { at: string; by_name: string | null } | null
+  /** Yellow "mark it final" note from 1 day before the start until the last day, while Draft. */
+  final_reminder: 'tomorrow' | 'started' | null
   layout: { version: number; content: LayoutContent; updated_at: string | null; updated_by_name: string | null }
   fixtures: FixtureDef[]
   colours: ColourOption[]
@@ -49,6 +52,8 @@ export interface AdminLayoutView {
 export interface PublicLayoutView {
   event: { name: string; start_date: string; end_date: string | null }
   status: 'draft' | 'final'
+  /** When it was marked final (ISO), or null while Draft. */
+  final_at: string | null
   version: number
   updated_at: string
   content: LayoutContent
