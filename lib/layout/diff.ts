@@ -12,6 +12,8 @@ export interface DiffNames {
   colourLabel: (productId: string) => string
   /** Part name for the extras lines. Optional: without it the lines say "a part". */
   partName?: (partId: string) => string
+  /** Pairs one hook holds for this colour on this rack (for "(30 pairs)"). Optional. */
+  pairsPerHook?: (productId: string, item: PlacedFixture) => number
 }
 
 const fmt = (n: number) => (Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2))))
@@ -26,9 +28,11 @@ function listDiff(before: string[], after: string[]): { added: string[]; removed
   return { added: after.filter((x) => !b.has(x)), removed: before.filter((x) => !a.has(x)) }
 }
 
-function fixtureLines(prev: PlacedFixture, next: PlacedFixture, names: DiffNames): string[] {
+function fixtureLines(prev: PlacedFixture, next: PlacedFixture, names: DiffNames, copyLabel: string): string[] {
   const name = names.fixtureName(next.fixture_id)
   const out: string[] = []
+  // A pegboard rack is counted in hooks (both sides are converted before the diff, see rack-hooks.ts).
+  const hookMode = next.hooks !== undefined || prev.hooks !== undefined
   if (prev.x !== next.x || prev.y !== next.y) {
     out.push(`${name}: moved from (${prev.x}, ${prev.y}) to (${next.x}, ${next.y})`)
   }
@@ -43,14 +47,27 @@ function fixtureLines(prev: PlacedFixture, next: PlacedFixture, names: DiffNames
   if (colours.added.length) out.push(`${name}: colours added ${colours.added.map(names.colourLabel).join(', ')}`)
   if (colours.removed.length) out.push(`${name}: colours removed ${colours.removed.map(names.colourLabel).join(', ')}`)
 
-  if (prev.auto_pairs !== next.auto_pairs) {
-    out.push(`${name}: pairs set to ${next.auto_pairs ? 'automatic split' : 'typed by hand'}`)
-  }
-  for (const pid of next.product_ids) {
-    const before = prev.pairs[pid]
-    const after = next.pairs[pid]
-    if (before !== after && !next.auto_pairs) {
-      out.push(`${name}: pairs for ${names.colourLabel(pid)} ${before ?? 0} → ${after ?? 0}`)
+  if (hookMode) {
+    // Hooks per colour on the rack, with the pairs they now hold. Only colours already on the rack.
+    for (const pid of next.product_ids) {
+      if (!prev.product_ids.includes(pid)) continue
+      const before = prev.hooks?.[pid] ?? 0
+      const after = next.hooks?.[pid] ?? 0
+      if (before === after) continue
+      const rate = names.pairsPerHook?.(pid, next)
+      const pairs = rate === undefined ? '' : ` (${after * rate} pairs)`
+      out.push(`${copyLabel}: ${names.colourLabel(pid)} ${before} → ${after} hooks${pairs}`)
+    }
+  } else {
+    if (prev.auto_pairs !== next.auto_pairs) {
+      out.push(`${name}: pairs set to ${next.auto_pairs ? 'automatic split' : 'typed by hand'}`)
+    }
+    for (const pid of next.product_ids) {
+      const before = prev.pairs?.[pid]
+      const after = next.pairs?.[pid]
+      if (before !== after && !next.auto_pairs) {
+        out.push(`${name}: pairs for ${names.colourLabel(pid)} ${before ?? 0} → ${after ?? 0}`)
+      }
     }
   }
   // Board choice: only for a colour that was already on the fixture (a new colour's line says it was added).
@@ -108,6 +125,12 @@ function extrasLines(prev: LayoutExtra[], next: LayoutExtra[], names: DiffNames)
   return out
 }
 
+/** "Regular rack 1": the fixture's name and this placed copy's number (in the order placed). */
+function copyLabel(item: PlacedFixture, items: PlacedFixture[], names: DiffNames): string {
+  const copies = items.filter((i) => i.fixture_id === item.fixture_id)
+  return `${names.fixtureName(item.fixture_id)} ${copies.indexOf(item) + 1}`
+}
+
 /** Human change lines between two layouts. Empty when nothing changed. */
 export function diffLayout(prev: LayoutContent | null, next: LayoutContent, names: DiffNames): string[] {
   const out: string[] = []
@@ -141,7 +164,7 @@ export function diffLayout(prev: LayoutContent | null, next: LayoutContent, name
       if (item.types.length) out.push(`${names.fixtureName(item.fixture_id)}: product types ${typeList(item.types)}`)
       continue
     }
-    out.push(...fixtureLines(before, item, names))
+    out.push(...fixtureLines(before, item, names, copyLabel(item, next.items, names)))
   }
   for (const item of base.items) {
     if (!nextItems.has(item.id)) out.push(`Removed ${names.fixtureName(item.fixture_id)}`)

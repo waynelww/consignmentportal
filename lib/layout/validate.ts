@@ -28,8 +28,11 @@ const PlacedSchema = z.object({
   rotation: z.union([z.literal(0), z.literal(90)]),
   types: z.array(z.enum(PRODUCT_TYPES)).max(PRODUCT_TYPES.length),
   product_ids: z.array(z.string().min(1).max(64)).max(200),
-  auto_pairs: z.boolean(),
-  pairs: z.record(z.string().max(64), z.number().int().min(0).max(100000)),
+  // Pegboard racks save `hooks` (whole hooks per colour). `auto_pairs` and `pairs` are for older
+  // layouts and non-pegboard fixtures only (see rack-hooks.ts).
+  auto_pairs: z.boolean().optional(),
+  pairs: z.record(z.string().max(64), z.number().int().min(0).max(100000)).optional(),
+  hooks: z.record(z.string().max(64), z.number().int().min(0).max(1000)).optional(),
   patches: z.boolean(),
   hooks_per_board: z.union([z.literal(6), z.literal(7)]).nullable().optional(),
   hook_type: z.enum(HOOK_TYPES).nullable().optional(),

@@ -8,8 +8,9 @@
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react'
 import { cn } from '@/lib/utils'
 import { gridSize, rectOf } from '@/lib/layout/geometry'
-import { pairsFor } from '@/lib/layout/outputs'
-import type { PlacedFixture } from '@/lib/layout/types'
+import { planPairsFor } from '@/lib/layout/outputs'
+import { DEFAULT_HOOK_PAIRS, layoutHooks, type HookPairs } from '@/lib/layout/hooks'
+import type { LayoutContent, RecipeLine } from '@/lib/layout/types'
 
 export interface CanvasItem {
   id: string
@@ -153,9 +154,11 @@ export function LayoutCanvas({ grid, cell, boardRef, items, zones, ghost, readOn
 
 /** Canvas items and zones for a saved layout (history and share views). Read-only data, no drag state. */
 export function canvasDataFor(
-  content: { items: { id: string; fixture_id: string; x: number; y: number; rotation: 0 | 90; product_ids: string[]; patches: boolean; auto_pairs: boolean; pairs: Record<string, number> }[]; zones: { id: string; label: string; x: number; y: number; w: number; h: number }[]; booth: { width: number; depth: number; unit: 'm' | 'ft' | 'cm' | 'cells' }; cell: { size: number; unit: 'm' | 'ft' | 'cm' }; },
-  defs: Map<string, { id: string; name: string; width: number; depth: number; unit: 'm' | 'ft' | 'cm' | 'cells'; display_capacity: number; color: string | null; photo_url: string | null }>,
+  content: LayoutContent,
+  defs: Map<string, { id: string; name: string; width: number; depth: number; unit: 'm' | 'ft' | 'cm' | 'cells'; display_capacity: number; recipe?: RecipeLine[]; color: string | null; photo_url: string | null }>,
   selectedId: string | null = null,
+  hookPairs: HookPairs = DEFAULT_HOOK_PAIRS,
+  categoryOf: (pid: string) => string = () => 'other',
 ): { grid: { w: number; h: number }; items: CanvasItem[]; zones: CanvasZone[] } {
   const grid = gridSize(content)
   const items: CanvasItem[] = []
@@ -163,7 +166,7 @@ export function canvasDataFor(
     const def = defs.get(it.fixture_id)
     if (!def) continue
     const r = rectOf(it, def, content.cell)
-    const pairs = Object.values(pairsFor(it as PlacedFixture, def)).reduce((s, n) => s + n, 0)
+    const pairs = Object.values(planPairsFor(it, def, layoutHooks(content), hookPairs, categoryOf)).reduce((s, n) => s + n, 0)
     items.push({ id: it.id, x: r.x, y: r.y, w: r.w, h: r.h, name: def.name, color: def.color, photo_url: def.photo_url, pairs, colours: it.product_ids.length, patches: it.patches, selected: it.id === selectedId })
   }
   const zones: CanvasZone[] = content.zones.map((z) => ({ id: z.id, label: z.label, x: z.x, y: z.y, w: z.w, h: z.h, selected: z.id === selectedId }))

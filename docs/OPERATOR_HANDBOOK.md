@@ -1328,8 +1328,9 @@ and types go on each, and the stock list that comes out of it.
   is not practical.
 - **Product types and colours:** each fixture takes types (ankle, half, crew,
   no-show, kids, muslimah, design) and SKUs. Pairs per colour default to the
-  fixture's display capacity ÷ colours; you can override them. Patches are
-  listed, not counted. Collab products are excluded.
+  fixture's display capacity ÷ colours; you can override them. On a pegboard rack
+  colours get hooks instead (see "Hooks per colour"). Patches are listed, not
+  counted. Collab products are excluded.
 - **Event page card:** the Layout card shows Draft/Final (with the date and who
   marked it), version, fixtures, pairs, the "changed after final" count and the
   yellow reminder.
@@ -1499,24 +1500,38 @@ changes those.
   layout default.
 - **Hooks needed** = pegboard panels × hooks per board, counted as **Hook – medium**
   or **Hook – short** on the Parts list.
-- **Boards and colours** (pegboard racks, inspector "Pairs per colour"): each colour
-  has a **Board** choice: Any board, or Board 1 (top) to the rack's panel count (the
-  recipe's pegboard qty; 4 or 3 with no recipe). Stored per placed fixture in the layout
-  content (`boards`, colour id → board). Older layouts with no choice load as Any board.
-  No migration. In 3D a pinned colour fills its board's hooks, left to right; Any-board
-  colours fill the hooks left over from the top board. A colour shows on
-  ceil(pairs ÷ pairs per hook) hooks, and every other hook is empty. A board that
-  cannot hold its chosen pairs shows a warning on the line (e.g. "Board 2 holds 42
-  pairs, 48 chosen"); saving is still allowed and 3D shows only what fits. A board
-  change is a change-log line. Boards never change the Outputs or CSV totals. Code:
-  `lib/layout/boards.ts` (`allocateHooks`), `npx tsx scripts/test-layout-boards.ts`.
-- **Pairs per hook**: Medium → 6 for crew and half, 8 for ankle. Short → 5 for
-  everything. Other product types on a Medium hook use the crew/half value (6); this
-  is an assumption, change it in the code if the team wants otherwise.
-- **Display pairs for a pegboard rack** = its hooks split evenly over its colours,
-  each colour's share × pairs per hook for its type. Shown on Outputs as, for
-  example, "Regular rack: 4 panels × 6 hooks × 6 pairs = 144". Fixtures without a
-  recipe keep using `display_capacity` (for example the Table).
+- **Hooks per colour** (pegboard racks, inspector "Hooks per colour"): each colour on a
+  rack gets whole hooks, typed with − / input / +, or shared out with **Use automatic
+  split**. Pairs are read-only: **pairs = hooks × pairs per hook** for the colour's type
+  (Medium: 8 for ankle, 6 for crew, half and other types; Short: 5 for all). Saved in the
+  layout content as `hooks` (colour id → hooks). No migration.
+- **Limits:** the hooks given out never go over the rack (panels × hooks per board), or over
+  a board for colours pinned to it. The + button and the input stop at the limit and say why
+  ("No free hooks: 24 / 24 used on this rack", "Board 2 is full: 6 / 6 hooks"). A new colour
+  takes 1 hook if the rack has one free, otherwise 0 with the note "No free hooks: take hooks
+  from another colour". The header shows "Hooks used 17 / 24 · 112 pairs" and, when boards
+  are pinned, one line per board ("Board 2: 5 / 6 hooks").
+- **Boards** (Board 1 = top): a colour is pinned to a board or left on Any board. The picker
+  greys out a board that cannot take the colour's hooks. Any-board colours fill the free
+  hooks from the top board down. Board choices never change the stock totals.
+- **Use automatic split:** the rack's hooks are shared evenly between the chosen colours,
+  leftover hooks to the first colours in order, whole hooks only. A colour pinned to a board
+  is capped by that board, and the hooks it cannot take go to the Any-board colours.
+- **Older layouts (pairs only):** on load, each pegboard rack is converted to hooks =
+  ceil(pairs ÷ pairs per hook), capped to what fits. A typed rack shows "Converted from typed
+  pairs; check hooks." until the layout is saved. Converting is not a change until saved, and
+  the change log does not count it. Automatic-split racks convert without the note.
+- **History:** a hook change is a change-log line, e.g. "Regular rack 1: Kids Aqua Blue
+  3 → 5 hooks (30 pairs)". A board change reads "Regular rack: … on Any board → Board 2".
+- **Display pairs for a pegboard rack** (Outputs, CSV, 3D view, Load stock list) = its hooks ×
+  pairs per hook. Outputs shows, for example, "Regular rack: 4 panels × 6 hooks = 24 hooks,
+  7 given out → 52 pairs". Backup is still added on top.
+- **Unchanged:** racks without a pegboard recipe, tables and boxes keep their current
+  behaviour (display capacity, typed or automatic pairs). The Parts list still counts
+  Hook – medium/short from panels × hooks per board, not from the hooks given out.
+- Code: `lib/layout/rack-hooks.ts` (limits, split, conversion; pure), `lib/layout/hooks.ts`
+  (pairs per hook), `lib/layout/boards.ts` (3D placement), `components/layout/RackHookEditor.tsx`
+  (inspector). Tests: `npx tsx scripts/test-layout-hooks.ts` and `npx tsx scripts/test-layout-boards.ts`.
 
 ### Extras and the Parts list
 

@@ -138,7 +138,7 @@ export function LayoutOutputs({ view }: { view: AdminLayoutView }) {
             </span>
           </div>
           <div className="mt-2 mb-3 rounded-lg bg-gray-50 p-3 text-[11px] text-gray-700 space-y-1">
-            <p><strong>Display</strong> = pairs per colour, summed over every fixture that carries the colour. Size does not change display.</p>
+            <p><strong>Display</strong> = pairs per colour, summed over every fixture that carries the colour. On a pegboard rack, pairs = hooks × pairs per hook. Size does not change display.</p>
             <p><strong>Backup</strong> = pairs per day × event days × backup multiplier, rounded up.</p>
             <p>Pairs per day = pairs sold at past events ÷ the event days they cover, scaled to this event&apos;s size. A colour with no history uses the average for its type.</p>
             <p className="font-semibold text-gray-800">Backup method: {out.formula.size_method.text}</p>

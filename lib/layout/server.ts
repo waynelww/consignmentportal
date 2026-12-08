@@ -6,13 +6,14 @@ import { randomBytes } from 'node:crypto'
 import { createServiceClient } from '@/lib/supabase/server'
 import { buildOutputs, type LayoutOutputs, type OutputProduct, type PosHistory } from './outputs'
 import { diffLayout } from './diff'
+import { materialiseHooks } from './rack-hooks'
 import { checkLayoutGeometry, isLayoutColour } from './validate'
 import { eventDays, layoutStatus, finalReminder, changesSinceFinal, mytToday } from './status'
 import { DEFAULT_LAYOUT_CONTENT, type Accessory, type FixtureDef, type LayoutContent, type LayoutUnit } from './types'
 import { cellSizeMetres } from './geometry'
 import { loadParts, loadHookPairs, loadRecipes } from './parts-server'
 import { buildChecklist, type ChecklistView } from './pack-server'
-import { layoutHooks } from './hooks'
+import { itemHooks, layoutHooks, pairsPerHook } from './hooks'
 import type { PartDef } from './parts'
 import type { PartsList } from './parts-list'
 import { buildPartsList } from './parts-list'
@@ -315,13 +316,15 @@ export async function saveLayout(svc: Svc, input: SaveInput): Promise<SaveResult
   const event = await loadEvent(svc, input.eventId)
   if (!event) throw new LayoutError(404, 'Event not found')
 
-  const [fixtures, colours, row] = await Promise.all([
+  const [fixtures, colours, row, hookPairs] = await Promise.all([
     loadFixtures(svc),
     loadColours(svc),
     loadLayoutRow(svc, input.eventId),
+    loadHookPairs(svc),
   ])
   const fixtureById = new Map(fixtures.map((f) => [f.id, f]))
   const colourById = new Map(colours.map((c) => [c.id, c]))
+  const categoryOf = (pid: string) => colourById.get(pid)?.category ?? 'other'
 
   const badColour = input.content.items
     .flatMap((i) => i.product_ids)
@@ -346,11 +349,15 @@ export async function saveLayout(svc: Svc, input: SaveInput): Promise<SaveResult
     throw new LayoutError(400, 'This layout is Final. Say briefly why it changed (at least 3 letters).')
   }
 
-  const prev = row && row.version > 0 ? row.content : null
-  const lines = diffLayout(prev, input.content, {
+  // Both sides count pegboard racks in hooks, so an older layout converted on read is not a change.
+  const prev = row && row.version > 0 ? materialiseHooks(row.content, fixtureById, hookPairs, categoryOf).content : null
+  const next = materialiseHooks(input.content, fixtureById, hookPairs, categoryOf).content
+  const layoutHookDefaults = layoutHooks(next)
+  const lines = diffLayout(prev, next, {
     fixtureName: (id) => fixtureById.get(id)?.name ?? 'A fixture',
     colourLabel: (id) => colourById.get(id)?.sku ?? 'a colour',
     partName: (id) => partById.get(id)?.name ?? 'A removed part',
+    pairsPerHook: (pid, item) => pairsPerHook(itemHooks(item, layoutHookDefaults).type, categoryOf(pid), hookPairs),
   })
   if (lines.length === 0) {
     return { changed: false, version: row?.version ?? 0, lines, after_final: afterFinal }
