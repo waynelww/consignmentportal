@@ -73,7 +73,7 @@ export interface PublicRecipeLine {
 
 /** Public share page data (GET /api/layout-view/[token]). No internal notes, no names. */
 export interface PublicLayoutView {
-  event: { name: string; start_date: string; end_date: string | null }
+  event: { name: string; start_date: string; end_date: string | null; event_size: EventSize }
   status: 'draft' | 'final'
   /** When it was marked final (ISO), or null while Draft. */
   final_at: string | null
@@ -94,7 +94,7 @@ export interface PublicLayoutView {
     stand_runs: { text: string }[]
   }
   /** Checklist for the share page: counts and progress only (no owned stock, no names of who typed). */
-  checklist: Omit<ChecklistView, 'history' | 'losses'> & { losses: { confirmed: []; outstanding_lines: 0; outstanding_qty: 0 }; history: [] }
+  checklist: Omit<ChecklistView, 'history' | 'losses'> & { losses: { confirmed: never[]; outstanding_lines: 0; outstanding_qty: 0 }; history: never[] }
   /** Stage keys, for the share page's buttons. */
   stage_keys: PackStage[]
 }

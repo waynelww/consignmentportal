@@ -8,7 +8,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Check, Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { PACK_STAGE_LABELS, type PackStage } from '@/lib/layout/pack'
+import { PACK_STAGE_LABELS, stageKeysOrDefault, type PackStage } from '@/lib/layout/pack'
 import { PART_VARIANT_LABELS } from '@/lib/layout/parts'
 import type { PublicLayoutView } from '@/lib/layout/view-types'
 import { checklistWhen, getJson, postJson } from '@/lib/layout/checklist-format'
@@ -41,7 +41,9 @@ export function isValidSetupName(n: string): boolean {
   return t.length >= 1 && t.length <= 40 && /\p{L}/u.test(t)
 }
 
-export function ShareChecklist({ token, initial, stageKeys }: { token: string; initial: Checklist; stageKeys: PackStage[] }) {
+export function ShareChecklist({ token, initial, stageKeys: stageKeysProp }: { token: string; initial: Checklist; stageKeys?: PackStage[] }) {
+  // Older responses have no stage_keys: fall back to all three stages instead of crashing.
+  const stageKeys = stageKeysOrDefault(stageKeysProp)
   const [cl, setCl] = useState<Checklist>(initial)
   const [name, setName] = useState<string | null>(null)
   const [nameReady, setNameReady] = useState(false)

@@ -13,6 +13,8 @@ import { DEFAULT_LAYOUT_CONTENT, type Accessory, type FixtureDef, type LayoutCon
 import { cellSizeMetres } from './geometry'
 import { loadParts, loadHookPairs, loadRecipes } from './parts-server'
 import { buildChecklist, type ChecklistView } from './pack-server'
+import { packStageKeys } from './pack'
+import type { PublicLayoutView } from './view-types'
 import { itemHooks, layoutHooks, pairsPerHook } from './hooks'
 import type { PartDef } from './parts'
 import type { PartsList } from './parts-list'
@@ -265,7 +267,7 @@ export async function buildAdminView(svc: Svc, event: EventRow) {
 }
 
 /** The checklist as the share page may see it: counts and progress, never who typed them or owned stock. */
-export function publicChecklist(c: ChecklistView) {
+export function publicChecklist(c: ChecklistView): PublicLayoutView['checklist'] {
   const strip = <T extends { by: string | null }>(x: T | null): Omit<T, 'by'> & { by: null } | null => (x ? { ...x, by: null } : null)
   return {
     ...c,
@@ -274,6 +276,7 @@ export function publicChecklist(c: ChecklistView) {
       part_id: l.part_id,
       name: l.name,
       size_variant: l.size_variant,
+      kind: l.kind,
       needed: l.needed,
       counts: {
         packed_office: strip(l.counts.packed_office),
@@ -434,7 +437,7 @@ export async function loadVersion(svc: Svc, eventId: string, versionNo: number) 
  * latest version, the two lists and the changes after Final. No names of
  * people and no internal ids beyond what the picture needs.
  */
-export async function buildPublicView(svc: Svc, token: string) {
+export async function buildPublicView(svc: Svc, token: string): Promise<PublicLayoutView | null> {
   const { data, error } = await svc.from('event_layouts')
     .select('event_id, content, version, updated_at, final_at')
     .eq('share_token', token)
@@ -492,6 +495,7 @@ export async function buildPublicView(svc: Svc, token: string) {
     changes_after_final: changesSinceFinal(changes, layout.final_at).map((c) => ({
       version_no: c.version_no, description: c.description, reason: c.reason, changed_at: c.changed_at,
     })),
+    stage_keys: packStageKeys(),
   }
 }
 
