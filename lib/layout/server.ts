@@ -16,6 +16,8 @@ import { layoutHooks } from './hooks'
 import type { PartDef } from './parts'
 import type { PartsList } from './parts-list'
 import { buildPartsList } from './parts-list'
+import { isEventSize, type EventSize } from './event-size'
+import { loadPastEvents, loadSizeChanges, loadSizeSettings } from './event-size-server'
 
 type Svc = Awaited<ReturnType<typeof createServiceClient>>
 
@@ -25,6 +27,7 @@ export interface EventRow {
   start_date: string
   end_date: string | null
   status: 'active' | 'closed'
+  event_size: EventSize
 }
 
 export interface LayoutRow {
@@ -60,9 +63,11 @@ async function fetchAll<T>(page: (from: number, to: number) => PromiseLike<{ dat
 }
 
 export async function loadEvent(svc: Svc, eventId: string): Promise<EventRow | null> {
-  const { data, error } = await svc.from('events').select('id, name, start_date, end_date, status').eq('id', eventId).maybeSingle()
+  const { data, error } = await svc.from('events').select('id, name, start_date, end_date, status, event_size').eq('id', eventId).maybeSingle()
   if (error) throw new Error(error.message)
-  return (data as EventRow | null) ?? null
+  if (!data) return null
+  const row = data as Omit<EventRow, 'event_size'> & { event_size: string | null }
+  return { ...row, event_size: isEventSize(row.event_size) ? row.event_size : 'medium' }
 }
 
 export async function loadFixtures(svc: Svc): Promise<FixtureDef[]> {
@@ -110,18 +115,12 @@ export async function loadColours(svc: Svc): Promise<OutputProduct[]> {
     .map((p) => ({ id: p.id, sku: p.sku, name: p.name, image_url: p.image_url, category: p.category as string }))
 }
 
-/** Pairs per colour at past events (closed, or ended before today MYT; voided sales excluded), from SQL. */
+/**
+ * Past events with POS sales, each with its size, days and pairs per colour
+ * (closed, or ended before today MYT; voided sales excluded), from SQL.
+ */
 export async function loadPosHistory(svc: Svc, eventId: string): Promise<PosHistory> {
-  const { data, error } = await svc.rpc('event_layout_pos_history', { p_exclude_event: eventId })
-  if (error) throw new Error(error.message)
-  const rows = (data ?? []) as { product_id: string; sku: string; name: string; category: string; pairs: number; past_event_days: number }[]
-  const past = rows.length ? Number(rows[0].past_event_days) : 0
-  return {
-    past_event_days: past,
-    rows: rows
-      .filter((r) => isLayoutColour({ sku: r.sku, name: r.name, category: r.category, is_active: true }))
-      .map((r) => ({ product_id: r.product_id, category: r.category, pairs: Number(r.pairs) })),
-  }
+  return { events: await loadPastEvents(svc, eventId) }
 }
 
 export async function loadLayoutRow(svc: Svc, eventId: string): Promise<LayoutRow | null> {
@@ -145,7 +144,8 @@ async function nameMap(svc: Svc, ids: string[]): Promise<Map<string, string>> {
 }
 
 export interface ChangeLine {
-  version_no: number
+  /** Null for an event size change (it is not a layout version). */
+  version_no: number | null
   description: string
   after_final: boolean
   reason: string | null
@@ -173,13 +173,22 @@ async function loadChanges(svc: Svc, eventId: string, limit: number): Promise<Ch
   }))
 }
 
+/** Layout change lines and event size changes together, newest first (the size lines have no version). */
+async function loadAllChanges(svc: Svc, eventId: string, limit: number): Promise<ChangeLine[]> {
+  const [layoutLines, sizeLines] = await Promise.all([loadChanges(svc, eventId, limit), loadSizeChanges(svc, eventId, limit)])
+  return [...layoutLines, ...sizeLines]
+    .sort((a, b) => Date.parse(b.changed_at) - Date.parse(a.changed_at))
+    .slice(0, limit)
+}
+
 /** Everything the layout page shows for one event (admin view, token included). */
 export async function buildAdminView(svc: Svc, event: EventRow) {
   const today = mytToday()
-  const [fixtures, colours, history, row, versions, changes, parts, hookPairs] = await Promise.all([
+  const [fixtures, colours, history, sizeSettings, row, versions, changes, parts, hookPairs] = await Promise.all([
     loadFixtures(svc),
     loadColours(svc),
     loadPosHistory(svc, event.id),
+    loadSizeSettings(svc),
     loadLayoutRow(svc, event.id),
     svc.from('event_layout_versions')
       .select('version_no, change_count, after_final, reason, created_at, created_by')
@@ -187,7 +196,7 @@ export async function buildAdminView(svc: Svc, event: EventRow) {
       .order('version_no', { ascending: false })
       .limit(200)
       .then(({ data, error }) => { if (error) throw new Error(error.message); return data ?? [] }),
-    loadChanges(svc, event.id, 300),
+    loadAllChanges(svc, event.id, 300),
     loadParts(svc),
     loadHookPairs(svc),
   ])
@@ -199,6 +208,8 @@ export async function buildAdminView(svc: Svc, event: EventRow) {
     products: colours,
     history,
     eventDays: days,
+    eventSize: event.event_size,
+    sizeSettings,
     hookPairs,
   })
   const { checklist, partsList } = await buildChecklist({
@@ -211,7 +222,7 @@ export async function buildAdminView(svc: Svc, event: EventRow) {
     ...versions.map((v: { created_by: string | null }) => v.created_by ?? ''),
   ])
   return {
-    event: { id: event.id, name: event.name, start_date: event.start_date, end_date: event.end_date, status: event.status },
+    event: { id: event.id, name: event.name, start_date: event.start_date, end_date: event.end_date, status: event.status, event_size: event.event_size },
     today,
     status: layoutStatus(row?.final_at),
     final: row?.final_at ? { at: row.final_at, by_name: row.final_by ? editorNames.get(row.final_by) ?? null : null } : null,
@@ -231,7 +242,10 @@ export async function buildAdminView(svc: Svc, event: EventRow) {
     checklist,
     backup: {
       event_days: days,
-      past_event_days: history.past_event_days,
+      past_event_days: outputs.formula.past_event_days,
+      event_size: event.event_size,
+      size_multiplier: outputs.formula.size_multiplier,
+      size_method: outputs.formula.size_method,
       multiplier: content.backup_multiplier,
       has_history: outputs.formula.has_history,
     },
@@ -424,16 +438,20 @@ export async function buildPublicView(svc: Svc, token: string) {
   const event = await loadEvent(svc, layout.event_id)
   if (!event) return null
 
-  const [fixtures, colours, history, changes, parts, hookPairs] = await Promise.all([
+  const [fixtures, colours, history, sizeSettings, changes, parts, hookPairs] = await Promise.all([
     loadFixtures(svc),
     loadColours(svc),
     loadPosHistory(svc, event.id),
-    loadChanges(svc, event.id, 300),
+    loadSizeSettings(svc),
+    loadAllChanges(svc, event.id, 300),
     loadParts(svc),
     loadHookPairs(svc),
   ])
   const content = layout.version > 0 ? layout.content : DEFAULT_LAYOUT_CONTENT
-  const outputs = buildOutputs({ content, fixtures, products: colours, history, eventDays: eventDays(event.start_date, event.end_date), hookPairs })
+  const outputs = buildOutputs({
+    content, fixtures, products: colours, history, eventDays: eventDays(event.start_date, event.end_date),
+    eventSize: event.event_size, sizeSettings, hookPairs,
+  })
   // The share page sees the checklist without history, names of people who typed a count only as entered, and no owned quantities.
   const { checklist, partsList } = await buildChecklist({
     svc, eventId: event.id, version: layout.version, content, fixtures, parts,
@@ -441,7 +459,7 @@ export async function buildPublicView(svc: Svc, token: string) {
   })
   const partNameById = new Map(parts.map((p) => [p.id, p.name]))
   return {
-    event: { name: event.name, start_date: event.start_date, end_date: event.end_date },
+    event: { name: event.name, start_date: event.start_date, end_date: event.end_date, event_size: event.event_size },
     status: layoutStatus(layout.final_at),
     final_at: layout.final_at,
     version: layout.version,

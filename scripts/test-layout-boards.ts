@@ -272,11 +272,11 @@ test('old layouts with no board choice load as Any board (3D, validation and cha
 
 test('boards never change the stock totals (Outputs add up the same)', () => {
   const products: OutputProduct[] = COLOURS.map((c) => ({ id: c.id, sku: c.sku, name: c.sku, image_url: null, category: c.category ?? 'other' }))
-  const history = { past_event_days: 0, rows: [] }
+  const history = { events: [] }
   const plain = { ...BASE, items: [rackItem({ product_ids: ['a', 'b'], auto_pairs: true })] }
   const boarded = { ...BASE, items: [rackItem({ product_ids: ['a', 'b'], auto_pairs: true, boards: { a: 1, b: 3 } })] }
-  const o1 = buildOutputs({ content: plain, fixtures: [RACK], products, history, eventDays: 2 })
-  const o2 = buildOutputs({ content: boarded, fixtures: [RACK], products, history, eventDays: 2 })
+  const o1 = buildOutputs({ content: plain, fixtures: [RACK], products, history, eventDays: 2, eventSize: 'medium' })
+  const o2 = buildOutputs({ content: boarded, fixtures: [RACK], products, history, eventDays: 2, eventSize: 'medium' })
   assert.deepEqual(o2.totals, o1.totals)
   assert.deepEqual(o2.stock, o1.stock)
 })

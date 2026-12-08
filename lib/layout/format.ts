@@ -1,6 +1,7 @@
 // Event Layout Builder — display helpers and CSV export. Pure.
 import type { LayoutUnit } from './types'
 import type { LayoutOutputs } from './outputs'
+import { EVENT_SIZE_LABELS } from './event-size'
 
 const UNIT_SHORT: Record<LayoutUnit, string> = { m: 'm', ft: 'ft', cm: 'cm', cells: 'squares' }
 
@@ -37,7 +38,10 @@ export function fixturesCsv(out: LayoutOutputs): string {
 
 /** Stock list as CSV: by type and colour, with subtotals and grand total. */
 export function stockCsv(out: LayoutOutputs): string {
-  const rows: (string | number)[][] = [['Type', 'SKU', 'Colour', 'Display qty', 'Backup qty', 'Total to bring', 'Backup basis', 'Pairs per day']]
+  const rows: (string | number)[][] = [
+    ['Event size', EVENT_SIZE_LABELS[out.formula.event_size], out.formula.size_method.text],
+    ['Type', 'SKU', 'Colour', 'Display qty', 'Backup qty', 'Total to bring', 'Backup basis', 'Pairs per day'],
+  ]
   for (const g of out.stock) {
     for (const r of g.rows) {
       rows.push([g.label, r.sku, r.name, r.display, r.backup, r.total, basisLabel(r.basis), Number(r.pairs_per_day.toFixed(2))])

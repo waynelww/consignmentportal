@@ -7,9 +7,11 @@ import type { PartVariant, PartDef } from './parts'
 import type { HookPairs } from './hooks'
 import type { ChecklistView } from './pack-server'
 import type { PackStage } from './pack'
+import type { EventSize } from './event-size'
 
 export interface ChangeLine {
-  version_no: number
+  /** The layout version the line belongs to; null for an event size change (no layout version). */
+  version_no: number | null
   description: string
   after_final: boolean
   reason: string | null
@@ -35,7 +37,7 @@ export interface ColourOption {
 }
 
 export interface AdminLayoutView {
-  event: { id: string; name: string; start_date: string; end_date: string | null; status: 'active' | 'closed' }
+  event: { id: string; name: string; start_date: string; end_date: string | null; status: 'active' | 'closed'; event_size: EventSize }
   today: string
   status: 'draft' | 'final'
   /** Who marked the layout final, and when (ISO). null = Draft. */
@@ -81,7 +83,7 @@ export interface PublicLayoutView {
   fixtures: { id: string; name: string; width: number; depth: number; unit: FixtureDef['unit']; height: number | null; color: string | null; photo_url: string | null; display_capacity: number; style: FixtureStyle; top_image_url: string | null; recipe: PublicRecipeLine[] }[]
   colours: ColourOption[]
   outputs: LayoutOutputs
-  changes_after_final: { version_no: number; description: string; reason: string | null; changed_at: string }[]
+  changes_after_final: { version_no: number | null; description: string; reason: string | null; changed_at: string }[]
   parts: { id: string; name: string }[]
   hooks: { perBoard: HooksPerBoard; type: HookType }
   /** Pairs per hook (settings), for the 3D view's hook placement. */
