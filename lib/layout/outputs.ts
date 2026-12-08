@@ -104,6 +104,14 @@ export function pairsFor(item: PlacedFixture, def: Pick<FixtureDef, 'display_cap
   return out
 }
 
+/**
+ * Pairs a fixture can hold for display. A counter (the Table) holds no sock stock,
+ * so its capacity is always 0, whatever is stored.
+ */
+export function displayCapacityOf(def: Pick<FixtureDef, 'display_capacity' | 'style'>): number {
+  return def.style === 'counter' ? 0 : def.display_capacity
+}
+
 /** Capacity split evenly over the colours (rounded down), for the default shown in the editor. */
 export function defaultPairsEach(capacity: number, colours: number): number {
   return colours > 0 ? Math.floor(capacity / colours) : 0
@@ -164,7 +172,7 @@ export function buildOutputs(input: {
       owned: def.quantity_owned,
       used: 0,
       over: false,
-      capacity: def.display_capacity,
+      capacity: displayCapacityOf(def),
       accessories: [],
       patches_used: 0,
       hooks: null,
@@ -201,7 +209,8 @@ export function buildOutputs(input: {
   const hookedByFixture = new Map<string, PlacedFixture[]>()
   for (const item of content.items) {
     const def = defById.get(item.fixture_id)
-    if (!def) continue
+    // A counter holds no sock stock: it adds no pairs and no colours to the stock list.
+    if (!def || def.style === 'counter') continue
     const hooked = pegboardPanels(def) > 0 && item.auto_pairs
     if (hooked) {
       const list = hookedByFixture.get(def.id) ?? []
@@ -269,7 +278,10 @@ export function buildOutputs(input: {
   }
 
   const colourIds = new Set<string>()
-  for (const item of content.items) for (const pid of item.product_ids) colourIds.add(pid)
+  for (const item of content.items) {
+    if (defById.get(item.fixture_id)?.style === 'counter') continue
+    for (const pid of item.product_ids) colourIds.add(pid)
+  }
 
   const rowsByType = new Map<string, StockRow[]>()
   for (const pid of colourIds) {

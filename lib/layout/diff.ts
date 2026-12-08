@@ -55,6 +55,11 @@ function fixtureLines(prev: PlacedFixture, next: PlacedFixture, names: DiffNames
   if (prev.patches !== next.patches) {
     out.push(`${name}: patches ${next.patches ? 'on' : 'off'}`)
   }
+  const prevPatchMachines = prev.bring_patch_machines !== false
+  const nextPatchMachines = next.bring_patch_machines !== false
+  if (prevPatchMachines !== nextPatchMachines) {
+    out.push(`${name}: bring patch machines ${nextPatchMachines ? 'on' : 'off'}`)
+  }
   const prevPerBoard = prev.hooks_per_board ?? null
   const nextPerBoard = next.hooks_per_board ?? null
   if (prevPerBoard !== nextPerBoard) {

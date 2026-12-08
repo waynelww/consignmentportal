@@ -1,7 +1,7 @@
 // Event Layout Builder — shape of the admin layout page data (GET /api/events/[id]/layout).
 // Types only: safe to import from client components.
 import type { LayoutOutputs } from './outputs'
-import type { FixtureDef, HookType, HooksPerBoard, LayoutContent } from './types'
+import type { FixtureDef, FixtureStyle, HookType, HooksPerBoard, LayoutContent } from './types'
 import type { PartsList } from './parts-list'
 import type { PartVariant, PartDef } from './parts'
 import type { HookPairs } from './hooks'
@@ -66,6 +66,7 @@ export interface PublicRecipeLine {
   part_name: string
   qty: number
   role: 'stand' | 'pegboard' | 'other'
+  optional: boolean
 }
 
 /** Public share page data (GET /api/layout-view/[token]). No internal notes, no names. */
@@ -77,7 +78,7 @@ export interface PublicLayoutView {
   version: number
   updated_at: string
   content: LayoutContent
-  fixtures: { id: string; name: string; width: number; depth: number; unit: FixtureDef['unit']; height: number | null; color: string | null; photo_url: string | null; display_capacity: number; style: 'box' | 'pegboard'; top_image_url: string | null; recipe: PublicRecipeLine[] }[]
+  fixtures: { id: string; name: string; width: number; depth: number; unit: FixtureDef['unit']; height: number | null; color: string | null; photo_url: string | null; display_capacity: number; style: FixtureStyle; top_image_url: string | null; recipe: PublicRecipeLine[] }[]
   colours: ColourOption[]
   outputs: LayoutOutputs
   changes_after_final: { version_no: number; description: string; reason: string | null; changed_at: string }[]

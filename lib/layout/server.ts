@@ -92,7 +92,7 @@ export function toFixtureDef(r: Record<string, unknown>): FixtureDef {
     notes: (r.notes as string | null) ?? null,
     active: r.active !== false,
     accessories: (Array.isArray(r.accessories) ? r.accessories : []) as Accessory[],
-    style: r.style === 'pegboard' ? 'pegboard' : 'box',
+    style: r.style === 'pegboard' ? 'pegboard' : r.style === 'counter' ? 'counter' : 'box',
     top_image_url: (r.top_image_url as string | null) ?? null,
   }
 }
@@ -451,7 +451,7 @@ export async function buildPublicView(svc: Svc, token: string) {
       id: f.id, name: f.name, width: f.width, depth: f.depth, unit: f.unit, height: f.height, color: f.color, photo_url: f.photo_url, display_capacity: f.display_capacity,
       style: f.style ?? 'box',
       top_image_url: f.top_image_url ?? null,
-      recipe: (f.recipe ?? []).map((l) => ({ part_id: l.part_id, part_name: partNameById.get(l.part_id) ?? 'Part', qty: l.qty, role: l.role })),
+      recipe: (f.recipe ?? []).map((l) => ({ part_id: l.part_id, part_name: partNameById.get(l.part_id) ?? 'Part', qty: l.qty, role: l.role, optional: l.optional === true })),
     })),
     parts: parts.map((p) => ({ id: p.id, name: p.name })),
     hooks: layoutHooks(content),

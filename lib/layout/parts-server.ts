@@ -46,6 +46,7 @@ export function toPartDef(r: Record<string, unknown>): PartDef {
     id: String(r.id),
     name: String(r.name),
     size_variant: (r.size_variant as PartDef['size_variant']) ?? 'none',
+    kind: r.kind === 'consumable' ? 'consumable' : 'equipment',
     qty_owned: Number(r.qty_owned ?? 0),
     photo_url: (r.photo_url as string | null) ?? null,
     notes: (r.notes as string | null) ?? null,
@@ -56,7 +57,7 @@ export function toPartDef(r: Record<string, unknown>): PartDef {
 export async function loadParts(svc: Svc): Promise<PartDef[]> {
   const rows = await fetchAll<Record<string, unknown>>((from, to) =>
     svc.from('layout_parts')
-      .select('id, name, size_variant, qty_owned, photo_url, notes, active')
+      .select('id, name, size_variant, kind, qty_owned, photo_url, notes, active')
       .order('name')
       .range(from, to))
   return rows.map(toPartDef)
@@ -64,15 +65,15 @@ export async function loadParts(svc: Svc): Promise<PartDef[]> {
 
 /** Recipe lines of every fixture, keyed by fixture id. */
 export async function loadRecipes(svc: Svc): Promise<Map<string, RecipeLine[]>> {
-  const rows = await fetchAll<{ fixture_id: string; part_id: string; qty: number; role: RecipeRole }>((from, to) =>
+  const rows = await fetchAll<{ fixture_id: string; part_id: string; qty: number; role: RecipeRole; optional: boolean | null }>((from, to) =>
     svc.from('layout_fixture_parts')
-      .select('fixture_id, part_id, qty, role')
+      .select('fixture_id, part_id, qty, role, optional')
       .order('fixture_id')
       .range(from, to))
   const out = new Map<string, RecipeLine[]>()
   for (const r of rows) {
     const list = out.get(r.fixture_id) ?? []
-    list.push({ part_id: r.part_id, qty: Number(r.qty), role: RECIPE_ROLES.includes(r.role) ? r.role : 'other' })
+    list.push({ part_id: r.part_id, qty: Number(r.qty), role: RECIPE_ROLES.includes(r.role) ? r.role : 'other', ...(r.optional ? { optional: true } : {}) })
     out.set(r.fixture_id, list)
   }
   return out
@@ -109,13 +110,14 @@ export async function createPart(svc: Svc, input: PartInput, userId: string): Pr
     .insert({
       name: input.name,
       size_variant: input.size_variant,
+      kind: input.kind,
       photo_url: input.photo_url ?? null,
       notes: input.notes || null,
       active: input.active,
       created_by: userId,
       updated_by: userId,
     })
-    .select('id, name, size_variant, qty_owned, photo_url, notes, active')
+    .select('id, name, size_variant, kind, qty_owned, photo_url, notes, active')
     .single()
   if (error) {
     if (error.message.includes('idx_layout_parts_name') || error.code === '23505') throw new PartsError(409, `"${input.name}" is already in the library.`)
@@ -129,6 +131,7 @@ export async function updatePart(svc: Svc, partId: string, input: PartInput, use
     .update({
       name: input.name,
       size_variant: input.size_variant,
+      kind: input.kind,
       photo_url: input.photo_url ?? null,
       notes: input.notes || null,
       active: input.active,
@@ -217,7 +220,7 @@ export async function loadStarterParts(svc: Svc, userId: string): Promise<{ adde
       continue
     }
     const { error } = await svc.from('layout_parts').insert({
-      name: s.name, size_variant: s.size_variant, qty_owned: 0, active: true, created_by: userId, updated_by: userId,
+      name: s.name, size_variant: s.size_variant, kind: s.kind, notes: s.notes ?? null, qty_owned: 0, active: true, created_by: userId, updated_by: userId,
     })
     if (error && error.code !== '23505') throw new PartsError(500, `Could not add ${s.name}: ${error.message}`)
     if (error) skipped.push(s.name)
@@ -251,6 +254,13 @@ export async function loadStarterRecipes(svc: Svc, userId: string): Promise<Star
       result.skipped.push({ fixture: starter.fixtureName, reason: 'No fixture with this name in the library' })
       continue
     }
+    if (starter.style === 'counter') {
+      // The Table: a counter that holds no sock stock. Its display capacity is always 0.
+      const { error: styleError } = await svc.from('layout_fixtures')
+        .update({ style: 'counter', display_capacity: 0, updated_by: userId, updated_at: new Date().toISOString() })
+        .eq('id', fixture.id)
+      if (styleError) throw new PartsError(500, `Could not set ${fixture.name} to counter: ${styleError.message}`)
+    }
     if ((existing.get(fixture.id) ?? []).length > 0) {
       result.skipped.push({ fixture: fixture.name, reason: 'Already has a recipe (edit it on the fixture)' })
       continue
@@ -267,7 +277,9 @@ export async function loadStarterRecipes(svc: Svc, userId: string): Promise<Star
       continue
     }
     await writeRecipe(svc, fixture.id, resolved.lines)
-    await svc.from('layout_fixtures').update({ style: 'pegboard', updated_by: userId, updated_at: new Date().toISOString() }).eq('id', fixture.id)
+    if (starter.style === 'pegboard') {
+      await svc.from('layout_fixtures').update({ style: 'pegboard', updated_by: userId, updated_at: new Date().toISOString() }).eq('id', fixture.id)
+    }
     result.set.push({ fixture: fixture.name, lines: resolved.lines.length })
   }
   return result
@@ -277,7 +289,7 @@ async function writeRecipe(svc: Svc, fixtureId: string, lines: RecipeLine[]): Pr
   const { error: delError } = await svc.from('layout_fixture_parts').delete().eq('fixture_id', fixtureId)
   if (delError) throw new PartsError(500, `Could not clear the old recipe: ${delError.message}`)
   if (lines.length === 0) return
-  const { error } = await svc.from('layout_fixture_parts').insert(lines.map((l) => ({ fixture_id: fixtureId, part_id: l.part_id, qty: l.qty, role: l.role })))
+  const { error } = await svc.from('layout_fixture_parts').insert(lines.map((l) => ({ fixture_id: fixtureId, part_id: l.part_id, qty: l.qty, role: l.role, optional: l.optional === true })))
   if (error) throw new PartsError(500, `Could not save the recipe: ${error.message}`)
 }
 

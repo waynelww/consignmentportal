@@ -7,6 +7,7 @@
 // A line is done in the first two stages when its count reaches needed. In the
 // third it is done once a returned count has been entered.
 import type { PartsListLine } from './parts-list'
+import type { PartKind } from './parts'
 
 export const PACK_STAGES = ['packed_office', 'set_up_booth', 'packed_back'] as const
 export type PackStage = (typeof PACK_STAGES)[number]
@@ -61,6 +62,21 @@ export function stageProgress(stage: PackStage, lines: Pick<PartsListLine, 'part
 /** Missing or broken for a line: needed − returned (never below 0). Returned = the latest packed_back count, or 0. */
 export function missingFor(needed: number, returned: number | null | undefined): number {
   return Math.max(0, needed - (returned ?? 0))
+}
+
+/**
+ * Consumables (ziplock bags, patches, free socks) are used up at events: they are
+ * checked on all three stages, but a short return is never a loss. Returns null for them.
+ */
+export function missingForKind(kind: PartKind, needed: number, returned: number | null | undefined): number | null {
+  if (kind !== 'equipment') return null
+  return missingFor(needed, returned)
+}
+
+/** Outstanding loss to confirm: needed − returned − already confirmed. Consumables never have one. */
+export function outstandingFor(kind: PartKind, needed: number, returned: number | null | undefined, confirmed: number): number {
+  if (kind !== 'equipment' || returned === null || returned === undefined) return 0
+  return Math.max(0, needed - returned - confirmed)
 }
 
 export interface SnapshotLine {

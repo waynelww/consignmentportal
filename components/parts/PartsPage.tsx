@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { ChevronDown, ChevronUp, Image as ImageIcon, Loader2, Pencil, Plus, Search, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { PART_VARIANTS, PART_VARIANT_LABELS, type PartDef, type PartVariant } from '@/lib/layout/parts'
+import { PART_KINDS, PART_KIND_LABELS, PART_VARIANTS, PART_VARIANT_LABELS, type PartDef, type PartKind, type PartVariant } from '@/lib/layout/parts'
 import { DEFAULT_HOOK_PAIRS, type HookPairs } from '@/lib/layout/hooks'
 
 interface PartAdjustmentRow {
@@ -42,6 +42,7 @@ interface PartForm {
   id: string | null
   name: string
   size_variant: PartVariant
+  kind: PartKind
   photo_url: string | null
   notes: string
   active: boolean
@@ -199,7 +200,7 @@ export function PartsPage() {
           <button type="button" onClick={loadStarter} disabled={starting || !data} className={BUTTON_LIGHT}>
             {starting ? 'Loading…' : 'Load starter parts'}
           </button>
-          <button type="button" onClick={() => setForm({ id: null, name: '', size_variant: 'none', photo_url: null, notes: '', active: true })}
+          <button type="button" onClick={() => setForm({ id: null, name: '', size_variant: 'none', kind: 'equipment', photo_url: null, notes: '', active: true })}
             disabled={!data} className={cn(BUTTON_DARK, 'flex items-center gap-1.5')}>
             <Plus size={14} /> Add part
           </button>
@@ -267,6 +268,7 @@ export function PartsPage() {
                       <p className="truncate text-sm font-semibold text-gray-900">{p.name}</p>
                       <div className="mt-1 flex flex-wrap items-center gap-1.5">
                         <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-semibold', VARIANT_CHIP[p.size_variant])}>{PART_VARIANT_LABELS[p.size_variant]}</span>
+                        {p.kind === 'consumable' && <span className="rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-semibold text-orange-900" title="Used up at events. Never a loss.">Consumable</span>}
                         {!p.active && <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-gray-600">Inactive</span>}
                       </div>
                       {p.notes && <p className="mt-1 line-clamp-2 text-[11px] text-gray-500">{p.notes}</p>}
@@ -275,7 +277,7 @@ export function PartsPage() {
                   <div className="flex flex-1 items-center justify-between gap-2 sm:flex-col sm:items-end sm:justify-between">
                     <p className="text-xs text-gray-600">Owned <span className="text-lg font-bold text-gray-900">{p.qty_owned}</span></p>
                     <div className="flex items-center gap-2">
-                      <button type="button" onClick={() => setForm({ id: p.id, name: p.name, size_variant: p.size_variant, photo_url: p.photo_url, notes: p.notes ?? '', active: p.active })}
+                      <button type="button" onClick={() => setForm({ id: p.id, name: p.name, size_variant: p.size_variant, kind: p.kind, photo_url: p.photo_url, notes: p.notes ?? '', active: p.active })}
                         className="flex min-h-[40px] items-center gap-1 rounded-lg px-3 text-xs font-semibold text-gray-700 hover:bg-gray-100">
                         <Pencil size={12} /> Edit
                       </button>
@@ -416,6 +418,7 @@ function PartFormDialog({ initial, onClose, onSaved }: { initial: PartForm; onCl
     const payload = {
       name: form.name.trim(),
       size_variant: form.size_variant,
+      kind: form.kind,
       photo_url: form.photo_url,
       notes: form.notes.trim() || null,
       active: form.active,
@@ -463,6 +466,20 @@ function PartFormDialog({ initial, onClose, onSaved }: { initial: PartForm; onCl
           ))}
         </div>
         <span className="mt-1 block text-[11px] text-gray-500">Regular and Wide are separate parts, even when the names are close.</span>
+      </div>
+
+      <div>
+        <span className="mb-1 block text-xs font-semibold text-gray-700">Kind</span>
+        <div className="grid grid-cols-2 gap-2">
+          {PART_KINDS.map((k) => (
+            <button key={k} type="button" onClick={() => set('kind', k)} aria-pressed={form.kind === k}
+              className={cn('min-h-[44px] rounded-lg border px-2 text-xs font-semibold',
+                form.kind === k ? 'border-[#0A0A0A] bg-[#0A0A0A] text-[#FFD700]' : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50')}>
+              {PART_KIND_LABELS[k]}
+            </button>
+          ))}
+        </div>
+        <span className="mt-1 block text-[11px] text-gray-500">Consumables are used up at events (ziplock bags, patches, free socks). They stay on the checklist, but a short return is never a loss and Confirm losses never reduces them.</span>
       </div>
 
       <Field label="Photo (optional, up to 4 MB)">

@@ -4,6 +4,9 @@
 import assert from 'node:assert/strict'
 import { STARTER_PARTS, partNameKey, HOOK_PART_NAME, type PartDef } from '../lib/layout/parts'
 import { checkRecipe, resolveStarterLines, starterRecipeFor, STARTER_RECIPES } from '../lib/layout/recipes'
+import { buildOutputs } from '../lib/layout/outputs'
+import { COUNTER, COUNTER_HEIGHT_M, counterHeightMetres, counterPrims, buildCounters, patchMachinesFor } from '../lib/layout/counter-view'
+import { missingForKind, outstandingFor } from '../lib/layout/pack'
 import { findStandRuns, standSides, pegboardGeometry, pegboardSpecFor, rackHeightMetres, totalStands, type RackForRun } from '../lib/layout/racks'
 import { DEFAULT_HOOK_PAIRS, hookPairsFromSettings, layoutHooks, itemHooks, pairsPerHook } from '../lib/layout/hooks'
 import { buildPartsList } from '../lib/layout/parts-list'
@@ -30,6 +33,7 @@ function makeParts(): PartDef[] {
     id: `p${i}`,
     name: p.name,
     size_variant: p.size_variant,
+    kind: p.kind,
     qty_owned: 0,
     photo_url: null,
     notes: null,
@@ -74,16 +78,19 @@ function layout(items: PlacedFixture[], extra: Partial<LayoutContent> = {}): Lay
 }
 
 // ── Parts and recipes ─────────────────────────────────────────────────────────────
-test('starter parts: 17 names, all unique by key, Regular and Wide separate', () => {
-  assert.equal(STARTER_PARTS.length, 17)
-  assert.equal(new Set(STARTER_PARTS.map((p) => partNameKey(p.name))).size, 17)
+test('starter parts: 26 names, all unique by key, Regular and Wide separate, consumables marked', () => {
+  assert.equal(STARTER_PARTS.length, 26)
+  assert.equal(new Set(STARTER_PARTS.map((p) => partNameKey(p.name))).size, 26)
+  const consumables = STARTER_PARTS.filter((p) => p.kind === 'consumable').map((p) => p.name).sort()
+  assert.deepEqual(consumables, ['Free socks', 'Patches (24 designs)', 'Ziplock bags'])
+  assert.equal(STARTER_PARTS.find((p) => p.name === 'Patch machine')!.kind, 'equipment')
   assert.ok(STARTER_PARTS.some((p) => p.name === 'Pegboard panel – regular'))
   assert.ok(STARTER_PARTS.some((p) => p.name === 'Pegboard panel – wide'))
   assert.equal(HOOK_PART_NAME.medium, 'Hook – medium')
 })
 
-test('starter recipes: four racks, stand 2 per rack, four pegboard for tall racks, two bottom panels for short', () => {
-  assert.equal(STARTER_RECIPES.length, 4)
+test('starter recipes: four racks and the Table, stand 2 per rack, four pegboard for tall racks, two bottom panels for short', () => {
+  assert.equal(STARTER_RECIPES.length, 5)
   const reg = resolveStarterLines(starterRecipeFor('Regular rack')!, partIdByKey)
   assert.deepEqual(reg.missing, [])
   assert.equal(reg.lines.find((l) => l.role === 'stand')!.qty, 2)
@@ -278,6 +285,107 @@ test('parts list: a hook part missing from the library is a warning, not a silen
   const noHook = parts.filter((p) => p.name !== 'Hook – medium')
   const list = buildPartsList({ content: layout([item('r1', 'f-reg', 0, 0)]), fixtures: FIXTURES, parts: noHook, cellMetres: 0.5 })
   assert.ok(list.warnings.some((w) => w.includes('Hook – medium')))
+})
+
+// ── The event Table (counter) ────────────────────────────────────────────────────
+const counterTable = fixture('f-counter', 'Table', 4, 2, { unit: 'ft', height: 3, style: 'counter', display_capacity: 0, quantity_owned: 3, recipe: recipeFor('Table') })
+
+test('Table starter recipe: all parts in the library, patch machines optional ×2, patches ×24, consumables as lines', () => {
+  const starter = resolveStarterLines(starterRecipeFor('Table')!, partIdByKey)
+  assert.deepEqual(starter.missing, [])
+  assert.equal(starterRecipeFor('Table')!.style, 'counter')
+  const byName = (n: string) => starter.lines.find((l) => partNames.get(l.part_id) === n)
+  assert.equal(byName('Patch machine')!.qty, 2)
+  assert.equal(byName('Patch machine')!.optional, true)
+  assert.equal(byName('Patches (24 designs)')!.qty, 24)
+  assert.equal(byName('Ziplock bags')!.qty, 1)
+  assert.equal(byName('Free socks')!.qty, 1)
+  assert.equal(starter.lines.filter((l) => l.optional).length, 1)
+  assert.deepEqual(checkRecipe(starter.lines, partNames), [])
+})
+
+test('Table with patch machines on: machines, patches and consumables all on the parts list', () => {
+  const list = buildPartsList({ content: layout([item('t1', 'f-counter', 0, 3)]), fixtures: [...FIXTURES, counterTable], parts, cellMetres: 0.5 })
+  const need = (n: string) => list.lines.find((l) => l.name === n)
+  assert.equal(need('Patch machine')!.needed, 2)
+  assert.equal(need('Patches (24 designs)')!.needed, 24)
+  assert.equal(need('Patches (24 designs)')!.kind, 'consumable')
+  assert.equal(need('Ziplock bags')!.kind, 'consumable')
+  assert.equal(need('Card terminal')!.needed, 1)
+  assert.equal(need('Patch machine')!.kind, 'equipment')
+})
+
+test('Table with "Bring patch machines" off: the two machines drop off the parts list, the rest stays', () => {
+  const list = buildPartsList({ content: layout([item('t1', 'f-counter', 0, 3, 0, { bring_patch_machines: false })]), fixtures: [...FIXTURES, counterTable], parts, cellMetres: 0.5 })
+  assert.equal(list.lines.find((l) => l.name === 'Patch machine'), undefined)
+  assert.equal(list.lines.find((l) => l.name === 'Patches (24 designs)')!.needed, 24)
+  assert.equal(list.lines.find((l) => l.name === 'Company phone')!.needed, 1)
+})
+
+test('Table holds no stock: no pairs, no stock rows, capacity 0 even when a colour is picked', () => {
+  const products = [{ id: 'c-crew', sku: 'CR-01', name: 'Crew black', image_url: null, category: 'crew' }]
+  const content = layout([item('t1', 'f-counter', 0, 3, 0, { product_ids: ['c-crew'], auto_pairs: false, pairs: { 'c-crew': 40 } })])
+  const out = buildOutputs({ content, fixtures: [...FIXTURES, counterTable], products, history: { past_event_days: 2, rows: [{ product_id: 'c-crew', category: 'crew', pairs: 10 }] }, eventDays: 1 })
+  assert.equal(out.totals.display, 0)
+  assert.equal(out.stock.length, 0)
+  assert.equal(out.fixtures.find((f) => f.fixture_id === 'f-counter')!.capacity, 0)
+})
+
+test('Table: consumables never a loss; equipment still is', () => {
+  assert.equal(missingForKind('consumable', 24, 0), null)
+  assert.equal(outstandingFor('consumable', 24, 0, 0), 0)
+  assert.equal(missingForKind('equipment', 2, 0), 2)
+  assert.equal(outstandingFor('equipment', 2, 0, 0), 2)
+  assert.equal(outstandingFor('equipment', 2, 0, 2), 0)
+})
+
+test('counter model: 9 castors (5 front, 2 per end), open-back cabinet, wings, cable hole 100 mm in, machines per toggle', () => {
+  const prims = counterPrims({ width: 1.2192, depth: 0.6096, height: COUNTER_HEIGHT_M, machines: 2 })
+  assert.equal(prims.filter((p) => p.kind === 'wheel').length, 9)
+  assert.equal(prims.filter((p) => p.kind === 'wing').length, 2)
+  assert.equal(prims.filter((p) => p.kind === 'machine').length, 2)
+  assert.equal(counterPrims({ width: 1.2, depth: 0.6, height: 0.9, machines: 0 }).filter((p) => p.kind === 'machine').length, 0)
+  const hole = prims.find((p) => p.kind === 'hole')!
+  near(hole.x, COUNTER.holeInset)
+  near(hole.z, COUNTER.holeInset)
+  assert.ok(prims.some((p) => p.kind === 'sticker'))
+  assert.ok(prims.some((p) => p.kind === 'patch_board' && p.rotX < 0))
+  assert.ok(prims.some((p) => p.kind === 'qr_sign'))
+  assert.equal(prims.filter((p) => p.kind === 'clip').length, 12)
+  // Front sticker sits on the front face (z at the depth).
+  near(prims.find((p) => p.kind === 'sticker')!.z, 0.6096 + 0.002)
+})
+
+test('counter height: 3 ft by default, the stored height when set (in ft)', () => {
+  near(counterHeightMetres({ height: null, unit: 'ft' }, 0.5), COUNTER_HEIGHT_M)
+  near(counterHeightMetres({ height: 3, unit: 'ft' }, 0.5), 0.9144, 1e-6)
+})
+
+test('patch machines per placed Table: the optional recipe qty, or 0 when the toggle is off', () => {
+  assert.equal(patchMachinesFor(counterTable, undefined), 2)
+  assert.equal(patchMachinesFor(counterTable, true), 2)
+  assert.equal(patchMachinesFor(counterTable, false), 0)
+})
+
+test('buildCounters: a counter gets its own box and logo, a box fixture is left alone', () => {
+  const boxes = [
+    { id: 't1', name: 'Table', x: 1, z: 1, w: 1.2192, d: 0.6096, h: 0.9144, color: '#000', heightIsDefault: false, photoKind: 'top' as const, skus: [], patches: false },
+    { id: 'r1', name: 'Regular rack', x: 3, z: 3, w: 0.69, d: 0.35, h: 2, color: '#000', heightIsDefault: true, photoKind: 'front' as const, skus: [], patches: false },
+  ]
+  const content = layout([item('t1', 'f-counter', 0, 3), item('r1', 'f-reg', 4, 4)])
+  const models = buildCounters({ content, fixtures: [...FIXTURES, counterTable], boxes, front: 'south' })
+  assert.equal(models.length, 1)
+  assert.equal(models[0].logoUrl, '/xocks-logo.png')
+  assert.equal(models[0].machines, 2)
+})
+
+test('diff: bring patch machines off and on are logged as change lines', () => {
+  const before = layout([item('t1', 'f-counter', 0, 3)])
+  const off = layout([item('t1', 'f-counter', 0, 3, 0, { bring_patch_machines: false })])
+  const names: DiffNames = { fixtureName: () => 'Table', colourLabel: () => 'c' }
+  assert.deepEqual(diffLayout(before, off, names), ['Table: bring patch machines off'])
+  assert.deepEqual(diffLayout(off, before, names), ['Table: bring patch machines on'])
+  assert.deepEqual(diffLayout(before, layout([item('t1', 'f-counter', 0, 3)]), names), [])
 })
 
 test('table (no recipe) contributes nothing to the parts list', () => {

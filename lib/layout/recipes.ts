@@ -12,6 +12,7 @@ export const RecipeInputSchema = z.object({
     part_id: z.string().uuid(),
     qty: z.number().int().min(1, 'Quantity must be at least 1').max(999),
     role: z.enum(RECIPE_ROLES),
+    optional: z.boolean().optional(),
   })).max(40),
 })
 
@@ -38,10 +39,13 @@ export interface StarterRecipeLine {
   part: string
   qty: number
   role: RecipeLine['role']
+  optional?: boolean
 }
 
 export interface StarterRecipe {
   fixtureName: string
+  /** 3D style the starter sets on the fixture. */
+  style: 'pegboard' | 'counter'
   lines: StarterRecipeLine[]
 }
 
@@ -64,11 +68,30 @@ const STANDARD_SHORT = (size: 'regular' | 'wide'): StarterRecipeLine[] => [
 ]
 
 /** Starter recipes for the four racks in the brief. Matched to fixtures by name (see starterRecipeFor). */
+/**
+ * The event Table: a mobile counter that holds no sock stock (display capacity 0).
+ * Patch machines are optional per placed Table ("Bring patch machines"). Consumables
+ * (ziplock bags, patches, free socks) are checklist lines only.
+ */
+const COUNTER_TABLE: StarterRecipeLine[] = [
+  { part: 'Patch machine', qty: 2, role: 'other', optional: true },
+  { part: 'Patches display board', qty: 1, role: 'other' },
+  { part: 'Card terminal', qty: 1, role: 'other' },
+  { part: 'QR display', qty: 1, role: 'other' },
+  { part: 'Company phone', qty: 1, role: 'other' },
+  { part: 'Fake leg (sock display)', qty: 1, role: 'other' },
+  { part: 'Patches (24 designs)', qty: 24, role: 'other' },
+  { part: 'Ziplock bags', qty: 1, role: 'other' },
+  { part: 'Free socks', qty: 1, role: 'other' },
+]
+
+/** Starter recipes matched to fixtures by name (see starterRecipeFor). */
 export const STARTER_RECIPES: StarterRecipe[] = [
-  { fixtureName: 'Regular rack', lines: STANDARD_TALL('regular') },
-  { fixtureName: 'Wide rack', lines: STANDARD_TALL('wide') },
-  { fixtureName: 'Short regular rack', lines: STANDARD_SHORT('regular') },
-  { fixtureName: 'Short wide rack', lines: STANDARD_SHORT('wide') },
+  { fixtureName: 'Regular rack', style: 'pegboard', lines: STANDARD_TALL('regular') },
+  { fixtureName: 'Wide rack', style: 'pegboard', lines: STANDARD_TALL('wide') },
+  { fixtureName: 'Short regular rack', style: 'pegboard', lines: STANDARD_SHORT('regular') },
+  { fixtureName: 'Short wide rack', style: 'pegboard', lines: STANDARD_SHORT('wide') },
+  { fixtureName: 'Table', style: 'counter', lines: COUNTER_TABLE },
 ]
 
 /** The starter recipe for a fixture name (case and spacing ignored), or null. */
@@ -90,7 +113,7 @@ export function resolveStarterLines(starter: StarterRecipe, partIdByKey: Map<str
       missing.push(l.part)
       continue
     }
-    lines.push({ part_id: id, qty: l.qty, role: l.role })
+    lines.push({ part_id: id, qty: l.qty, role: l.role, ...(l.optional ? { optional: true } : {}) })
   }
   return { lines, missing }
 }

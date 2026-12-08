@@ -33,6 +33,7 @@ const PlacedSchema = z.object({
   patches: z.boolean(),
   hooks_per_board: z.union([z.literal(6), z.literal(7)]).nullable().optional(),
   hook_type: z.enum(HOOK_TYPES).nullable().optional(),
+  bring_patch_machines: z.boolean().optional(),
 })
 
 const ZoneSchema = z.object({

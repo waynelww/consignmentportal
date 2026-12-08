@@ -4,7 +4,7 @@
 // + hooks (pegboard panels × hooks per board, as Hook – medium or Hook – short)
 // + extras. Shown against the owned quantity; "short" is needed − owned (never below 0).
 import { FixtureDef, HOOK_TYPE_LABELS, type HookType, type LayoutContent } from './types'
-import { HOOK_PART_NAME, partNameKey, PART_VARIANT_LABELS, type PartDef, type PartVariant } from './parts'
+import { HOOK_PART_NAME, partNameKey, PART_VARIANT_LABELS, type PartDef, type PartKind, type PartVariant } from './parts'
 import { itemHooks, layoutHooks } from './hooks'
 import { findStandRuns, rackInputs, totalStands } from './racks'
 
@@ -12,6 +12,8 @@ export interface PartsListLine {
   part_id: string
   name: string
   size_variant: PartVariant
+  /** Consumables are used up at events: never a loss. */
+  kind: PartKind
   needed: number
   owned: number
   /** needed − owned when positive, else 0. */
@@ -70,11 +72,14 @@ export function buildPartsList(input: { content: LayoutContent; fixtures: Fixtur
     const def = defById.get(item.fixture_id)
     if (!def) continue
     const recipe = def.recipe ?? []
+    // Optional lines (the Table's patch machines) are left out when this placed fixture has them off.
+    const optionalOn = item.bring_patch_machines !== false
     for (const line of recipe) {
       if (!partById.has(line.part_id)) {
         warnings.push(`${def.name}: a part in its recipe is no longer in the parts library`)
         continue
       }
+      if (line.optional && !optionalOn) continue
       if (line.role !== 'stand') add(line.part_id, 'fixtures', line.qty)
     }
     const panels = recipe.filter((l) => l.role === 'pegboard').reduce((s, l) => s + l.qty, 0)
@@ -139,6 +144,7 @@ export function buildPartsList(input: { content: LayoutContent; fixtures: Fixtur
       part_id: partId,
       name: part.name,
       size_variant: part.size_variant,
+      kind: part.kind,
       needed,
       owned: part.qty_owned,
       short: Math.max(0, needed - part.qty_owned),

@@ -3,7 +3,7 @@
 // requireEventsAccess; the share route checks the public token and rate-limits.
 // Takes the layout and library as arguments, so it does not import server.ts.
 import { buildPartsList, type PartsList } from './parts-list'
-import { PACK_STAGES, changeCount, diffPartsLines, isLineDone, latestEntries, latestFor, layoutNote, missingFor, stageProgress, type LayoutChangeSet, type PackEntry, type PackStage } from './pack'
+import { PACK_STAGES, changeCount, diffPartsLines, isLineDone, latestEntries, latestFor, layoutNote, missingForKind, outstandingFor, stageProgress, type LayoutChangeSet, type PackEntry, type PackStage } from './pack'
 import { PartsError } from './parts-server'
 import type { PartDef } from './parts'
 import type { FixtureDef, LayoutContent } from './types'
@@ -38,6 +38,7 @@ export interface LineView {
   part_id: string
   name: string
   size_variant: PartDef['size_variant']
+  kind: PartDef['kind']
   needed: number
   counts: Record<PackStage, CountView | null>
   /** needed − returned, once a returned count is entered. */
@@ -164,15 +165,15 @@ export async function buildChecklist(args: {
     })) as Record<PackStage, CountView | null>
     const returned = counts.packed_back ? counts.packed_back.qty : null
     const confirmed = confirmedBy.get(l.part_id) ?? 0
-    const missing = returned === null ? null : missingFor(l.needed, returned)
     return {
       part_id: l.part_id,
       name: l.name,
       size_variant: l.size_variant,
+      kind: l.kind,
       needed: l.needed,
       counts,
-      missing,
-      outstanding: returned === null ? 0 : Math.max(0, l.needed - returned - confirmed),
+      missing: returned === null ? null : missingForKind(l.kind, l.needed, returned),
+      outstanding: outstandingFor(l.kind, l.needed, returned, confirmed),
       confirmed,
     }
   })

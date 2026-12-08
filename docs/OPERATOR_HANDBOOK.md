@@ -1310,7 +1310,8 @@ and types go on each, and the stock list that comes out of it.
   load (they select the new columns and tables). It creates `layout_parts`,
   `layout_part_adjustments`, `layout_fixture_parts`, `event_pack_stages`,
   `event_pack_entries`, `event_pack_loss_confirms`, the columns
-  `layout_fixtures.style` (default `box`) and `top_image_url`, and the functions
+  `layout_fixtures.style` (box | pegboard | counter, default `box`) and `top_image_url`,
+  `layout_parts.kind` (equipment | consumable) and `layout_fixture_parts.optional`, and the functions
   `layout_part_adjust` and `event_pack_confirm_losses`. It seeds nothing. Once it
   is applied: **Parts → Load starter parts**, then **Fixtures → Load starter
   recipes** (sets the four racks to Pegboard rack).
@@ -1390,7 +1391,8 @@ nothing.
 - **What it draws:** the booth floor at its true size (booth units), a light grid
   on the floor, each placed fixture as a box on its footprint, rotation and height,
   in its library colour, with its name above it. A fixture set to **Pegboard rack**
-  is drawn as a rack instead (see "Pegboard racks" below); Box fixtures and Tables
+  is drawn as a rack instead (see "Pegboard racks" below). A fixture set to **Counter
+  (Table)** is drawn as the event Table (see "The event Table" below). Box fixtures
   are unchanged. Zones are drawn on the floor, and
   a zone whose label contains "Entrance" is drawn in green.
 - **Front:** the Entrance side when a zone is labelled "Entrance" (the edge nearest
@@ -1464,6 +1466,10 @@ changes those.
 - **Load starter recipes** sets the recipe on the four racks, matched by name
   (Regular rack, Wide rack, Short regular rack, Short wide rack), and sets them to
   Pegboard rack. A fixture that already has a recipe is skipped, not overwritten.
+  It also sets **Table** to Counter with display capacity 0 (even when the Table
+  already has a recipe), and adds the Table's recipe if it has none.
+- **Optional lines**: a recipe line marked *Optional* is left out of a placed fixture
+  when that fixture's option is off. On the Table this is the two patch machines.
 - **Stand sharing** (`lib/layout/racks.ts`): racks that touch side by side in a
   straight run, with the same rotation, the same height and the same stand part,
   share the stand between them. **N racks in a run need N + 1 stands.** A 1 m rack
@@ -1471,6 +1477,15 @@ changes those.
 - **Rack height** when the fixture has no stored height: a name with "short" is
   1 m; any other rack is 2 m. (The general name default of 1.5 m for "rack" in
   `heights.ts` is not used for pegboard racks.)
+
+### Parts kinds: equipment and consumables
+
+- **Equipment** comes back. Losses are confirmed against owned quantity.
+- **Consumables** are used up at events: Ziplock bags, Patches (24 designs), Free
+  socks. They stay on all three checklist stages and the parts list, but a short
+  return is never a loss, and **Confirm losses** never reduces them. The database
+  function skips them too, so this holds even when called directly.
+- Set the kind on the Parts page (Kind). Starter parts come with the right kind.
 
 ### Hooks and capacity
 
@@ -1516,8 +1531,9 @@ Three stages per event, separate from layout versions:
   added, removed or changed. A save with no change to the parts list shows
   "Layout saved since, parts list the same".
 - **Confirm losses** (**super admin only**; ops see the lines but not the button):
-  for each line, the outstanding loss (needed − returned − already confirmed)
-  reduces that part's owned quantity, with a reason, in one transaction. Nothing
+  for each **equipment** line, the outstanding loss (needed − returned − already
+  confirmed) reduces that part's owned quantity, with a reason, in one transaction.
+  Consumables are skipped (see "Parts kinds"). Nothing
   reduces owned quantity automatically. Running it twice does not double-count.
   If a part has fewer owned than the loss, nothing is changed and the message says
   so: fix the owned count, then confirm again.
@@ -1530,6 +1546,34 @@ Three stages per event, separate from layout versions:
 - Code: `lib/layout/pack.ts` (pure), `lib/layout/pack-server.ts`, `components/layout/LayoutChecklist.tsx`,
   `components/layout/ShareChecklist.tsx`, APIs under `/api/events/<id>/pack` and
   `/api/layout-view/<token>/pack`.
+
+### The event Table (counter)
+
+A mobile counter, not a display. It holds no sock stock.
+
+- **Stock rule:** a Counter fixture adds no pairs and no colours to the stock list.
+  Its display capacity is 0 (set by Load starter recipes) and Outputs ignore it
+  even if a capacity or colour is stored. Its parts still go on the parts list.
+- **Recipe** (Load starter recipes, or edit it on the fixture): Patch machine × 2
+  (optional), Patches display board × 1, Card terminal × 1, QR display × 1, Company
+  phone × 1, Fake leg (sock display) × 1, Patches (24 designs) × 24, Ziplock bags × 1,
+  Free socks × 1. Every quantity is editable.
+- **Bring patch machines** (in the layout inspector, on a selected Table): on by
+  default. Off drops the two patch machines from the parts list and all three
+  checklist stages. Saved in the layout content and logged in history as
+  "Table: bring patch machines on/off".
+- **3D**: a 4 × 2 × 3 ft black cabinet on castors (five across the front, two on
+  each short end); a front sticker of diagonal black and white stripes with yellow
+  strips top and bottom and the logo in the centre (the fixture's top image when
+  set, else the XOCKS logo file); fold-out wing shelves on both short ends a little
+  below the top; an open back with two bays and a middle shelf in the left bay; white
+  clips on both sides; a cable hole in the top board 100 mm in from both edges at the
+  back-left corner; the Patches display board on the back half of the top, leaning
+  back on a tray; a QR display post and sign beside it; two patch machine blocks on the
+  front half of the top when the toggle is on. The QR sign is a **placeholder pattern**,
+  not a real code.
+- Code: `lib/layout/counter-view.ts` (pure geometry), drawn in
+  `components/layout/View3DScene.tsx`. Tested in `scripts/test-layout-parts.ts`.
 
 ### Pegboard racks (3D)
 

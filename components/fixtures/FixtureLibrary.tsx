@@ -26,6 +26,8 @@ interface RecipeDraft {
   part_id: string
   qty: string
   role: RecipeRole
+  /** Optional line: left out of a placed fixture when its option is off (Table: patch machines). */
+  optional: boolean
 }
 
 interface FormState {
@@ -58,9 +60,9 @@ const EMPTY: FormState = {
   color: null, notes: '', active: true, accessories: [], photo_url: null, style: 'box', top_image_url: null, recipe: [],
 }
 
-const STYLE_LABELS: Record<FixtureStyle, string> = { box: 'Box (plain)', pegboard: 'Pegboard rack' }
+const STYLE_LABELS: Record<FixtureStyle, string> = { box: 'Box (plain)', pegboard: 'Pegboard rack', counter: 'Counter (Table)' }
 const ROLE_LABELS: Record<RecipeRole, string> = { stand: 'Stand', pegboard: 'Pegboard panel', other: 'Other' }
-const STARTER_CONFIRM = 'This sets the recipe on Regular rack, Wide rack, Short regular rack and Short wide rack, if they have no recipe yet. It needs the starter parts loaded first (Parts page).'
+const STARTER_CONFIRM = 'This sets the recipe on Regular rack, Wide rack, Short regular rack and Short wide rack, if they have no recipe yet. It also sets Table to Counter with display capacity 0 (its recipe is added if it has none). It needs the starter parts loaded first (Parts page).'
 
 /** Reads a JSON body without throwing (a killed function returns an empty body). */
 async function readBody(res: Response): Promise<Body> {
@@ -87,7 +89,7 @@ function toForm(f: FixtureDef): FormState {
     photo_url: f.photo_url,
     style: f.style ?? 'box',
     top_image_url: f.top_image_url ?? null,
-    recipe: (f.recipe ?? []).map((l) => ({ part_id: l.part_id, qty: String(l.qty), role: l.role })),
+    recipe: (f.recipe ?? []).map((l) => ({ part_id: l.part_id, qty: String(l.qty), role: l.role, optional: l.optional === true })),
   }
 }
 
@@ -95,7 +97,7 @@ function toForm(f: FixtureDef): FormState {
 function draftToLines(draft: RecipeDraft[]): RecipeLine[] {
   return draft
     .filter((l) => l.part_id)
-    .map((l) => ({ part_id: l.part_id, qty: Number(l.qty), role: l.role }))
+    .map((l) => ({ part_id: l.part_id, qty: Number(l.qty), role: l.role, ...(l.optional ? { optional: true } : {}) }))
 }
 
 /** Rule messages shown in place. Empty = the recipe can be saved. */
@@ -370,7 +372,7 @@ export function FixtureLibrary() {
                     <p className="text-sm font-semibold text-gray-900 truncate">{f.name}</p>
                     <div className="flex shrink-0 gap-1">
                       <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-semibold', f.style === 'pegboard' ? 'bg-amber-100 text-amber-900' : 'bg-gray-100 text-gray-700')}>
-                        {f.style === 'pegboard' ? 'Pegboard rack' : 'Box'}
+                        {f.style === 'pegboard' ? 'Pegboard rack' : f.style === 'counter' ? 'Counter' : 'Box'}
                       </span>
                       {!f.active && <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-gray-600">Off</span>}
                     </div>
@@ -468,12 +470,12 @@ export function FixtureLibrary() {
                 <select value={form.style} onChange={(e) => set('style', e.target.value as FixtureStyle)} className="input bg-white">
                   {(Object.keys(STYLE_LABELS) as FixtureStyle[]).map((s) => <option key={s} value={s}>{STYLE_LABELS[s]}</option>)}
                 </select>
-                <span className="text-[10px] text-gray-500">Pegboard rack draws the rack from its recipe in the 3D view.</span>
+                <span className="text-[10px] text-gray-500">Pegboard rack draws the rack from its recipe in the 3D view. Counter draws the event Table (a counter that holds no stock: display capacity is ignored).</span>
               </Field>
 
-              {form.style === 'pegboard' && (
+              {(form.style === 'pegboard' || form.style === 'counter') && (
                 <div>
-                  <p className="mb-1 text-xs font-semibold text-gray-700">Top board image (optional, up to 4 MB)</p>
+                  <p className="mb-1 text-xs font-semibold text-gray-700">{form.style === 'counter' ? 'Logo image on the front sticker (optional, up to 4 MB; empty = XOCKS logo)' : 'Top board image (optional, up to 4 MB)'}</p>
                   <div className="flex items-center gap-3">
                     {form.top_image_url
                       // eslint-disable-next-line @next/next/no-img-element
@@ -631,6 +633,10 @@ function RecipeEditor({ saved, draft, parts, partsError, partsById, saving, onCh
                       <input type="number" min={1} max={999} step={1} value={l.qty} aria-label="Quantity"
                         onChange={(e) => setLine(i, { qty: e.target.value })} className="input" />
                     </div>
+                    <label className="flex shrink-0 items-center gap-1 text-[11px] text-gray-700" title="Left out of a placed fixture when its option is off (Bring patch machines)">
+                      <input type="checkbox" checked={l.optional} onChange={(e) => setLine(i, { optional: e.target.checked })} />
+                      Optional
+                    </label>
                     <select value={l.role} onChange={(e) => setLine(i, { role: e.target.value as RecipeRole })} aria-label="Role"
                       className="input min-w-0 flex-1 bg-white">
                       {RECIPE_ROLES.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
@@ -642,7 +648,7 @@ function RecipeEditor({ saved, draft, parts, partsError, partsById, saving, onCh
             })}
           </div>
 
-          <button type="button" onClick={() => onChange([...draft, { part_id: '', qty: '1', role: 'other' }])}
+          <button type="button" onClick={() => onChange([...draft, { part_id: '', qty: '1', role: 'other', optional: false }])}
             className="text-xs font-semibold text-[#B45309] hover:underline">+ Add line</button>
 
           {summary.length > 0 && (

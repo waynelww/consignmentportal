@@ -209,7 +209,9 @@ function LineRow({ stage, line, noName, busy, disabled, onSet }: {
   const done = qty >= line.needed
   const locked = disabled || noName
   const status =
-    stage === 'packed_back'
+    stage === 'packed_back' && line.kind === 'consumable'
+      ? (c ? `${Math.max(0, line.needed - c.qty)} used up (not a loss)` : 'Count what is left back')
+    : stage === 'packed_back'
       ? (line.missing === null ? 'Not counted back yet' : line.missing > 0 ? `Missing ${line.missing}` : 'All back')
       : (qty === 0 ? 'Not packed' : done ? 'Packed' : `Partial: ${qty} of ${line.needed}`)
 

@@ -37,7 +37,7 @@ export interface Accessory {
 }
 
 /** 3D style of a fixture: a plain box, or a pegboard rack built from its recipe. */
-export const FIXTURE_STYLES = ['box', 'pegboard'] as const
+export const FIXTURE_STYLES = ['box', 'pegboard', 'counter'] as const
 export type FixtureStyle = (typeof FIXTURE_STYLES)[number]
 
 /** Role of a recipe line: the stand, the pegboard panel (hooks are counted from it), or anything else. */
@@ -49,6 +49,8 @@ export interface RecipeLine {
   part_id: string
   qty: number
   role: RecipeRole
+  /** Optional line: left out of a placed fixture when its option is off (see PlacedFixture.bring_patch_machines). */
+  optional?: boolean
 }
 
 /** Hooks: how many per pegboard panel, and which hook part they are (Medium or Short). */
@@ -111,6 +113,11 @@ export interface PlacedFixture {
   hooks_per_board?: HooksPerBoard | null
   /** Per-fixture override of the layout's hook type (null / missing = layout default). */
   hook_type?: HookType | null
+  /**
+   * Counter (Table) only: bring the optional patch machines. Missing or true = on.
+   * Off drops the recipe's optional lines from the parts list and the checklist.
+   */
+  bring_patch_machines?: boolean
 }
 
 /** Free-text label / zone on the grid. Zones never block fixtures. */

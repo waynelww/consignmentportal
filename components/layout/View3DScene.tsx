@@ -25,6 +25,7 @@ import {
   standSlotYs,
   type PegRack,
 } from '@/lib/layout/pegboard-view'
+import { buildCounters, COUNTER, type CounterModel, type CounterPrim } from '@/lib/layout/counter-view'
 import type { View3DProps } from './View3D'
 
 type ViewName = 'top' | 'front' | 'corner'
@@ -77,10 +78,19 @@ interface PegAssets {
   holeMat: THREE.MeshBasicMaterial
   slotMat: THREE.MeshBasicMaterial
   bulbMat: THREE.MeshBasicMaterial
+  /** Counter (Table) parts. */
+  unitCyl: THREE.CylinderGeometry
+  white: THREE.MeshLambertMaterial
+  wheel: THREE.MeshLambertMaterial
+  machine: THREE.MeshLambertMaterial
+  tray: THREE.MeshLambertMaterial
+  holeDark: THREE.MeshBasicMaterial
 }
 
 const AXIS_Y = new THREE.Vector3(0, 1, 0)
 const LOGO_H_M = 0.35
+/** Name label height above a counter's cabinet top: clears the patch board and the QR sign. */
+const COUNTER_LABEL_TOP_M = COUNTER.postH + COUNTER.signS + 0.05
 
 function makePegAssets(): PegAssets {
   // Pre-turned so its axis runs along the rack's local z (out of the board).
@@ -100,6 +110,12 @@ function makePegAssets(): PegAssets {
     holeMat: new THREE.MeshBasicMaterial({ color: '#8A8F98' }),
     slotMat: new THREE.MeshBasicMaterial({ color: '#0B0B0B' }),
     bulbMat: new THREE.MeshBasicMaterial({ color: '#FFEFC2', toneMapped: false }),
+    unitCyl: new THREE.CylinderGeometry(0.5, 0.5, 1, 14),
+    white: new THREE.MeshLambertMaterial({ color: '#F8FAFC' }),
+    wheel: new THREE.MeshLambertMaterial({ color: '#1F2937' }),
+    machine: new THREE.MeshLambertMaterial({ color: '#4B5563' }),
+    tray: new THREE.MeshLambertMaterial({ color: '#9CA3AF' }),
+    holeDark: new THREE.MeshBasicMaterial({ color: '#050505' }),
   }
 }
 
@@ -154,6 +170,117 @@ function boardTexture(name: string, widthM: number, imageUrl: string | null, req
     // A failed or blocked logo keeps the name.
     img.src = imageUrl
   }
+  return texture
+}
+
+/**
+ * The counter's front sticker: diagonal black and white stripes, a yellow strip along the
+ * top and bottom edges, and the logo on a white centre. Loaded like the rack logo: a
+ * failed or blocked image keeps the text. Canvas kept at 512 px or less.
+ */
+function stickerTexture(imageUrl: string, widthM: number, heightM: number, request: () => void, live: () => boolean): THREE.CanvasTexture {
+  const w = 512
+  const h = Math.round(Math.min(512, Math.max(64, (w * heightM) / Math.max(widthM, 0.2))))
+  const canvas = canvasOf(w, h)
+  const ctx = canvas.getContext('2d')!
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.generateMipmaps = false
+  texture.minFilter = THREE.LinearFilter
+  const paint = (img: HTMLImageElement | null) => {
+    ctx.fillStyle = '#FFFFFF'
+    ctx.fillRect(0, 0, w, h)
+    ctx.fillStyle = '#0B0B0B'
+    const period = h * 0.5
+    for (let x = -h; x < w + h; x += period) {
+      ctx.beginPath()
+      ctx.moveTo(x, 0)
+      ctx.lineTo(x + period / 2, 0)
+      ctx.lineTo(x + period / 2 + h, h)
+      ctx.lineTo(x + h, h)
+      ctx.closePath()
+      ctx.fill()
+    }
+    const edge = Math.max(4, Math.round(h * 0.07))
+    ctx.fillStyle = '#FACC15'
+    ctx.fillRect(0, 0, w, edge)
+    ctx.fillRect(0, h - edge, w, edge)
+    const pw = w * 0.56
+    const ph = h * 0.6
+    ctx.fillStyle = '#FFFFFF'
+    ctx.fillRect((w - pw) / 2, (h - ph) / 2, pw, ph)
+    if (img && img.naturalWidth > 0) {
+      const s = Math.min((pw - 16) / img.naturalWidth, (ph - 16) / img.naturalHeight)
+      const dw = img.naturalWidth * s
+      const dh = img.naturalHeight * s
+      ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh)
+    } else {
+      ctx.fillStyle = '#0B0B0B'
+      ctx.font = `bold ${Math.round(ph * 0.4)}px sans-serif`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText('XOCKS', w / 2, h / 2)
+    }
+  }
+  paint(null)
+  const img = new Image()
+  img.crossOrigin = 'anonymous'
+  img.onload = () => {
+    if (!live()) return
+    paint(img)
+    texture.needsUpdate = true
+    request()
+  }
+  img.src = imageUrl
+  return texture
+}
+
+/** The patch board face: "Pick Your Patch!" on black. Drawn in the canvas, no image. */
+function patchBoardTexture(): THREE.CanvasTexture {
+  const w = 256
+  const h = 160
+  const canvas = canvasOf(w, h)
+  const ctx = canvas.getContext('2d')!
+  ctx.fillStyle = '#0B0B0B'
+  ctx.fillRect(0, 0, w, h)
+  ctx.fillStyle = '#FACC15'
+  ctx.font = 'bold 34px sans-serif'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText('PICK YOUR', w / 2, h * 0.38)
+  ctx.fillText('PATCH!', w / 2, h * 0.66)
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.generateMipmaps = false
+  texture.minFilter = THREE.LinearFilter
+  return texture
+}
+
+/** A placeholder QR face (finder squares and a fixed pattern). Not a real code. */
+function qrTexture(): THREE.CanvasTexture {
+  const s = 128
+  const canvas = canvasOf(s, s)
+  const ctx = canvas.getContext('2d')!
+  ctx.fillStyle = '#FFFFFF'
+  ctx.fillRect(0, 0, s, s)
+  const n = 21
+  const cell = s / n
+  ctx.fillStyle = '#0B0B0B'
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      if ((i * 7 + j * 13) % 5 === 0) ctx.fillRect(i * cell, j * cell, cell, cell)
+    }
+  }
+  for (const [x, y] of [[0, 0], [n - 7, 0], [0, n - 7]]) {
+    ctx.fillStyle = '#FFFFFF'
+    ctx.fillRect((x + 0.5) * cell, (y + 0.5) * cell, 6 * cell, 6 * cell)
+    ctx.fillStyle = '#0B0B0B'
+    ctx.fillRect((x + 1.5) * cell, (y + 1.5) * cell, 4 * cell, 4 * cell)
+  }
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.generateMipmaps = false
+  texture.minFilter = THREE.LinearFilter
   return texture
 }
 
@@ -275,7 +402,7 @@ function photoTileFor(rt: Runtime, c: ColourRef, request: () => void): PhotoTile
 }
 
 /** Everything in the scene that depends on the layout and the photo switch. */
-function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, request: () => void, pegs: PegRack[], cardSize: number): Disposable[] {
+function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, request: () => void, pegs: PegRack[], cardSize: number, counters: CounterModel[]): Disposable[] {
   const made: Disposable[] = []
   const add = <T extends THREE.Object3D>(o: T, parent: THREE.Object3D = rt.group): T => { parent.add(o); return o }
   const track = <T extends Disposable>(d: T): T => { made.push(d); return d }
@@ -338,12 +465,17 @@ function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, reques
   const bulbs: THREE.Matrix4[] = []
   const cards = new Map<PhotoTile, THREE.Matrix4[]>()
   const pegById = new Map(pegs.map((p) => [p.id, p]))
+  const counterById = new Map(counters.map((c) => [c.id, c]))
 
   for (const b of model.boxes) {
     const peg = pegById.get(b.id)
+    const counter = counterById.get(b.id)
     if (peg) {
       addNameLabel(b, true)
       addPegRack(peg)
+    } else if (counter) {
+      addNameLabel(b, true, COUNTER_LABEL_TOP_M)
+      addCounter(counter)
     } else {
       addBox(b)
     }
@@ -364,6 +496,48 @@ function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, reques
     list.forEach((m, i) => im.setMatrixAt(i, m))
     im.instanceMatrix.needsUpdate = true
     track(im)
+  }
+
+  /** A counter (the Table): cabinet, wings, clips, sticker, patch board, QR, machines. Holds no stock. */
+  function addCounter(c: CounterModel) {
+    const g = add(new THREE.Group())
+    g.position.set(c.x, 0, c.z)
+    g.rotation.y = c.theta
+    const faces = new Map<CounterPrim['kind'], THREE.Material>()
+    const faceMat = (kind: CounterPrim['kind']): THREE.Material => {
+      let m = faces.get(kind)
+      if (m) return m
+      if (kind === 'sticker') {
+        m = track(new THREE.MeshBasicMaterial({ map: track(stickerTexture(c.logoUrl, c.width, c.height - COUNTER.top - COUNTER.body0, request, () => live)), toneMapped: false }))
+      } else if (kind === 'patch_board') {
+        m = track(new THREE.MeshBasicMaterial({ map: track(patchBoardTexture()), toneMapped: false }))
+      } else if (kind === 'qr_sign') {
+        m = track(new THREE.MeshBasicMaterial({ map: track(qrTexture()), toneMapped: false }))
+      } else {
+        m = kindMaterial(kind)
+      }
+      faces.set(kind, m)
+      return m
+    }
+    const kindMaterial = (kind: CounterPrim['kind']): THREE.Material => {
+      switch (kind) {
+        case 'wheel': return assets.wheel
+        case 'clip': return assets.white
+        case 'hole': return assets.holeDark
+        case 'patch_tray': return assets.tray
+        case 'qr_post': return assets.metal
+        case 'machine': return assets.machine
+        default: return assets.black
+      }
+    }
+    for (const p of c.prims) {
+      const geo = p.shape === 'box' ? assets.unitBox : p.shape === 'cyl' ? assets.unitCyl : assets.unitPlane
+      const m = new THREE.Mesh(geo, faceMat(p.kind))
+      m.scale.set(p.sx, p.sy, p.sz)
+      m.position.set(p.x - c.width / 2, p.y, p.z - c.depth / 2)
+      m.rotation.x = p.rotX
+      g.add(m)
+    }
   }
 
   function addPegRack(p: PegRack) {
@@ -410,13 +584,13 @@ function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, reques
     }
   }
 
-  function addNameLabel(b: SceneBox, pegboard: boolean) {
+  function addNameLabel(b: SceneBox, pegboard: boolean, extraTop = 0) {
     // Name above the fixture (always faces the camera). Racks hang their photos on the front, so no top offset.
     const label = nameSprite(b.name)
     track(label.texture)
     track(label.sprite.material)
     const hasTop = !pegboard && photos && b.photoKind === 'top' && b.skus.length > 0
-    label.sprite.position.set(b.x, b.h + LABEL_H_M * 0.75 + (hasTop ? 0.04 : 0), b.z)
+    label.sprite.position.set(b.x, b.h + extraTop + LABEL_H_M * 0.75 + (hasTop ? 0.04 : 0), b.z)
     add(label.sprite)
   }
 
@@ -491,6 +665,10 @@ export function View3DScene({ content, fixtures, colours, eventName, photos: pho
     [content, fixtures, model, partNames],
   )
   const cardSize = useMemo(() => pegCardSize(pegs), [pegs])
+  const counters = useMemo(
+    () => buildCounters({ content, fixtures, boxes: model.boxes, front: model.front }),
+    [content, fixtures, model],
+  )
   const [photos, setPhotos] = useState(() => (photoMode === 'phone-off' ? !isPhone() : false))
   const [view, setView] = useState<ViewName>('corner')
   const [error, setError] = useState<string | null>(null)
@@ -580,13 +758,13 @@ export function View3DScene({ content, fixtures, colours, eventName, photos: pho
     const size = Math.max(model.width, model.depth, model.maxHeight, 1)
     rt.controls.minDistance = size * 0.25
     rt.controls.maxDistance = size * 4
-    const made = buildContents(rt, model, photos, rt.request, pegs, cardSize)
+    const made = buildContents(rt, model, photos, rt.request, pegs, cardSize, counters)
     rt.request()
     return () => {
       rt.group.clear()
       made.forEach((d) => d.dispose())
     }
-  }, [model, photos, pegs, cardSize])
+  }, [model, photos, pegs, cardSize, counters])
 
   // Frame the booth once, when the view opens. Later saves keep the user's camera.
   useEffect(() => {

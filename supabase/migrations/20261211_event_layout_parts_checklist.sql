@@ -12,8 +12,12 @@
 --                                 the reason and (for loss confirms) the event.
 --   3. layout_fixture_parts     — a fixture's recipe: part × qty, with the role
 --                                 'stand' / 'pegboard' / 'other'.
---   4. layout_fixtures.style / top_image_url — 3D style (box | pegboard) and the
---                                 optional top board image for racks.
+--   4. layout_fixtures.style / top_image_url — 3D style (box | pegboard | counter)
+--                                 and the optional top board image for racks.
+--                                 layout_parts.kind (equipment | consumable): consumables
+--                                 are used up at events and never count as a loss.
+--                                 layout_fixture_parts.optional: a recipe line that can be
+--                                 left out per placed fixture (the Table's patch machines).
 --   5. event_pack_stages        — one row per event per stage: the layout
 --                                 version the stage started on.
 --   6. event_pack_entries       — append-only tick / count log per event, stage
@@ -38,6 +42,10 @@ CREATE TABLE IF NOT EXISTS public.layout_parts (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   name          TEXT NOT NULL CHECK (length(btrim(name)) > 0 AND length(name) <= 120),
   size_variant  TEXT NOT NULL DEFAULT 'none' CHECK (size_variant IN ('none', 'regular', 'wide')),
+  -- equipment: comes back, losses are confirmed. consumable: used up at events
+  -- (ziplock bags, patches, free socks). Consumables never count as a loss, and
+  -- event_pack_confirm_losses never reduces their owned quantity.
+  kind          TEXT NOT NULL DEFAULT 'equipment' CHECK (kind IN ('equipment', 'consumable')),
   qty_owned     INTEGER NOT NULL DEFAULT 0 CHECK (qty_owned >= 0),
   photo_url     TEXT,
   notes         TEXT,
@@ -79,6 +87,9 @@ CREATE TABLE IF NOT EXISTS public.layout_fixture_parts (
   part_id    UUID NOT NULL REFERENCES public.layout_parts(id),
   qty        INTEGER NOT NULL CHECK (qty > 0 AND qty <= 999),
   role       TEXT NOT NULL DEFAULT 'other' CHECK (role IN ('stand', 'pegboard', 'other')),
+  -- Optional lines are left out when a placed fixture has its option off (the Table's
+  -- "Bring patch machines" toggle). Stored in the layout content, not here.
+  optional   BOOLEAN NOT NULL DEFAULT false,
   PRIMARY KEY (fixture_id, part_id)
 );
 
@@ -91,7 +102,7 @@ REVOKE ALL ON public.layout_fixture_parts FROM anon, authenticated;
 
 -- 4 ─────────────────────────────────────────────────────────────────────────
 ALTER TABLE public.layout_fixtures
-  ADD COLUMN IF NOT EXISTS style TEXT NOT NULL DEFAULT 'box' CHECK (style IN ('box', 'pegboard')),
+  ADD COLUMN IF NOT EXISTS style TEXT NOT NULL DEFAULT 'box' CHECK (style IN ('box', 'pegboard', 'counter')),
   ADD COLUMN IF NOT EXISTS top_image_url TEXT;
 
 -- 5 ─────────────────────────────────────────────────────────────────────────
@@ -216,6 +227,7 @@ DECLARE
   v_returned  INTEGER;
   v_confirmed INTEGER;
   v_loss      INTEGER;
+  v_kind      TEXT;
   v_out       JSONB := '[]'::jsonb;
 BEGIN
   IF p_reason IS NULL OR length(btrim(p_reason)) < 3 THEN
@@ -230,6 +242,12 @@ BEGIN
   FOR l IN SELECT * FROM jsonb_array_elements(COALESCE(p_lines, '[]'::jsonb)) LOOP
     v_part := (l->>'part_id')::uuid;
     v_needed := (l->>'needed')::integer;
+
+    -- Consumables are used up at events: never a loss, never reduce owned.
+    SELECT p.kind INTO v_kind FROM public.layout_parts p WHERE p.id = v_part;
+    IF v_kind IS DISTINCT FROM 'equipment' THEN
+      CONTINUE;
+    END IF;
 
     SELECT COALESCE((
       SELECT x.qty FROM public.event_pack_entries x

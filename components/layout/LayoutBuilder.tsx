@@ -657,7 +657,7 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
             <div className="space-y-4">
               <div>
                 <p className="text-sm font-semibold text-gray-900">{selDef.name}</p>
-                <p className="text-[11px] text-gray-500">{formatMeasure(selDef.width, selDef.unit)} × {formatMeasure(selDef.depth, selDef.unit)} · display capacity {selDef.display_capacity} pairs</p>
+                <p className="text-[11px] text-gray-500">{formatMeasure(selDef.width, selDef.unit)} × {formatMeasure(selDef.depth, selDef.unit)} · {selDef.style === 'counter' ? 'counter, holds no stock' : `display capacity ${selDef.display_capacity} pairs`}</p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <button type="button" onClick={() => rotate(sel.id)} className="flex items-center gap-1.5 rounded-lg bg-gray-100 px-3 py-2 text-xs font-semibold hover:bg-gray-200"><RotateCw size={13} /> Rotate 90°</button>
@@ -665,6 +665,21 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
                 <button type="button" onClick={() => removeItem(sel.id)} className="flex items-center gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-100"><Trash2 size={13} /> Delete</button>
               </div>
 
+              {selDef.style === 'counter' && (
+                <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                  <p className="text-xs font-semibold text-gray-800">Counter: holds no sock stock</p>
+                  <p className="mt-0.5 text-[11px] text-gray-600">It adds no pairs to the stock list. Its recipe goes on the parts list and the checklist.</p>
+                  {(selDef.recipe ?? []).some((l) => l.optional) && (
+                    <label className="mt-2 flex items-center gap-2 text-xs text-gray-800">
+                      <input type="checkbox" checked={sel.bring_patch_machines !== false}
+                        onChange={(e) => updateItem(sel.id, (it) => ({ ...it, bring_patch_machines: e.target.checked }))} />
+                      Bring patch machines ({(selDef.recipe ?? []).filter((l) => l.optional).reduce((s, l) => s + l.qty, 0)} on the recipe)
+                    </label>
+                  )}
+                </div>
+              )}
+
+              {selDef.style !== 'counter' && (<>
               <div>
                 <p className="text-xs font-semibold text-gray-700 mb-1.5">Product types</p>
                 <div className="flex flex-wrap gap-1.5">
@@ -750,6 +765,8 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
                 <input type="checkbox" checked={sel.patches} onChange={(e) => updateItem(sel.id, (it) => ({ ...it, patches: e.target.checked }))} />
                 List Patches (no count, as on the POS)
               </label>
+
+              </>)}
 
               {pegboardPanels(selDef) > 0 && (() => {
                 const layoutH = layoutHooks(draft)

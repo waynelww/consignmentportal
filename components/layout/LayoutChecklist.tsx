@@ -405,11 +405,18 @@ function ReturnLine({ line, busy, disabled, onSave }: { line: LineView; busy: bo
       <div className="min-w-0">
         <p className="text-sm font-medium text-gray-900">
           {line.name} <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-gray-600">{PART_VARIANT_LABELS[line.size_variant as PartVariant]}</span>
+          {line.kind === 'consumable' && <span className="ml-1 rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-semibold text-orange-900" title="Used up at events. A short return is never a loss.">Used up at events</span>}
         </p>
         <p className="text-xs text-gray-500">Needed {line.needed}</p>
-        {missing === null && <p className="text-xs text-gray-400">Not counted back yet</p>}
-        {missing !== null && missing > 0 && <p className="text-xs font-bold text-red-700">Missing {missing}</p>}
-        {missing === 0 && <p className="text-xs font-semibold text-green-700">All back</p>}
+        {line.kind === 'consumable'
+          ? (c ? <p className="text-xs text-gray-600">{Math.max(0, line.needed - c.qty)} used up (not a loss)</p> : <p className="text-xs text-gray-400">Count what is left back. Not a loss.</p>)
+          : (
+            <>
+              {missing === null && <p className="text-xs text-gray-400">Not counted back yet</p>}
+              {missing !== null && missing > 0 && <p className="text-xs font-bold text-red-700">Missing {missing}</p>}
+              {missing === 0 && <p className="text-xs font-semibold text-green-700">All back</p>}
+            </>
+          )}
         {c && (
           <p className="text-[11px] text-gray-600">Returned {c.qty} by {c.by ?? 'someone'} at {checklistWhen(c.at)}{c.via === 'share' ? ' · via share link' : ''}</p>
         )}
