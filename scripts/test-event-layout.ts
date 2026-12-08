@@ -64,9 +64,9 @@ const products: OutputProduct[] = [
   { id: 'p4', sku: 'C6', name: 'Plain Series - Crew - Navy', image_url: null, category: 'crew' },
 ]
 const fixtures: FixtureDef[] = [
-  { id: 'f1', name: 'Grid wall panel', width: 1, depth: 0.1, unit: 'm', quantity_owned: 2, display_capacity: 24, color: null, photo_url: null, notes: null, active: true,
+  { id: 'f1', name: 'Grid wall panel', width: 1, depth: 0.1, unit: 'm', height: null, quantity_owned: 2, display_capacity: 24, color: null, photo_url: null, notes: null, active: true,
     accessories: [{ item: 'Hooks', qty: 20 }, { item: 'Clips', qty: 2 }] },
-  { id: 'f2', name: 'POS counter', width: 1, depth: 0.5, unit: 'm', quantity_owned: 1, display_capacity: 0, color: null, photo_url: null, notes: null, active: true,
+  { id: 'f2', name: 'POS counter', width: 1, depth: 0.5, unit: 'm', height: null, quantity_owned: 1, display_capacity: 0, color: null, photo_url: null, notes: null, active: true,
     accessories: [] },
 ]
 const content: LayoutContent = {

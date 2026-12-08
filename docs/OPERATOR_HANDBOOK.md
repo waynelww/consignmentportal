@@ -1280,7 +1280,7 @@ and types go on each, and the stock list that comes out of it.
 
 - **Where:** Fixtures library at `/admin/fixtures` (nav "Fixtures"). Per-event
   plan at `/admin/events/<id>/layout` (linked from the Layout card on the event
-  page). Tabs: Plan, Fixtures & stock, History.
+  page). Tabs: Plan, 3D view, Fixtures & stock, History.
 - **Access:** super_admin and ops_manager can edit. Data goes through
   `requireEventsAccess` and the service client; RLS is on with no policies.
 - **Database:** migration `supabase/migrations/20261207_event_layout_builder.sql`.
@@ -1290,6 +1290,11 @@ and types go on each, and the stock list that comes out of it.
   version check, returns `layout_conflict` on a stale save) and
   `event_layout_pos_history`, and the public bucket `layout-fixture-photos`.
   The migration seeds nothing: add fixtures yourself.
+- **Height migration:** `supabase/migrations/20261207_layout_fixture_height.sql`
+  adds `layout_fixtures.height` (nullable). **Not applied.** Apply it before
+  deploying this change: the fixture queries now select `height`, so until it is
+  applied the Fixtures page, the event Layout page and the share page cannot load
+  fixtures. It only touches `layout_fixtures`.
 - **Units:** booth and fixtures in m, ft, cm or grid squares. Grid cell size
   in m, ft or cm. Cells = ceil(size ÷ cell size), so a 7 m booth on 0.5 m
   cells is 14×14. Each side is capped at 120 cells.
@@ -1319,15 +1324,65 @@ and types go on each, and the stock list that comes out of it.
 - **History:** every save is a version with who, when and what changed. Old
   versions can be viewed and restored; a restore creates a new version.
 - **Share link:** view-only at `/layout-view/<token>`, always shows the latest
-  saved version, no login. The token is 24 random bytes. Regenerate invalidates
-  the old link. The public page shows no names and no notes. Path is allowed in
-  `proxy.ts`.
+  saved version, no login. It has the same 3D view as the admin page (see below),
+  with sock photos off to start. The token is 24 random bytes. Regenerate
+  invalidates the old link. The public page shows no names and no notes beyond
+  the fixture and SKU names it already lists. Path is allowed in `proxy.ts`.
+- **Fixture height:** optional, in the fixture's own unit (the Height field on
+  `/admin/fixtures`). Empty = a default picked from the fixture's name (in
+  `lib/layout/heights.ts`): grid wall panel 1.8 m, hanging rack 1.5 m, table
+  0.75 m, shelf 1.2 m, bin 0.6 m, POS counter 1.0 m, banner 2.0 m, patch station
+  0.9 m, anything else 1.0 m. The card and form show "(default)" when it is used.
+  Name words match whole words only ("cabinet" is not a bin). Height is used
+  only by the 3D view. Grid-square fixtures store height in squares of the
+  event's cell size, while the defaults are always metres.
+
+### 3D view
+
+A third-dimension picture of the plan, on the **3D view** tab (admin) and in the
+share page. It is built from the same saved content as the editor and changes
+nothing.
+
+- **What it draws:** the booth floor at its true size (booth units), a light grid
+  on the floor, each placed fixture as a box on its footprint, rotation and height,
+  in its library colour, with its name above it. Zones are drawn on the floor, and
+  a zone whose label contains "Entrance" is drawn in green.
+- **Front:** the Entrance side when a zone is labelled "Entrance" (the edge nearest
+  to it). Otherwise the bottom edge of the plan. The front edge has an amber line
+  and the caption says which edge it is.
+- **Camera:** Top, Front, Corner, and **Reset view** (re-frames the current angle).
+  Mouse: drag to turn, scroll to zoom, right-drag to move. Touch: one finger turns,
+  pinch zooms, two fingers move.
+- **Show sock photos:** the assigned SKUs' photos as small tiles, on the front face
+  of panels, racks and shelves, or on the top of tables, bins and POS counters. Up
+  to 12 per fixture. Photos load only when this is switched on. A photo that cannot
+  load (for example, the image host blocks it) shows the SKU on white instead.
+  **Off by default on phones** on the admin page, and off on the share page.
+- **Download image:** a PNG of the current view, for sharing.
+- **Unsaved changes:** the 3D view shows the **last saved version**. If the Plan
+  has unsaved changes, a note says so. The Plan stays loaded when you switch tabs,
+  so those edits are kept until you save or leave the page. (Before this change,
+  switching tabs discarded them.)
+- **Read-only:** nothing in 3D can be edited, saved or versioned. It reads the
+  layout and the SKU photos only. No Office stock and no event stock is touched.
+- **Loading and speed:** three.js (pinned to 0.187.0 in package.json) loads only when
+  the 3D view opens, on the client (`components/layout/View3D.tsx`). The scene is
+  simple boxes and flat tiles; photos are 128 px. A frame is drawn only while the
+  camera moves. The pure geometry (heights, front edge, floor, cameras) is in
+  `lib/layout/scene3d.ts`, and `npx tsx scripts/test-layout-scene3d.ts` checks it.
+- **Needs WebGL.** If the browser has none, the 3D view shows a message and the
+  2D plan still works.
+- **Known limits:** the photos need the image host to allow cross-origin loading
+  (Shopify and Supabase do). Otherwise the SKU placeholder shows. The 3D view was
+  checked in a headless browser with mock data, not on a phone with live data.
+
 - **Load into event stock:** "Load stock list into event stock" opens the
   existing Add stock flow on the event page, pre-filled. Nothing is added until
   you confirm. Patches are skipped. Disabled if the event is closed or the list
   is empty. Event POS, event stock and event close counts are unchanged.
 - **Known limits:** the phone drag path is tap-to-place; print output and photo
   upload were not checked against live data before the migration is applied.
+  The 3D view is described above.
 
 ## Payment receipts (store upload)
 

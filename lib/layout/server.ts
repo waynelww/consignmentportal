@@ -58,7 +58,7 @@ export async function loadEvent(svc: Svc, eventId: string): Promise<EventRow | n
 export async function loadFixtures(svc: Svc): Promise<FixtureDef[]> {
   const rows = await fetchAll<Record<string, unknown>>((from, to) =>
     svc.from('layout_fixtures')
-      .select('id, name, width, depth, unit, quantity_owned, display_capacity, color, photo_url, notes, active, accessories')
+      .select('id, name, width, depth, unit, height, quantity_owned, display_capacity, color, photo_url, notes, active, accessories')
       .order('name')
       .range(from, to))
   return rows.map(toFixtureDef)
@@ -71,6 +71,7 @@ export function toFixtureDef(r: Record<string, unknown>): FixtureDef {
     width: Number(r.width),
     depth: Number(r.depth),
     unit: r.unit as LayoutUnit,
+    height: r.height == null ? null : Number(r.height),
     quantity_owned: Number(r.quantity_owned ?? 0),
     display_capacity: Number(r.display_capacity ?? 0),
     color: (r.color as string | null) ?? null,
@@ -344,7 +345,7 @@ export async function buildPublicView(svc: Svc, token: string) {
     updated_at: layout.updated_at,
     content,
     fixtures: fixtures.filter((f) => f.active || content.items.some((i) => i.fixture_id === f.id)).map((f) => ({
-      id: f.id, name: f.name, width: f.width, depth: f.depth, unit: f.unit, color: f.color, photo_url: f.photo_url, display_capacity: f.display_capacity,
+      id: f.id, name: f.name, width: f.width, depth: f.depth, unit: f.unit, height: f.height, color: f.color, photo_url: f.photo_url, display_capacity: f.display_capacity,
     })),
     colours: colours.map((c) => ({ id: c.id, sku: c.sku, name: c.name, image_url: c.image_url, category: c.category })),
     outputs,

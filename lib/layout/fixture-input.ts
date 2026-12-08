@@ -7,6 +7,8 @@ export const FixtureInputSchema = z.object({
   width: z.number().finite().gt(0, 'Width must be more than 0').max(500),
   depth: z.number().finite().gt(0, 'Depth must be more than 0').max(500),
   unit: z.enum(LAYOUT_UNITS),
+  // Optional. null clears it (default height); omitted leaves the stored value alone.
+  height: z.number().finite().gt(0, 'Height must be more than 0').max(500).nullable().optional(),
   quantity_owned: z.number().int().min(0).max(9999),
   display_capacity: z.number().int().min(0, 'Capacity cannot be negative').max(100000),
   color: z.string().regex(/^#[0-9A-Fa-f]{6}$/, 'Colour must look like #AABBCC').nullable(),
@@ -27,6 +29,7 @@ export function fixtureRow(input: FixtureInput) {
     width: input.width,
     depth: input.depth,
     unit: input.unit,
+    ...(input.height !== undefined ? { height: input.height } : {}),
     quantity_owned: input.quantity_owned,
     display_capacity: input.display_capacity,
     color: input.color,

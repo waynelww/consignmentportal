@@ -52,7 +52,7 @@ export interface PublicLayoutView {
   version: number
   updated_at: string
   content: LayoutContent
-  fixtures: { id: string; name: string; width: number; depth: number; unit: FixtureDef['unit']; color: string | null; photo_url: string | null; display_capacity: number }[]
+  fixtures: { id: string; name: string; width: number; depth: number; unit: FixtureDef['unit']; height: number | null; color: string | null; photo_url: string | null; display_capacity: number }[]
   colours: ColourOption[]
   outputs: LayoutOutputs
   changes_after_final: { version_no: number; description: string; reason: string | null; changed_at: string }[]
