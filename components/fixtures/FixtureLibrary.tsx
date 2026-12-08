@@ -3,6 +3,8 @@
 // Fixture library (Operations → Fixtures). Any admin or ops manager can add and
 // edit. Nothing is seeded: the team enters the real fixtures. Fixtures are
 // switched off rather than deleted, so layouts that use them keep working.
+// Recipes (the parts for one copy of a fixture) are saved with their own button,
+// separately from the fixture's own Save.
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
@@ -10,7 +12,23 @@ import { Plus, Pencil, X, Loader2, Image as ImageIcon, Trash2 } from 'lucide-rea
 import { cn } from '@/lib/utils'
 import { formatMeasure } from '@/lib/layout/format'
 import { defaultHeightInUnit, defaultFor } from '@/lib/layout/heights'
-import { LAYOUT_UNITS, LAYOUT_UNIT_LABELS, type FixtureDef, type LayoutUnit } from '@/lib/layout/types'
+import {
+  LAYOUT_UNITS, LAYOUT_UNIT_LABELS, RECIPE_ROLES,
+  type FixtureDef, type FixtureStyle, type LayoutUnit, type RecipeLine, type RecipeRole,
+} from '@/lib/layout/types'
+import { PART_VARIANTS, PART_VARIANT_LABELS, type PartDef } from '@/lib/layout/parts'
+import { checkRecipe } from '@/lib/layout/recipes'
+
+type Body = Record<string, unknown>
+
+/** A recipe line while it is being edited. qty is text so the field can be empty while typing. */
+interface RecipeDraft {
+  part_id: string
+  qty: string
+  role: RecipeRole
+  /** Optional line: left out of a placed fixture when its option is off (Table: patch machines). */
+  optional: boolean
+}
 
 interface FormState {
   id: string | null
@@ -27,11 +45,38 @@ interface FormState {
   active: boolean
   accessories: { item: string; qty: string }[]
   photo_url: string | null
+  style: FixtureStyle
+  top_image_url: string | null
+  recipe: RecipeDraft[]
+}
+
+interface StarterResult {
+  set: string[]
+  skipped: { fixture: string; reason: string }[]
 }
 
 const EMPTY: FormState = {
   id: null, name: '', width: '', depth: '', unit: 'ft', height: '', quantity_owned: '0', display_capacity: '0',
-  color: null, notes: '', active: true, accessories: [], photo_url: null,
+  color: null, notes: '', active: true, accessories: [], photo_url: null, style: 'box', top_image_url: null, recipe: [],
+}
+
+const STYLE_LABELS: Record<FixtureStyle, string> = { box: 'Box (plain)', pegboard: 'Pegboard rack', counter: 'Counter (Table)' }
+const ROLE_LABELS: Record<RecipeRole, string> = { stand: 'Stand', pegboard: 'Pegboard panel', other: 'Other' }
+const STARTER_CONFIRM = 'This sets the recipe on Regular rack, Wide rack, Short regular rack and Short wide rack, if they have no recipe yet. It also sets Table to Counter with display capacity 0 (its recipe is added if it has none). It needs the starter parts loaded first (Parts page).'
+
+/** Reads a JSON body without throwing (a killed function returns an empty body). */
+async function readBody(res: Response): Promise<Body> {
+  try {
+    const v: unknown = await res.json()
+    return v && typeof v === 'object' ? (v as Body) : {}
+  } catch {
+    return {}
+  }
+}
+
+/** The server's { error } text, or the fallback. Never raw JSON. */
+function errorFrom(body: Body, fallback: string): string {
+  return typeof body.error === 'string' && body.error.trim() ? body.error : fallback
 }
 
 function toForm(f: FixtureDef): FormState {
@@ -42,46 +87,118 @@ function toForm(f: FixtureDef): FormState {
     color: f.color, notes: f.notes ?? '', active: f.active,
     accessories: f.accessories.map((a) => ({ item: a.item, qty: String(a.qty) })),
     photo_url: f.photo_url,
+    style: f.style ?? 'box',
+    top_image_url: f.top_image_url ?? null,
+    recipe: (f.recipe ?? []).map((l) => ({ part_id: l.part_id, qty: String(l.qty), role: l.role, optional: l.optional === true })),
   }
+}
+
+/** Recipe draft → lines for the server (lines without a part are left out). */
+function draftToLines(draft: RecipeDraft[]): RecipeLine[] {
+  return draft
+    .filter((l) => l.part_id)
+    .map((l) => ({ part_id: l.part_id, qty: Number(l.qty), role: l.role, ...(l.optional ? { optional: true } : {}) }))
+}
+
+/** Rule messages shown in place. Empty = the recipe can be saved. */
+function draftErrors(draft: RecipeDraft[], partsById: Map<string, PartDef>): string[] {
+  const errs: string[] = []
+  if (draft.some((l) => !l.part_id)) errs.push('Choose a part on every line.')
+  if (draft.some((l) => { const q = Number(l.qty); return !Number.isInteger(q) || q < 1 || q > 999 })) {
+    errs.push('Quantity must be a whole number from 1 to 999.')
+  }
+  const names = new Map<string, string>()
+  partsById.forEach((p, id) => names.set(id, p.name))
+  errs.push(...checkRecipe(draftToLines(draft), names))
+  return Array.from(new Set(errs))
+}
+
+/** Summary shown as the user edits. */
+function draftSummary(draft: RecipeDraft[], partsById: Map<string, PartDef>): string[] {
+  const nameOf = (id: string) => partsById.get(id)?.name ?? 'Missing part'
+  const out: string[] = []
+  for (const l of draft) {
+    if (!l.part_id) continue
+    if (l.role === 'stand') out.push(`Stand ${l.qty} × ${nameOf(l.part_id)}`)
+  }
+  for (const l of draft) {
+    if (!l.part_id) continue
+    if (l.role === 'pegboard') out.push(`Pegboard panels ${l.qty} → hooks = ${l.qty} × hooks per board (set on the layout)`)
+  }
+  for (const l of draft) {
+    if (!l.part_id) continue
+    if (l.role === 'other') out.push(`${l.qty} × ${nameOf(l.part_id)}`)
+  }
+  return out
+}
+
+/** Short recipe line for the fixture card, e.g. "2 stands · 4 pegboard panels · 1 base board". */
+function cardSummary(recipe: RecipeLine[], partsById: Map<string, PartDef>): string {
+  return recipe.map((l) => {
+    if (l.role === 'stand') return `${l.qty} ${l.qty === 1 ? 'stand' : 'stands'}`
+    if (l.role === 'pegboard') return `${l.qty} pegboard ${l.qty === 1 ? 'panel' : 'panels'}`
+    const name = partsById.get(l.part_id)?.name.replace(/\s+[–-]\s+(regular|wide)$/i, '') ?? 'missing part'
+    return `${l.qty} × ${name}`
+  }).join(' · ')
 }
 
 export function FixtureLibrary() {
   const [fixtures, setFixtures] = useState<FixtureDef[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [parts, setParts] = useState<PartDef[] | null>(null)
+  const [partsError, setPartsError] = useState<string | null>(null)
   const [form, setForm] = useState<FormState | null>(null)
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const [savingRecipe, setSavingRecipe] = useState(false)
+  const [starting, setStarting] = useState(false)
+  const [starterResult, setStarterResult] = useState<StarterResult | null>(null)
 
   const load = useCallback(async () => {
     try {
       const res = await fetch('/api/fixtures')
-      const body = await res.json().catch(() => ({}))
-      if (!res.ok) { setError(body.error ?? 'Could not load fixtures'); return }
+      const body = await readBody(res)
+      if (!res.ok) { setError(errorFrom(body, 'Could not load fixtures')); return }
       setError(null)
-      setFixtures(body.fixtures as FixtureDef[])
+      setFixtures(Array.isArray(body.fixtures) ? (body.fixtures as FixtureDef[]) : [])
     } catch {
       setError('Could not reach the server. Check the connection and reload.')
     }
   }, [])
 
-  useEffect(() => { void load() }, [load])
+  const loadParts = useCallback(async () => {
+    try {
+      const res = await fetch('/api/parts')
+      const body = await readBody(res)
+      if (!res.ok) { setPartsError(errorFrom(body, 'Could not load parts')); return }
+      setPartsError(null)
+      setParts(Array.isArray(body.parts) ? (body.parts as PartDef[]) : [])
+    } catch {
+      setPartsError('Could not reach the server to load parts.')
+    }
+  }, [])
+
+  useEffect(() => { void load(); void loadParts() }, [load, loadParts])
 
   const sorted = useMemo(() => (fixtures ?? []).slice().sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name)), [fixtures])
+  const partsById = useMemo(() => new Map((parts ?? []).map((p) => [p.id, p] as const)), [parts])
 
   function set<K extends keyof FormState>(k: K, v: FormState[K]) {
     setForm((f) => (f ? { ...f, [k]: v } : f))
   }
 
-  async function uploadPhoto(file: File) {
+  async function uploadImage(file: File, field: 'photo_url' | 'top_image_url') {
     if (file.size > 4 * 1024 * 1024) { toast.error('Photo is over 4 MB. Use a smaller photo.'); return }
     setUploading(true)
     try {
       const fd = new FormData()
       fd.append('file', file)
       const res = await fetch('/api/fixtures/photo', { method: 'POST', body: fd })
-      const body = await res.json().catch(() => ({}))
-      if (!res.ok) { toast.error(body.error ?? 'Could not upload the photo'); return }
-      set('photo_url', body.url as string)
+      const body = await readBody(res)
+      if (!res.ok) { toast.error(errorFrom(body, 'Could not upload the photo')); return }
+      const url = typeof body.url === 'string' ? body.url : ''
+      if (!url) { toast.error('Could not upload the photo. Try again.'); return }
+      set(field, url)
     } catch {
       toast.error('Could not upload the photo. Check the connection.')
     } finally {
@@ -107,6 +224,8 @@ export function FixtureLibrary() {
         .filter((a) => a.item.trim())
         .map((a) => ({ item: a.item.trim(), qty: Math.round(Number(a.qty) || 0) })),
       photo_url: form.photo_url,
+      style: form.style,
+      top_image_url: form.top_image_url,
     }
     setSaving(true)
     try {
@@ -116,11 +235,12 @@ export function FixtureLibrary() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       })
-      const body = await res.json().catch(() => ({}))
-      if (!res.ok) { toast.error(body.error ?? 'Could not save the fixture'); return }
+      const body = await readBody(res)
+      if (!res.ok) { toast.error(errorFrom(body, 'Could not save the fixture')); return }
       // A new fixture gets its photo in a second step, once its id exists.
-      if (!form.id && form.photo_url && body.id) {
-        await fetch(`/api/fixtures/${body.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+      const newId = typeof body.id === 'string' ? body.id : null
+      if (!form.id && form.photo_url && newId) {
+        await fetch(`/api/fixtures/${newId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
       }
       toast.success(form.id ? 'Fixture saved' : 'Fixture added')
       setForm(null)
@@ -129,6 +249,48 @@ export function FixtureLibrary() {
       toast.error('Could not reach the server. Try again.')
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function saveRecipe() {
+    if (!form?.id) return
+    setSavingRecipe(true)
+    try {
+      const res = await fetch(`/api/fixtures/${form.id}/recipe`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lines: draftToLines(form.recipe) }),
+      })
+      const body = await readBody(res)
+      if (!res.ok) { toast.error(errorFrom(body, 'Could not save the recipe')); return }
+      toast.success(form.recipe.length === 0 ? 'Recipe cleared' : 'Recipe saved')
+      void load()
+    } catch {
+      toast.error('Could not reach the server. Try again.')
+    } finally {
+      setSavingRecipe(false)
+    }
+  }
+
+  async function loadStarterRecipes() {
+    if (!window.confirm(STARTER_CONFIRM)) return
+    setStarting(true)
+    try {
+      const res = await fetch('/api/fixtures/starter-recipes', { method: 'POST' })
+      const body = await readBody(res)
+      if (!res.ok) { toast.error(errorFrom(body, 'Could not load the starter recipes')); return }
+      const setList = Array.isArray(body.set) ? (body.set as { fixture?: unknown }[]) : []
+      const skippedList = Array.isArray(body.skipped) ? (body.skipped as { fixture?: unknown; reason?: unknown }[]) : []
+      setStarterResult({
+        set: setList.map((s) => String(s.fixture ?? '')),
+        skipped: skippedList.map((s) => ({ fixture: String(s.fixture ?? ''), reason: String(s.reason ?? 'Skipped') })),
+      })
+      void load()
+      void loadParts()
+    } catch {
+      toast.error('Could not reach the server. Try again.')
+    } finally {
+      setStarting(false)
     }
   }
 
@@ -141,8 +303,8 @@ export function FixtureLibrary() {
         display_capacity: f.display_capacity, color: f.color, notes: f.notes, active: !f.active, accessories: f.accessories,
       }),
     })
-    const body = await res.json().catch(() => ({}))
-    if (!res.ok) { toast.error(body.error ?? 'Could not change the fixture'); return }
+    const body = await readBody(res)
+    if (!res.ok) { toast.error(errorFrom(body, 'Could not change the fixture')); return }
     void load()
   }
 
@@ -153,11 +315,37 @@ export function FixtureLibrary() {
           <h2 className="text-lg font-bold text-gray-900">Fixtures</h2>
           <p className="text-xs text-gray-500">The booth fixtures we own. Each event layout places them on a grid.</p>
         </div>
-        <button type="button" onClick={() => setForm({ ...EMPTY, accessories: [] })}
-          className="flex items-center gap-1.5 rounded-lg bg-[#0A0A0A] px-3 py-2 text-xs font-semibold text-[#FFD700] hover:opacity-90">
-          <Plus size={14} /> Add fixture
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={loadStarterRecipes} disabled={starting}
+            className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-semibold text-gray-800 hover:bg-gray-50 disabled:opacity-40">
+            {starting && <Loader2 size={14} className="animate-spin" />} Load starter recipes
+          </button>
+          <button type="button" onClick={() => setForm({ ...EMPTY, accessories: [], recipe: [] })}
+            className="flex items-center gap-1.5 rounded-lg bg-[#0A0A0A] px-3 py-2 text-xs font-semibold text-[#FFD700] hover:opacity-90">
+            <Plus size={14} /> Add fixture
+          </button>
+        </div>
       </div>
+
+      {starterResult && (
+        <div className="rounded-lg border border-gray-200 bg-white p-3 text-xs text-gray-800">
+          <div className="flex items-start justify-between gap-2">
+            <p className="font-semibold">
+              {starterResult.set.length === 1 ? 'Set on 1 fixture' : `Set on ${starterResult.set.length} fixtures`}
+              {starterResult.set.length > 0 && <span className="font-normal text-gray-600">: {starterResult.set.join(', ')}</span>}
+            </p>
+            <button type="button" onClick={() => setStarterResult(null)} aria-label="Dismiss" className="p-0.5 text-gray-400 hover:text-gray-900"><X size={14} /></button>
+          </div>
+          {starterResult.skipped.length > 0 && (
+            <div className="mt-2">
+              <p className="font-semibold text-amber-800">Skipped</p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-amber-900">
+                {starterResult.skipped.map((s, i) => <li key={`${s.fixture}-${i}`}>{s.fixture ? `${s.fixture}: ` : ''}{s.reason}</li>)}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
 
       {error && <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</p>}
       {!fixtures && !error && <div className="flex items-center gap-2 py-10 text-sm text-gray-500"><Loader2 size={16} className="animate-spin" /> Loading…</div>}
@@ -170,30 +358,43 @@ export function FixtureLibrary() {
 
       {sorted.length > 0 && (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {sorted.map((f) => (
-            <div key={f.id} className={cn('flex gap-3 rounded-xl border bg-white p-3 shadow-sm', f.active ? 'border-gray-100' : 'border-gray-200 opacity-60')}>
-              {f.photo_url
-                // eslint-disable-next-line @next/next/no-img-element
-                ? <img src={f.photo_url} alt="" className="h-20 w-20 shrink-0 rounded-lg object-cover border border-gray-200" loading="lazy" />
-                : <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-lg border border-gray-200 text-gray-300" style={{ background: f.color ?? '#F9FAFB' }}><ImageIcon size={18} /></div>}
-              <div className="min-w-0 flex-1">
-                <div className="flex items-start justify-between gap-2">
-                  <p className="text-sm font-semibold text-gray-900 truncate">{f.name}</p>
-                  {!f.active && <span className="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-gray-600">Off</span>}
-                </div>
-                <p className="text-[11px] text-gray-600">{formatMeasure(f.width, f.unit)} × {formatMeasure(f.depth, f.unit)}</p>
-                <p className="text-[11px] text-gray-600">Height {f.height != null ? formatMeasure(f.height, f.unit) : `${formatMeasure(defaultHeightInUnit(f.name, f.unit).value, defaultHeightInUnit(f.name, f.unit).unit)} (default)`}</p>
-                <p className="text-[11px] text-gray-600">Owned {f.quantity_owned} · {f.display_capacity} pairs display</p>
-                {f.accessories.length > 0 && (
-                  <p className="text-[11px] text-gray-500 truncate">{f.accessories.map((a) => `${a.qty} ${a.item}`).join(', ')}</p>
-                )}
-                <div className="mt-2 flex gap-3 text-xs font-semibold">
-                  <button type="button" onClick={() => setForm(toForm(f))} className="flex items-center gap-1 text-gray-800 hover:underline"><Pencil size={12} /> Edit</button>
-                  <button type="button" onClick={() => toggleActive(f)} className="text-gray-500 hover:underline">{f.active ? 'Switch off' : 'Switch on'}</button>
+          {sorted.map((f) => {
+            const recipe = f.recipe ?? []
+            const recipeProblems = recipe.length > 0 && parts ? checkRecipe(recipe, new Map(Array.from(partsById, ([id, p]) => [id, p.name] as const))) : []
+            return (
+              <div key={f.id} className={cn('flex gap-3 rounded-xl border bg-white p-3 shadow-sm', f.active ? 'border-gray-100' : 'border-gray-200 opacity-60')}>
+                {f.photo_url
+                  // eslint-disable-next-line @next/next/no-img-element
+                  ? <img src={f.photo_url} alt="" className="h-20 w-20 shrink-0 rounded-lg object-cover border border-gray-200" loading="lazy" />
+                  : <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-lg border border-gray-200 text-gray-300" style={{ background: f.color ?? '#F9FAFB' }}><ImageIcon size={18} /></div>}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-sm font-semibold text-gray-900 truncate">{f.name}</p>
+                    <div className="flex shrink-0 gap-1">
+                      <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-semibold', f.style === 'pegboard' ? 'bg-amber-100 text-amber-900' : 'bg-gray-100 text-gray-700')}>
+                        {f.style === 'pegboard' ? 'Pegboard rack' : f.style === 'counter' ? 'Counter' : 'Box'}
+                      </span>
+                      {!f.active && <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-gray-600">Off</span>}
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-gray-600">{formatMeasure(f.width, f.unit)} × {formatMeasure(f.depth, f.unit)}</p>
+                  <p className="text-[11px] text-gray-600">Height {f.height != null ? formatMeasure(f.height, f.unit) : `${formatMeasure(defaultHeightInUnit(f.name, f.unit).value, defaultHeightInUnit(f.name, f.unit).unit)} (default)`}</p>
+                  <p className="text-[11px] text-gray-600">Owned {f.quantity_owned} · {f.display_capacity} pairs display</p>
+                  {recipe.length > 0
+                    ? <p className="text-[11px] text-gray-700 truncate" title={parts ? cardSummary(recipe, partsById) : undefined}>{parts ? cardSummary(recipe, partsById) : 'Loading recipe…'}</p>
+                    : <p className="text-[11px] text-gray-500">No recipe yet — uses the display capacity</p>}
+                  {recipeProblems.length > 0 && <p className="text-[11px] font-semibold text-amber-800">Recipe needs a fix: open Edit</p>}
+                  {f.accessories.length > 0 && (
+                    <p className="text-[11px] text-gray-500 truncate">{f.accessories.map((a) => `${a.qty} ${a.item}`).join(', ')}</p>
+                  )}
+                  <div className="mt-2 flex gap-3 text-xs font-semibold">
+                    <button type="button" onClick={() => setForm(toForm(f))} className="flex items-center gap-1 text-gray-800 hover:underline"><Pencil size={12} /> Edit</button>
+                    <button type="button" onClick={() => toggleActive(f)} className="text-gray-500 hover:underline">{f.active ? 'Switch off' : 'Switch on'}</button>
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
 
@@ -265,6 +466,35 @@ export function FixtureLibrary() {
                 </div>
               </div>
 
+              <Field label="3D style">
+                <select value={form.style} onChange={(e) => set('style', e.target.value as FixtureStyle)} className="input bg-white">
+                  {(Object.keys(STYLE_LABELS) as FixtureStyle[]).map((s) => <option key={s} value={s}>{STYLE_LABELS[s]}</option>)}
+                </select>
+                <span className="text-[10px] text-gray-500">Pegboard rack draws the rack from its recipe in the 3D view. Counter draws the event Table (a counter that holds no stock: display capacity is ignored).</span>
+              </Field>
+
+              {(form.style === 'pegboard' || form.style === 'counter') && (
+                <div>
+                  <p className="mb-1 text-xs font-semibold text-gray-700">{form.style === 'counter' ? 'Logo image on the front sticker (optional, up to 4 MB; empty = XOCKS logo)' : 'Top board image (optional, up to 4 MB)'}</p>
+                  <div className="flex items-center gap-3">
+                    {form.top_image_url
+                      // eslint-disable-next-line @next/next/no-img-element
+                      ? <img src={form.top_image_url} alt="" className="h-14 w-24 rounded-lg object-contain bg-black border border-gray-200" />
+                      : <div className="flex h-14 w-24 items-center justify-center rounded-lg border border-dashed border-gray-300 bg-black text-[10px] text-gray-400">{form.name.trim() || 'Fixture name'}</div>}
+                    <div className="flex flex-col gap-1">
+                      <input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploading}
+                        onChange={(e) => { const f = e.target.files?.[0]; if (f) void uploadImage(f, 'top_image_url'); e.target.value = '' }}
+                        className="text-xs" />
+                      {form.top_image_url && (
+                        <button type="button" onClick={() => set('top_image_url', null)} className="self-start text-xs font-semibold text-gray-600 hover:underline">Remove</button>
+                      )}
+                    </div>
+                    {uploading && <Loader2 size={14} className="animate-spin text-gray-500" />}
+                  </div>
+                  <span className="text-[10px] text-gray-500">Shown on the top logo board of a 2 m rack. Leave empty for black with the fixture name.</span>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-2">
                 <Field label="Grid colour">
                   <div className="flex items-center gap-2">
@@ -286,7 +516,7 @@ export function FixtureLibrary() {
                     ? <img src={form.photo_url} alt="" className="h-14 w-14 rounded-lg object-cover border border-gray-200" />
                     : <div className="h-14 w-14 rounded-lg border border-dashed border-gray-300" />}
                   <input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploading}
-                    onChange={(e) => { const f = e.target.files?.[0]; if (f) void uploadPhoto(f); e.target.value = '' }}
+                    onChange={(e) => { const f = e.target.files?.[0]; if (f) void uploadImage(f, 'photo_url'); e.target.value = '' }}
                     className="text-xs" />
                   {uploading && <Loader2 size={14} className="animate-spin text-gray-500" />}
                 </div>
@@ -295,6 +525,17 @@ export function FixtureLibrary() {
               <Field label="Notes">
                 <textarea value={form.notes} onChange={(e) => set('notes', e.target.value)} rows={2} maxLength={500} className="input" />
               </Field>
+
+              <RecipeEditor
+                saved={!!form.id}
+                draft={form.recipe}
+                parts={parts}
+                partsError={partsError}
+                partsById={partsById}
+                saving={savingRecipe}
+                onChange={(recipe) => set('recipe', recipe)}
+                onSave={saveRecipe}
+              />
             </div>
 
             <div className="mt-5 flex justify-end gap-2">
@@ -309,6 +550,128 @@ export function FixtureLibrary() {
       )}
       {/* Scoped to this page's form inputs only. */}
       <style>{`.fixture-library .input { width: 100%; padding: 0.5rem 0.625rem; font-size: 0.875rem; border: 1px solid #e5e7eb; border-radius: 0.5rem; }`}</style>
+    </div>
+  )
+}
+
+function RecipeEditor({ saved, draft, parts, partsError, partsById, saving, onChange, onSave }: {
+  saved: boolean
+  draft: RecipeDraft[]
+  parts: PartDef[] | null
+  partsError: string | null
+  partsById: Map<string, PartDef>
+  saving: boolean
+  onChange: (draft: RecipeDraft[]) => void
+  onSave: () => void
+}) {
+  const activeIds = useMemo(() => new Set((parts ?? []).filter((p) => p.active).map((p) => p.id)), [parts])
+
+  if (!saved) {
+    return (
+      <div className="rounded-lg border border-dashed border-gray-300 p-3">
+        <p className="text-xs font-semibold text-gray-700">Recipe</p>
+        <p className="mt-1 text-[11px] text-gray-500">Save the fixture first, then add its recipe (the parts for one copy).</p>
+      </div>
+    )
+  }
+
+  const errors = parts ? draftErrors(draft, partsById) : []
+  const summary = parts ? draftSummary(draft, partsById) : []
+
+  function setLine(i: number, patch: Partial<RecipeDraft>) {
+    onChange(draft.map((l, j) => (j === i ? { ...l, ...patch } : l)))
+  }
+
+  return (
+    <div className="space-y-3 rounded-lg border border-gray-200 p-3">
+      <div>
+        <p className="text-xs font-semibold text-gray-700">Recipe (parts for one copy)</p>
+        <p className="text-[10px] text-gray-500">Recipes are saved with <strong>Save recipe</strong>, separately from the fixture&apos;s own Save.</p>
+      </div>
+
+      {partsError && <p className="rounded border border-red-200 bg-red-50 p-2 text-[11px] text-red-800">{partsError}</p>}
+      {!parts && !partsError && <p className="flex items-center gap-2 text-[11px] text-gray-500"><Loader2 size={12} className="animate-spin" /> Loading parts…</p>}
+
+      {parts && (
+        <>
+          {draft.length === 0 && <p className="text-[11px] text-gray-500">No recipe yet. This fixture uses its display capacity. Saving with no lines clears the recipe.</p>}
+
+          <div className="space-y-2">
+            {draft.map((l, i) => {
+              const part = l.part_id ? partsById.get(l.part_id) : undefined
+              const warn = !l.part_id
+                ? null
+                : !part
+                  ? 'This part is no longer in the parts library. Pick another part.'
+                  : !activeIds.has(part.id)
+                    ? 'This part is switched off. Switch it on in Parts or pick another part.'
+                    : null
+              return (
+                <div key={i} className="space-y-2 rounded-lg border border-gray-200 p-2">
+                  <div className="flex gap-2">
+                    <select value={l.part_id} onChange={(e) => setLine(i, { part_id: e.target.value })} aria-label="Part"
+                      className="input min-w-0 flex-1 bg-white">
+                      <option value="">Choose a part…</option>
+                      {PART_VARIANTS.map((v) => {
+                        const group = (parts ?? []).filter((p) => p.active && p.size_variant === v)
+                        if (group.length === 0) return null
+                        return (
+                          <optgroup key={v} label={PART_VARIANT_LABELS[v]}>
+                            {group.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                          </optgroup>
+                        )
+                      })}
+                      {l.part_id && !activeIds.has(l.part_id) && (
+                        <option value={l.part_id}>{part ? `${part.name} (switched off)` : 'Missing part'}</option>
+                      )}
+                    </select>
+                    <button type="button" onClick={() => onChange(draft.filter((_, j) => j !== i))} aria-label="Remove line"
+                      className="px-2 text-gray-400 hover:text-red-600"><Trash2 size={14} /></button>
+                  </div>
+                  <div className="flex gap-2">
+                    <div className="w-24 shrink-0" title="Quantity (1–999)">
+                      <input type="number" min={1} max={999} step={1} value={l.qty} aria-label="Quantity"
+                        onChange={(e) => setLine(i, { qty: e.target.value })} className="input" />
+                    </div>
+                    <label className="flex shrink-0 items-center gap-1 text-[11px] text-gray-700" title="Left out of a placed fixture when its option is off (Bring patch machines)">
+                      <input type="checkbox" checked={l.optional} onChange={(e) => setLine(i, { optional: e.target.checked })} />
+                      Optional
+                    </label>
+                    <select value={l.role} onChange={(e) => setLine(i, { role: e.target.value as RecipeRole })} aria-label="Role"
+                      className="input min-w-0 flex-1 bg-white">
+                      {RECIPE_ROLES.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
+                    </select>
+                  </div>
+                  {warn && <p className="text-[11px] font-semibold text-amber-800">{warn}</p>}
+                </div>
+              )
+            })}
+          </div>
+
+          <button type="button" onClick={() => onChange([...draft, { part_id: '', qty: '1', role: 'other', optional: false }])}
+            className="text-xs font-semibold text-[#B45309] hover:underline">+ Add line</button>
+
+          {summary.length > 0 && (
+            <ul className="space-y-0.5 text-[11px] text-gray-700">
+              {summary.map((s, i) => <li key={i}>{s}</li>)}
+            </ul>
+          )}
+
+          {errors.length > 0 && (
+            <ul className="space-y-0.5 rounded border border-red-200 bg-red-50 p-2 text-[11px] text-red-800">
+              {errors.map((e, i) => <li key={i}>{e}</li>)}
+            </ul>
+          )}
+
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[10px] text-gray-500">Rules: exactly 2 stands (one each side), at most one stand part, at most one pegboard panel part, no duplicate parts.</p>
+            <button type="button" disabled={saving || errors.length > 0} onClick={onSave}
+              className="shrink-0 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-800 hover:bg-gray-50 disabled:opacity-40">
+              {saving ? 'Saving…' : 'Save recipe'}
+            </button>
+          </div>
+        </>
+      )}
     </div>
   )
 }

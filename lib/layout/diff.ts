@@ -2,12 +2,15 @@
 // for the history log. Pure. Fixtures and colours are matched by their ids,
 // so a moved or renamed fixture is "moved", never "removed and added".
 
-import type { LayoutContent, PlacedFixture } from './types'
-import { PRODUCT_TYPE_LABELS, type LayoutProductType } from './types'
+import type { LayoutContent, LayoutExtra, PlacedFixture, HookType, HooksPerBoard } from './types'
+import { HOOK_TYPE_LABELS, PRODUCT_TYPE_LABELS, type LayoutProductType } from './types'
+import { layoutHooks } from './hooks'
 
 export interface DiffNames {
   fixtureName: (fixtureId: string) => string
   colourLabel: (productId: string) => string
+  /** Part name for the extras lines. Optional: without it the lines say "a part". */
+  partName?: (partId: string) => string
 }
 
 const fmt = (n: number) => (Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2))))
@@ -52,6 +55,46 @@ function fixtureLines(prev: PlacedFixture, next: PlacedFixture, names: DiffNames
   if (prev.patches !== next.patches) {
     out.push(`${name}: patches ${next.patches ? 'on' : 'off'}`)
   }
+  const prevPatchMachines = prev.bring_patch_machines !== false
+  const nextPatchMachines = next.bring_patch_machines !== false
+  if (prevPatchMachines !== nextPatchMachines) {
+    out.push(`${name}: bring patch machines ${nextPatchMachines ? 'on' : 'off'}`)
+  }
+  const prevPerBoard = prev.hooks_per_board ?? null
+  const nextPerBoard = next.hooks_per_board ?? null
+  if (prevPerBoard !== nextPerBoard) {
+    out.push(`${name}: hooks per board ${overrideLabel(prevPerBoard)} → ${overrideLabel(nextPerBoard)}`)
+  }
+  const prevHookType = prev.hook_type ?? null
+  const nextHookType = next.hook_type ?? null
+  if (prevHookType !== nextHookType) {
+    out.push(`${name}: hook type ${overrideTypeLabel(prevHookType)} → ${overrideTypeLabel(nextHookType)}`)
+  }
+  return out
+}
+
+/** Override shown in the change log: a number, or "layout default" when unset. */
+function overrideLabel(v: HooksPerBoard | null): string {
+  return v === null ? 'layout default' : String(v)
+}
+
+function overrideTypeLabel(v: HookType | null): string {
+  return v === null ? 'layout default' : HOOK_TYPE_LABELS[v]
+}
+
+/** Change lines for the extras list (parts not on a fixture). Matched by part id. */
+function extrasLines(prev: LayoutExtra[], next: LayoutExtra[], names: DiffNames): string[] {
+  const out: string[] = []
+  const label = (id: string) => names.partName?.(id) ?? 'a part'
+  const before = new Map(prev.map((x) => [x.part_id, x.qty]))
+  const after = new Map(next.map((x) => [x.part_id, x.qty]))
+  for (const x of next) {
+    if (!before.has(x.part_id)) out.push(`Extra added: ${label(x.part_id)} × ${x.qty}`)
+    else if (before.get(x.part_id) !== x.qty) out.push(`Extra ${label(x.part_id)} qty ${before.get(x.part_id)} → ${x.qty}`)
+  }
+  for (const x of prev) {
+    if (!after.has(x.part_id)) out.push(`Extra removed: ${label(x.part_id)}`)
+  }
   return out
 }
 
@@ -71,6 +114,12 @@ export function diffLayout(prev: LayoutContent | null, next: LayoutContent, name
   }
   if (prev && base.backup_multiplier !== next.backup_multiplier) {
     out.push(`Backup multiplier ${fmt(base.backup_multiplier)} → ${fmt(next.backup_multiplier)}`)
+  }
+  if (prev) {
+    const before = layoutHooks(base)
+    const after = layoutHooks(next)
+    if (before.perBoard !== after.perBoard) out.push(`Hooks per board ${before.perBoard} → ${after.perBoard}`)
+    if (before.type !== after.type) out.push(`Hook type ${HOOK_TYPE_LABELS[before.type]} → ${HOOK_TYPE_LABELS[after.type]}`)
   }
 
   const prevItems = new Map(base.items.map((i) => [i.id, i]))
@@ -100,6 +149,8 @@ export function diffLayout(prev: LayoutContent | null, next: LayoutContent, name
   for (const z of base.zones) {
     if (!nextZones.has(z.id)) out.push(`Zone removed: "${z.label}"`)
   }
+
+  out.push(...extrasLines(base.extras ?? [], next.extras ?? [], names))
 
   return out
 }

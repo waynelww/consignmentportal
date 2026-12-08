@@ -12,6 +12,7 @@
 
 import { PRODUCT_TYPE_LABELS, PRODUCT_TYPES, type FixtureDef, type LayoutContent, type PlacedFixture } from './types'
 import { gridSize } from './geometry'
+import { DEFAULT_HOOK_PAIRS, itemHooks, layoutHooks, pairsPerHook, type HookPairs } from './hooks'
 
 export interface OutputProduct {
   id: string
@@ -45,6 +46,10 @@ export interface FixtureUsageRow {
   accessories: { item: string; qty: number }[]
   /** How many placed copies of this fixture are set to list Patches (no count). */
   patches_used: number
+  /** Hooks for the placed copies (pegboard racks only): panels × hooks per board. Null = no hooks. */
+  hooks: number | null
+  /** The hook maths in words, e.g. "Regular rack: 4 panels × 6 hooks × 6 pairs = 144". Null = no hooks. */
+  maths: string | null
 }
 
 export interface StockRow {
@@ -99,6 +104,14 @@ export function pairsFor(item: PlacedFixture, def: Pick<FixtureDef, 'display_cap
   return out
 }
 
+/**
+ * Pairs a fixture can hold for display. A counter (the Table) holds no sock stock,
+ * so its capacity is always 0, whatever is stored.
+ */
+export function displayCapacityOf(def: Pick<FixtureDef, 'display_capacity' | 'style'>): number {
+  return def.style === 'counter' ? 0 : def.display_capacity
+}
+
 /** Capacity split evenly over the colours (rounded down), for the default shown in the editor. */
 export function defaultPairsEach(capacity: number, colours: number): number {
   return colours > 0 ? Math.floor(capacity / colours) : 0
@@ -108,14 +121,38 @@ function typeLabel(type: string): string {
   return (PRODUCT_TYPE_LABELS as Record<string, string>)[type] ?? 'Other'
 }
 
+/** Pegboard panels in a fixture's recipe (0 when it has no recipe or no pegboard line). */
+export function pegboardPanels(def: Pick<FixtureDef, 'recipe'> | undefined): number {
+  return (def?.recipe ?? []).filter((l) => l.role === 'pegboard').reduce((s, l) => s + l.qty, 0)
+}
+
+/**
+ * Pairs per colour for a placed pegboard rack: the hooks are split evenly over
+ * its colours, and each colour's share of hooks holds pairs by its product type.
+ */
+export function hookedPairsFor(item: PlacedFixture, def: FixtureDef, hookLayout: ReturnType<typeof layoutHooks>, pairs: HookPairs, categoryOf: (pid: string) => string): Record<string, number> {
+  const panels = pegboardPanels(def)
+  const n = item.product_ids.length
+  const out: Record<string, number> = {}
+  if (panels === 0 || n === 0) return out
+  const hooks = itemHooks(item, hookLayout)
+  const each = Math.floor((panels * hooks.perBoard) / n)
+  for (const pid of item.product_ids) out[pid] = each * pairsPerHook(hooks.type, categoryOf(pid), pairs)
+  return out
+}
+
 export function buildOutputs(input: {
   content: LayoutContent
   fixtures: FixtureDef[]
   products: OutputProduct[]
   history: PosHistory
   eventDays: number
+  /** Hook pairs from the settings (code defaults when omitted). */
+  hookPairs?: HookPairs
 }): LayoutOutputs {
   const { content, fixtures, products, history, eventDays } = input
+  const hookPairs = input.hookPairs ?? DEFAULT_HOOK_PAIRS
+  const hookLayout = layoutHooks(content)
   const grid = gridSize(content)
   const multiplier = content.backup_multiplier
   const warnings: string[] = []
@@ -135,9 +172,11 @@ export function buildOutputs(input: {
       owned: def.quantity_owned,
       used: 0,
       over: false,
-      capacity: def.display_capacity,
+      capacity: displayCapacityOf(def),
       accessories: [],
       patches_used: 0,
+      hooks: null,
+      maths: null,
     })
   }
   for (const item of content.items) {
@@ -164,13 +203,57 @@ export function buildOutputs(input: {
     .sort((a, b) => a.item.localeCompare(b.item))
 
   // ── Display pairs per colour ──────────────────────────────────────────────
+  // A pegboard rack (recipe with a pegboard panel) counts hooks; anything else uses display_capacity.
+  const categoryOf = (pid: string) => productById.get(pid)?.category ?? 'other'
   const display = new Map<string, number>()
+  const hookedByFixture = new Map<string, PlacedFixture[]>()
   for (const item of content.items) {
     const def = defById.get(item.fixture_id)
-    if (!def) continue
-    for (const [pid, n] of Object.entries(pairsFor(item, def))) {
+    // A counter holds no sock stock: it adds no pairs and no colours to the stock list.
+    if (!def || def.style === 'counter') continue
+    const hooked = pegboardPanels(def) > 0 && item.auto_pairs
+    if (hooked) {
+      const list = hookedByFixture.get(def.id) ?? []
+      list.push(item)
+      hookedByFixture.set(def.id, list)
+    }
+    const perColour = hooked
+      ? hookedPairsFor(item, def, hookLayout, hookPairs, categoryOf)
+      : pairsFor(item, def)
+    for (const [pid, n] of Object.entries(perColour)) {
       display.set(pid, (display.get(pid) ?? 0) + n)
     }
+  }
+  // Hook maths, one line per fixture (all placed copies together).
+  for (const [fixtureId, placed] of hookedByFixture) {
+    const def = defById.get(fixtureId)!
+    const row = usage.get(fixtureId)
+    if (!row) continue
+    const panels = pegboardPanels(def)
+    let hooks = 0
+    let capacity = 0
+    const rates = new Set<string>()
+    let noColours = true
+    for (const item of placed) {
+      const h = itemHooks(item, hookLayout)
+      hooks += panels * h.perBoard
+      for (const [, n] of Object.entries(hookedPairsFor(item, def, hookLayout, hookPairs, categoryOf))) capacity += n
+      for (const pid of item.product_ids) {
+        noColours = false
+        rates.add(`${pairsPerHook(h.type, categoryOf(pid), hookPairs)}`)
+      }
+    }
+    const perBoards = new Set(placed.map((i) => itemHooks(i, hookLayout).perBoard))
+    const hookWord = perBoards.size === 1 ? `${[...perBoards][0]} hooks` : `hooks per board ${[...perBoards].join('/')}`
+    const copies = placed.length > 1 ? ` (${placed.length} placed)` : ''
+    const head = `${def.name}${copies}: ${panels} panel${panels === 1 ? '' : 's'} × ${hookWord}`
+    row.hooks = hooks
+    row.capacity = capacity
+    row.maths = noColours
+      ? `${head} = ${hooks} hooks (pick colours to count pairs)`
+      : rates.size === 1
+        ? `${head} × ${[...rates][0]} pairs = ${capacity}`
+        : `${head} = ${hooks} hooks; pairs per hook differ by colour, total ${capacity}`
   }
 
   // ── Backup: history per colour, then a per-type average as fallback ─────
@@ -195,7 +278,10 @@ export function buildOutputs(input: {
   }
 
   const colourIds = new Set<string>()
-  for (const item of content.items) for (const pid of item.product_ids) colourIds.add(pid)
+  for (const item of content.items) {
+    if (defById.get(item.fixture_id)?.style === 'counter') continue
+    for (const pid of item.product_ids) colourIds.add(pid)
+  }
 
   const rowsByType = new Map<string, StockRow[]>()
   for (const pid of colourIds) {

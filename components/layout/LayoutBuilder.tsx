@@ -11,15 +11,28 @@ import { Copy, RotateCw, Trash2, ZoomIn, ZoomOut, Search, Type, AlertTriangle, U
 import { cn } from '@/lib/utils'
 import { LayoutCanvas, type CanvasGhost, type CanvasItem, type CanvasZone } from './LayoutCanvas'
 import { canPlace, firstFreeSpot, gridSize, insideGrid, rectOf, type Rect } from '@/lib/layout/geometry'
-import { defaultPairsEach, pairsFor } from '@/lib/layout/outputs'
+import { defaultPairsEach, pairsFor, pegboardPanels } from '@/lib/layout/outputs'
 import { checkLayoutGeometry } from '@/lib/layout/validate'
 import { diffLayout } from '@/lib/layout/diff'
 import { formatMeasure } from '@/lib/layout/format'
+import { itemHooks, layoutHooks } from '@/lib/layout/hooks'
+import { PART_VARIANT_LABELS } from '@/lib/layout/parts'
 import {
-  CELL_UNITS, LAYOUT_UNITS, LAYOUT_UNIT_LABELS, MAX_GRID_CELLS, PRODUCT_TYPES, PRODUCT_TYPE_LABELS,
-  type CellUnit, type FixtureDef, type LayoutContent, type LayoutProductType, type LayoutUnit, type LayoutZone, type PlacedFixture,
+  CELL_UNITS, DEFAULT_HOOKS_PER_BOARD, DEFAULT_HOOK_TYPE, HOOK_TYPES, HOOK_TYPE_LABELS, HOOKS_PER_BOARD_OPTIONS, LAYOUT_UNITS, LAYOUT_UNIT_LABELS, MAX_GRID_CELLS, PRODUCT_TYPES, PRODUCT_TYPE_LABELS,
+  type CellUnit, type FixtureDef, type HookType, type HooksPerBoard, type LayoutContent, type LayoutExtra, type LayoutProductType, type LayoutUnit, type LayoutZone, type PlacedFixture,
 } from '@/lib/layout/types'
 import type { AdminLayoutView, ColourOption } from '@/lib/layout/view-types'
+
+/** Fills the hook and extras fields for content saved before they existed (or restored from an old version). */
+function withHookDefaults(c: LayoutContent): LayoutContent {
+  return {
+    ...c,
+    hooks_per_board: c.hooks_per_board === 7 ? 7 : DEFAULT_HOOKS_PER_BOARD,
+    hook_type: c.hook_type === 'short' ? 'short' : DEFAULT_HOOK_TYPE,
+    extras: (c.extras ?? []).map((x) => ({ part_id: x.part_id, qty: x.qty })),
+    items: c.items.map((it) => ({ ...it, hooks_per_board: it.hooks_per_board ?? null, hook_type: it.hook_type ?? null })),
+  }
+}
 
 type Pt = { x: number; y: number }
 type Drag =
@@ -54,7 +67,7 @@ function colourName(c: ColourOption | undefined): string {
 }
 
 function newItem(fixtureId: string, x: number, y: number): PlacedFixture {
-  return { id: uid(), fixture_id: fixtureId, x, y, rotation: 0, types: [], product_ids: [], auto_pairs: true, pairs: {}, patches: false }
+  return { id: uid(), fixture_id: fixtureId, x, y, rotation: 0, types: [], product_ids: [], auto_pairs: true, pairs: {}, patches: false, hooks_per_board: null, hook_type: null }
 }
 
 /** Keeps only colours whose type is still chosen; drops their pairs too. */
@@ -68,8 +81,10 @@ function withTypes(item: PlacedFixture, types: LayoutProductType[], colours: Map
 export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view: AdminLayoutView; eventId: string; onSaved: () => void; onDirtyChange?: (dirty: boolean) => void }) {
   const fixtures = view.fixtures
   const colourList = view.colours
-  const savedContent = view.layout.content
+  const savedContent = useMemo(() => withHookDefaults(view.layout.content), [view.layout.content])
   const savedVersion = view.layout.version
+  const partChoices = useMemo(() => view.parts.filter((p) => p.active), [view.parts])
+  const partById = useMemo(() => new Map(view.parts.map((p) => [p.id, p])), [view.parts])
 
   const [draft, setDraft] = useState<LayoutContent>(savedContent)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -141,8 +156,9 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
     return diffLayout(savedVersion > 0 ? savedContent : null, draft, {
       fixtureName: (id) => defs.get(id)?.name ?? 'A fixture',
       colourLabel: (id) => colourById.get(id)?.sku ?? 'a colour',
+      partName: (id) => partById.get(id)?.name ?? 'A removed part',
     })
-  }, [dirty, draft, savedContent, savedVersion, defs, colourById])
+  }, [dirty, draft, savedContent, savedVersion, defs, colourById, partById])
 
   // ── Drag: one path for mouse and touch ───────────────────────────────────
   const api = useRef<{ move: (e: PointerEvent) => void; up: (e: PointerEvent) => void }>({ move: () => {}, up: () => {} })
@@ -342,6 +358,54 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
   }
 
   // ── Save ─────────────────────────────────────────────────────────────────
+  // ── Layout hooks and extras ─────────────────────────────────────────────
+  // Extras: one row per part. A part can appear only once: the part menus leave out
+  // parts already in another row, and adding takes the first active part not yet listed.
+  const extras: LayoutExtra[] = draft.extras ?? []
+
+  function setExtras(fn: (list: LayoutExtra[]) => LayoutExtra[]) {
+    setDraft((prev) => ({ ...prev, extras: fn(prev.extras ?? []) }))
+  }
+
+  function partLabel(p: { name: string; size_variant: keyof typeof PART_VARIANT_LABELS }): string {
+    return p.size_variant === 'none' ? p.name : `${p.name} (${PART_VARIANT_LABELS[p.size_variant]})`
+  }
+
+  function extraOptions(i: number): { id: string; label: string }[] {
+    const x = extras[i]
+    const used = new Set(extras.filter((_, j) => j !== i).map((e) => e.part_id))
+    const cur = partById.get(x.part_id)
+    const out = partChoices
+      .filter((p) => p.id === x.part_id || !used.has(p.id))
+      .map((p) => ({ id: p.id, label: partLabel(p) }))
+    if (!cur) out.unshift({ id: x.part_id, label: 'Removed part (take it out)' })
+    else if (!cur.active) out.unshift({ id: x.part_id, label: `${partLabel(cur)} (not active)` })
+    return out
+  }
+
+  function addExtra() {
+    const used = new Set(extras.map((e) => e.part_id))
+    const free = partChoices.find((p) => !used.has(p.id))
+    if (!free) {
+      toast.error(partChoices.length === 0 ? 'No active parts yet. Add them to the parts library first.' : 'Every active part is already in the extras list.')
+      return
+    }
+    setExtras((list) => [...list, { part_id: free.id, qty: 1 }])
+  }
+
+  function setExtraPart(i: number, partId: string) {
+    if (extras.some((e, j) => j !== i && e.part_id === partId)) { toast.error('That part is already in the extras list'); return }
+    setExtras((list) => list.map((x, j) => (j === i ? { ...x, part_id: partId } : x)))
+  }
+
+  function setExtraQty(i: number, qty: number) {
+    setExtras((list) => list.map((x, j) => (j === i ? { ...x, qty } : x)))
+  }
+
+  function removeExtra(i: number) {
+    setExtras((list) => list.filter((_, j) => j !== i))
+  }
+
   async function save(withReason: string | null) {
     setSaving(true)
     try {
@@ -435,6 +499,19 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
         </div>
       </div>
 
+      {/* Hooks for the whole layout (a placed rack can override them in the inspector) */}
+      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)] items-end">
+        <SelectField label="Hooks per board" value={String(layoutHooks(draft).perBoard)}
+          options={HOOKS_PER_BOARD_OPTIONS.map((n) => [String(n), n === DEFAULT_HOOKS_PER_BOARD ? `${n} (default)` : String(n)])}
+          onChange={(v) => setDraft((p) => ({ ...p, hooks_per_board: Number(v) === 7 ? 7 : 6 }))} />
+        <SelectField label="Hook type" value={layoutHooks(draft).type}
+          options={HOOK_TYPES.map((t) => [t, t === DEFAULT_HOOK_TYPE ? `${HOOK_TYPE_LABELS[t]} (default)` : HOOK_TYPE_LABELS[t]])}
+          onChange={(v) => setDraft((p) => ({ ...p, hook_type: v === 'short' ? 'short' : 'medium' }))} />
+        <p className="text-[11px] text-gray-600">
+          Hooks needed = pegboard panels × hooks per board. Each hook is counted as Hook – medium or Hook – short.
+        </p>
+      </div>
+
       {(problems.length > 0 || overOwned.length > 0) && (
         <div className="space-y-2">
           {problems.map((p) => (
@@ -489,6 +566,33 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
             className="mt-3 w-full flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-gray-300 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50">
             <Type size={13} /> Add label / zone
           </button>
+
+          {/* Extras: parts that are not on a fixture */}
+          <details className="mt-3 rounded-lg border border-gray-200 p-2">
+            <summary className="cursor-pointer text-xs font-semibold text-gray-900 select-none">Extras ({extras.length})</summary>
+            <p className="text-[11px] text-gray-500 mt-2 mb-2">Parts that are not on a fixture, e.g. foamboard or an extension cord. They go on the Parts list.</p>
+            <div className="space-y-1.5">
+              {extras.map((x, i) => (
+                <div key={`${x.part_id}-${i}`} className="flex items-center gap-1.5">
+                  <select value={x.part_id} onChange={(e) => setExtraPart(i, e.target.value)} aria-label="Part"
+                    className="min-w-0 flex-1 px-1.5 py-1.5 text-[11px] border border-gray-200 rounded-lg bg-white">
+                    {extraOptions(i).map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                  </select>
+                  <input type="number" min={1} max={9999} step={1} value={x.qty} aria-label="Quantity"
+                    onChange={(e) => {
+                      const v = Math.round(Number(e.target.value))
+                      if (Number.isFinite(v)) setExtraQty(i, Math.min(9999, Math.max(1, v)))
+                    }}
+                    className="w-16 px-1.5 py-1.5 text-xs border border-gray-200 rounded-lg text-right" />
+                  <button type="button" onClick={() => removeExtra(i)} aria-label="Remove extra"
+                    className="shrink-0 p-1.5 rounded-lg text-red-600 hover:bg-red-50"><Trash2 size={13} /></button>
+                </div>
+              ))}
+            </div>
+            {extras.length === 0 && <p className="text-[11px] text-gray-400 mb-2">No extras yet.</p>}
+            <button type="button" onClick={addExtra}
+              className="mt-2 w-full rounded-lg border border-dashed border-gray-300 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50">Add extra</button>
+          </details>
         </div>
 
         {/* Canvas */}
@@ -553,7 +657,7 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
             <div className="space-y-4">
               <div>
                 <p className="text-sm font-semibold text-gray-900">{selDef.name}</p>
-                <p className="text-[11px] text-gray-500">{formatMeasure(selDef.width, selDef.unit)} × {formatMeasure(selDef.depth, selDef.unit)} · display capacity {selDef.display_capacity} pairs</p>
+                <p className="text-[11px] text-gray-500">{formatMeasure(selDef.width, selDef.unit)} × {formatMeasure(selDef.depth, selDef.unit)} · {selDef.style === 'counter' ? 'counter, holds no stock' : `display capacity ${selDef.display_capacity} pairs`}</p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <button type="button" onClick={() => rotate(sel.id)} className="flex items-center gap-1.5 rounded-lg bg-gray-100 px-3 py-2 text-xs font-semibold hover:bg-gray-200"><RotateCw size={13} /> Rotate 90°</button>
@@ -561,6 +665,21 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
                 <button type="button" onClick={() => removeItem(sel.id)} className="flex items-center gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-100"><Trash2 size={13} /> Delete</button>
               </div>
 
+              {selDef.style === 'counter' && (
+                <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                  <p className="text-xs font-semibold text-gray-800">Counter: holds no sock stock</p>
+                  <p className="mt-0.5 text-[11px] text-gray-600">It adds no pairs to the stock list. Its recipe goes on the parts list and the checklist.</p>
+                  {(selDef.recipe ?? []).some((l) => l.optional) && (
+                    <label className="mt-2 flex items-center gap-2 text-xs text-gray-800">
+                      <input type="checkbox" checked={sel.bring_patch_machines !== false}
+                        onChange={(e) => updateItem(sel.id, (it) => ({ ...it, bring_patch_machines: e.target.checked }))} />
+                      Bring patch machines ({(selDef.recipe ?? []).filter((l) => l.optional).reduce((s, l) => s + l.qty, 0)} on the recipe)
+                    </label>
+                  )}
+                </div>
+              )}
+
+              {selDef.style !== 'counter' && (<>
               <div>
                 <p className="text-xs font-semibold text-gray-700 mb-1.5">Product types</p>
                 <div className="flex flex-wrap gap-1.5">
@@ -646,6 +765,31 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
                 <input type="checkbox" checked={sel.patches} onChange={(e) => updateItem(sel.id, (it) => ({ ...it, patches: e.target.checked }))} />
                 List Patches (no count, as on the POS)
               </label>
+
+              </>)}
+
+              {pegboardPanels(selDef) > 0 && (() => {
+                const layoutH = layoutHooks(draft)
+                const eff = itemHooks(sel, layoutH)
+                const panels = pegboardPanels(selDef)
+                return (
+                  <div>
+                    <p className="text-xs font-semibold text-gray-700 mb-1.5">Hooks</p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <SelectField label="Hooks per board" value={sel.hooks_per_board == null ? '' : String(sel.hooks_per_board)}
+                        options={[['', `Layout (${layoutH.perBoard})`], ...HOOKS_PER_BOARD_OPTIONS.map((n): [string, string] => [String(n), String(n)])]}
+                        onChange={(v) => updateItem(sel.id, (it) => ({ ...it, hooks_per_board: v === '' ? null : Number(v) === 7 ? 7 : 6 }))} />
+                      <SelectField label="Hook type" value={sel.hook_type ?? ''}
+                        options={[['', `Layout (${HOOK_TYPE_LABELS[layoutH.type]})`], ...HOOK_TYPES.map((t): [string, string] => [t, HOOK_TYPE_LABELS[t]])]}
+                        onChange={(v) => updateItem(sel.id, (it) => ({ ...it, hook_type: v === '' ? null : v === 'short' ? 'short' : 'medium' }))} />
+                    </div>
+                    <p className="mt-1.5 text-[11px] text-gray-600">
+                      {panels} pegboard panel{panels === 1 ? '' : 's'} × {eff.perBoard} hooks = {panels * eff.perBoard} {HOOK_TYPE_LABELS[eff.type]} hooks
+                      {sel.hooks_per_board == null && sel.hook_type == null ? ' (layout default)' : ' (this fixture overrides)'}.
+                    </p>
+                  </div>
+                )
+              })()}
             </div>
           )}
 

@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { isExcludedFromPos, isPatch, isPatchSku } from '@/lib/pos/catalog'
 import { isCollabProductTitle } from '@/lib/shopify/catalogue-source'
 import { gridSize, gridTooLarge, rectOf, overlaps, insideGrid, type Rect } from './geometry'
-import { CELL_UNITS, LAYOUT_UNITS, MAX_GRID_CELLS, PRODUCT_TYPES, type LayoutContent, type FixtureDef } from './types'
+import { CELL_UNITS, HOOKS_PER_BOARD_OPTIONS, HOOK_TYPES, LAYOUT_UNITS, MAX_GRID_CELLS, PRODUCT_TYPES, type LayoutContent, type FixtureDef } from './types'
 
 /** Colours a fixture can use: active Plain Series products of a sock type, never patches, collabs or Special Patches. */
 export function isLayoutColour(p: { sku: string; name: string; category: string | null; is_active: boolean }): boolean {
@@ -31,6 +31,9 @@ const PlacedSchema = z.object({
   auto_pairs: z.boolean(),
   pairs: z.record(z.string().max(64), z.number().int().min(0).max(100000)),
   patches: z.boolean(),
+  hooks_per_board: z.union([z.literal(6), z.literal(7)]).nullable().optional(),
+  hook_type: z.enum(HOOK_TYPES).nullable().optional(),
+  bring_patch_machines: z.boolean().optional(),
 })
 
 const ZoneSchema = z.object({
@@ -55,6 +58,12 @@ export const LayoutContentSchema = z.object({
   backup_multiplier: Num.min(0).max(10),
   items: z.array(PlacedSchema).max(500),
   zones: z.array(ZoneSchema).max(200),
+  hooks_per_board: z.union(HOOKS_PER_BOARD_OPTIONS.map((n) => z.literal(n))).optional(),
+  hook_type: z.enum(HOOK_TYPES).optional(),
+  extras: z.array(z.object({
+    part_id: z.string().min(1).max(64),
+    qty: z.number().int().min(1, 'Extras need at least 1').max(9999),
+  })).max(100).optional(),
 })
 
 /**

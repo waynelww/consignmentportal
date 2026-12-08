@@ -4,6 +4,7 @@
 // Both export to CSV and print. "Load stock list into event stock" opens the
 // event's existing Add stock flow pre-filled; nothing is added until ops confirms there.
 
+import { Fragment } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import { Download, Printer, PackagePlus, AlertTriangle } from 'lucide-react'
@@ -82,14 +83,16 @@ export function LayoutOutputs({ view }: { view: AdminLayoutView }) {
                 <th className="text-center py-2 font-semibold">Used</th>
                 <th className="text-center py-2 font-semibold">Owned</th>
                 <th className="text-left py-2 font-semibold">Status</th>
+                <th className="text-right py-2 font-semibold">Hooks</th>
                 <th className="text-right py-2 font-semibold">Pairs each</th>
                 <th className="text-left py-2 font-semibold">Accessories</th>
               </tr>
             </thead>
             <tbody>
-              {out.fixtures.length === 0 && <tr><td colSpan={6} className="py-6 text-center text-xs text-gray-400">No fixtures in the library yet.</td></tr>}
+              {out.fixtures.length === 0 && <tr><td colSpan={7} className="py-6 text-center text-xs text-gray-400">No fixtures in the library yet.</td></tr>}
               {out.fixtures.map((f) => (
-                <tr key={f.fixture_id} className="border-b border-gray-50">
+                <Fragment key={f.fixture_id}>
+                <tr className="border-b border-gray-50">
                   <td className="py-2 font-medium text-gray-900">{f.name}</td>
                   <td className="py-2 text-center">{f.used}</td>
                   <td className="py-2 text-center">{f.owned}</td>
@@ -98,9 +101,16 @@ export function LayoutOutputs({ view }: { view: AdminLayoutView }) {
                     : <span className="text-xs text-gray-500">OK</span>}
                     {f.patches_used > 0 && <span className="block text-[11px] text-gray-500">Patches listed ({f.patches_used})</span>}
                   </td>
+                  <td className="py-2 text-right">{f.hooks ?? '—'}</td>
                   <td className="py-2 text-right">{f.capacity}</td>
                   <td className="py-2 text-xs text-gray-600">{f.accessories.length ? f.accessories.map((a) => `${a.qty} ${a.item.toLowerCase()}`).join(', ') : '—'}</td>
                 </tr>
+                {f.maths && (
+                  <tr className="border-b border-gray-50">
+                    <td colSpan={7} className="pb-2 pt-0 text-[11px] text-gray-500">{f.maths}</td>
+                  </tr>
+                )}
+                </Fragment>
               ))}
             </tbody>
           </table>

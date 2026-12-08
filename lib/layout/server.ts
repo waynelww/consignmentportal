@@ -9,6 +9,13 @@ import { diffLayout } from './diff'
 import { checkLayoutGeometry, isLayoutColour } from './validate'
 import { eventDays, layoutStatus, finalReminder, changesSinceFinal, mytToday } from './status'
 import { DEFAULT_LAYOUT_CONTENT, type Accessory, type FixtureDef, type LayoutContent, type LayoutUnit } from './types'
+import { cellSizeMetres } from './geometry'
+import { loadParts, loadHookPairs, loadRecipes } from './parts-server'
+import { buildChecklist, type ChecklistView } from './pack-server'
+import { layoutHooks } from './hooks'
+import type { PartDef } from './parts'
+import type { PartsList } from './parts-list'
+import { buildPartsList } from './parts-list'
 
 type Svc = Awaited<ReturnType<typeof createServiceClient>>
 
@@ -59,12 +66,15 @@ export async function loadEvent(svc: Svc, eventId: string): Promise<EventRow | n
 }
 
 export async function loadFixtures(svc: Svc): Promise<FixtureDef[]> {
-  const rows = await fetchAll<Record<string, unknown>>((from, to) =>
-    svc.from('layout_fixtures')
-      .select('id, name, width, depth, unit, height, quantity_owned, display_capacity, color, photo_url, notes, active, accessories')
-      .order('name')
-      .range(from, to))
-  return rows.map(toFixtureDef)
+  const [rows, recipes] = await Promise.all([
+    fetchAll<Record<string, unknown>>((from, to) =>
+      svc.from('layout_fixtures')
+        .select('id, name, width, depth, unit, height, quantity_owned, display_capacity, color, photo_url, notes, active, accessories, style, top_image_url')
+        .order('name')
+        .range(from, to)),
+    loadRecipes(svc),
+  ])
+  return rows.map((r) => ({ ...toFixtureDef(r), recipe: recipes.get(String(r.id)) ?? [] }))
 }
 
 export function toFixtureDef(r: Record<string, unknown>): FixtureDef {
@@ -82,6 +92,8 @@ export function toFixtureDef(r: Record<string, unknown>): FixtureDef {
     notes: (r.notes as string | null) ?? null,
     active: r.active !== false,
     accessories: (Array.isArray(r.accessories) ? r.accessories : []) as Accessory[],
+    style: r.style === 'pegboard' ? 'pegboard' : r.style === 'counter' ? 'counter' : 'box',
+    top_image_url: (r.top_image_url as string | null) ?? null,
   }
 }
 
@@ -164,7 +176,7 @@ async function loadChanges(svc: Svc, eventId: string, limit: number): Promise<Ch
 /** Everything the layout page shows for one event (admin view, token included). */
 export async function buildAdminView(svc: Svc, event: EventRow) {
   const today = mytToday()
-  const [fixtures, colours, history, row, versions, changes] = await Promise.all([
+  const [fixtures, colours, history, row, versions, changes, parts, hookPairs] = await Promise.all([
     loadFixtures(svc),
     loadColours(svc),
     loadPosHistory(svc, event.id),
@@ -176,6 +188,8 @@ export async function buildAdminView(svc: Svc, event: EventRow) {
       .limit(200)
       .then(({ data, error }) => { if (error) throw new Error(error.message); return data ?? [] }),
     loadChanges(svc, event.id, 300),
+    loadParts(svc),
+    loadHookPairs(svc),
   ])
   const content = row && row.version > 0 ? row.content : DEFAULT_LAYOUT_CONTENT
   const days = eventDays(event.start_date, event.end_date)
@@ -185,6 +199,11 @@ export async function buildAdminView(svc: Svc, event: EventRow) {
     products: colours,
     history,
     eventDays: days,
+    hookPairs,
+  })
+  const { checklist, partsList } = await buildChecklist({
+    svc, eventId: event.id, version: row?.version ?? 0, content, fixtures, parts,
+    cellMetres: cellSizeMetres(content.cell), includeHistory: true,
   })
   const editorNames = await nameMap(svc, [
     row?.updated_by ?? '',
@@ -206,6 +225,10 @@ export async function buildAdminView(svc: Svc, event: EventRow) {
     fixtures,
     colours,
     outputs,
+    parts: parts.map((p) => ({ id: p.id, name: p.name, size_variant: p.size_variant, qty_owned: p.qty_owned, photo_url: p.photo_url, notes: p.notes, active: p.active })),
+    parts_list: partsList,
+    hook_pairs: hookPairs,
+    checklist,
     backup: {
       event_days: days,
       past_event_days: history.past_event_days,
@@ -223,6 +246,32 @@ export async function buildAdminView(svc: Svc, event: EventRow) {
     })),
     changes,
     changes_after_final: changesSinceFinal(changes, row?.final_at),
+  }
+}
+
+/** The checklist as the share page may see it: counts and progress, never who typed them or owned stock. */
+export function publicChecklist(c: ChecklistView) {
+  const strip = <T extends { by: string | null }>(x: T | null): Omit<T, 'by'> & { by: null } | null => (x ? { ...x, by: null } : null)
+  return {
+    ...c,
+    stages: c.stages.map((s) => ({ ...s, started_by: null })),
+    lines: c.lines.map((l) => ({
+      part_id: l.part_id,
+      name: l.name,
+      size_variant: l.size_variant,
+      needed: l.needed,
+      counts: {
+        packed_office: strip(l.counts.packed_office),
+        set_up_booth: strip(l.counts.set_up_booth),
+        packed_back: strip(l.counts.packed_back),
+      },
+      missing: l.missing,
+      // Loss figures stay internal: the share page never sees outstanding or confirmed losses.
+      outstanding: 0,
+      confirmed: 0,
+    })),
+    losses: { confirmed: [], outstanding_lines: 0, outstanding_qty: 0 },
+    history: [],
   }
 }
 
@@ -270,6 +319,12 @@ export async function saveLayout(svc: Svc, input: SaveInput): Promise<SaveResult
   const geometry = checkLayoutGeometry(input.content, fixtures, { fixtureName: (id) => fixtureById.get(id)?.name ?? 'A fixture' })
   if (geometry.length) throw new LayoutError(400, geometry[0])
 
+  const parts = await loadParts(svc)
+  const partById = new Map(parts.map((p) => [p.id, p]))
+  if ((input.content.extras ?? []).some((x) => !partById.has(x.part_id))) {
+    throw new LayoutError(400, 'A part in the extras is no longer in the parts library. Remove it and save again.')
+  }
+
   // Early check for a clear message; event_layout_save checks again under the row lock.
   const afterFinal = layoutStatus(row?.final_at) === 'final'
   const reason = input.reason?.trim() || null
@@ -281,6 +336,7 @@ export async function saveLayout(svc: Svc, input: SaveInput): Promise<SaveResult
   const lines = diffLayout(prev, input.content, {
     fixtureName: (id) => fixtureById.get(id)?.name ?? 'A fixture',
     colourLabel: (id) => colourById.get(id)?.sku ?? 'a colour',
+    partName: (id) => partById.get(id)?.name ?? 'A removed part',
   })
   if (lines.length === 0) {
     return { changed: false, version: row?.version ?? 0, lines, after_final: afterFinal }
@@ -368,14 +424,22 @@ export async function buildPublicView(svc: Svc, token: string) {
   const event = await loadEvent(svc, layout.event_id)
   if (!event) return null
 
-  const [fixtures, colours, history, changes] = await Promise.all([
+  const [fixtures, colours, history, changes, parts, hookPairs] = await Promise.all([
     loadFixtures(svc),
     loadColours(svc),
     loadPosHistory(svc, event.id),
     loadChanges(svc, event.id, 300),
+    loadParts(svc),
+    loadHookPairs(svc),
   ])
   const content = layout.version > 0 ? layout.content : DEFAULT_LAYOUT_CONTENT
-  const outputs = buildOutputs({ content, fixtures, products: colours, history, eventDays: eventDays(event.start_date, event.end_date) })
+  const outputs = buildOutputs({ content, fixtures, products: colours, history, eventDays: eventDays(event.start_date, event.end_date), hookPairs })
+  // The share page sees the checklist without history, names of people who typed a count only as entered, and no owned quantities.
+  const { checklist, partsList } = await buildChecklist({
+    svc, eventId: event.id, version: layout.version, content, fixtures, parts,
+    cellMetres: cellSizeMetres(content.cell), includeHistory: false,
+  })
+  const partNameById = new Map(parts.map((p) => [p.id, p.name]))
   return {
     event: { name: event.name, start_date: event.start_date, end_date: event.end_date },
     status: layoutStatus(layout.final_at),
@@ -385,11 +449,30 @@ export async function buildPublicView(svc: Svc, token: string) {
     content,
     fixtures: fixtures.filter((f) => f.active || content.items.some((i) => i.fixture_id === f.id)).map((f) => ({
       id: f.id, name: f.name, width: f.width, depth: f.depth, unit: f.unit, height: f.height, color: f.color, photo_url: f.photo_url, display_capacity: f.display_capacity,
+      style: f.style ?? 'box',
+      top_image_url: f.top_image_url ?? null,
+      recipe: (f.recipe ?? []).map((l) => ({ part_id: l.part_id, part_name: partNameById.get(l.part_id) ?? 'Part', qty: l.qty, role: l.role, optional: l.optional === true })),
     })),
+    parts: parts.map((p) => ({ id: p.id, name: p.name })),
+    hooks: layoutHooks(content),
+    parts_list: {
+      lines: partsList.lines.map((l) => ({ part_id: l.part_id, name: l.name, size_variant: l.size_variant, needed: l.needed })),
+      hook_notes: partsList.hook_notes.map((h) => ({ fixture: h.fixture, panels: h.panels, per_board: h.per_board, hook_type: h.hook_type, hooks: h.hooks, part: h.part, text: h.text })),
+      stand_runs: partsList.stand_runs.map((s) => ({ text: s.text })),
+    },
+    checklist: publicChecklist(checklist),
     colours: colours.map((c) => ({ id: c.id, sku: c.sku, name: c.name, image_url: c.image_url, category: c.category })),
     outputs,
     changes_after_final: changesSinceFinal(changes, layout.final_at).map((c) => ({
       version_no: c.version_no, description: c.description, reason: c.reason, changed_at: c.changed_at,
     })),
   }
+}
+
+/** The current parts list for an event (needed per part), with the layout it was worked out from. */
+export async function loadCurrentPartsList(svc: Svc, eventId: string) {
+  const [fixtures, parts, row] = await Promise.all([loadFixtures(svc), loadParts(svc), loadLayoutRow(svc, eventId)])
+  const content = row && row.version > 0 ? row.content : DEFAULT_LAYOUT_CONTENT
+  const partsList = buildPartsList({ content, fixtures, parts, cellMetres: cellSizeMetres(content.cell) })
+  return { version: row?.version ?? 0, content, fixtures, parts, partsList }
 }

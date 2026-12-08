@@ -1304,6 +1304,20 @@ and types go on each, and the stock list that comes out of it.
   via the Supabase connector before the code was merged (PR #67, 2026-12-08). Do
   not apply it again. The layout queries select `final_at`, so the code depends on
   it. Existing layouts started as Draft.
+- **Parts, recipes and checklist migration:** `supabase/migrations/20261211_event_layout_parts_checklist.sql`.
+  **Not applied.** Apply it after the three migrations above. Until it is applied,
+  the Fixtures page, the Parts page, the event Layout page and the share page cannot
+  load (they select the new columns and tables). It creates `layout_parts`,
+  `layout_part_adjustments`, `layout_fixture_parts`, `event_pack_stages`,
+  `event_pack_entries`, `event_pack_loss_confirms`, the columns
+  `layout_fixtures.style` (box | pegboard | counter, default `box`) and `top_image_url`,
+  `layout_parts.kind` (equipment | consumable) and `layout_fixture_parts.optional`, and the functions
+  `layout_part_adjust` and `event_pack_confirm_losses`. It seeds nothing. Once it
+  is applied: **Parts → Load starter parts**, then **Fixtures → Load starter
+  recipes** (sets the four racks to Pegboard rack).
+  - Tested on a throwaway local database (stub tables only): owned quantity never
+    goes below zero, a loss is confirmed once and never twice, and a stand or a
+    duplicate part name is refused.
 - **Units:** booth and fixtures in m, ft, cm or grid squares. Grid cell size
   in m, ft or cm. Cells = ceil(size ÷ cell size), so a 7 m booth on 0.5 m
   cells is 14×14. Each side is capped at 120 cells.
@@ -1376,7 +1390,10 @@ nothing.
 
 - **What it draws:** the booth floor at its true size (booth units), a light grid
   on the floor, each placed fixture as a box on its footprint, rotation and height,
-  in its library colour, with its name above it. Zones are drawn on the floor, and
+  in its library colour, with its name above it. A fixture set to **Pegboard rack**
+  is drawn as a rack instead (see "Pegboard racks" below). A fixture set to **Counter
+  (Table)** is drawn as the event Table (see "The event Table" below). Box fixtures
+  are unchanged. Zones are drawn on the floor, and
   a zone whose label contains "Entrance" is drawn in green.
 - **Front:** the Entrance side when a zone is labelled "Entrance" (the edge nearest
   to it). Otherwise the bottom edge of the plan. The front edge has an amber line
@@ -1414,6 +1431,176 @@ nothing.
 - **Known limits:** the phone drag path is tap-to-place; print output and photo
   upload were not checked against live data before the migration is applied.
   The 3D view is described above.
+
+### Parts library (`/admin/parts`, admin + ops)
+
+Parts are display equipment: stands, pegboard panels, base boards, light rails,
+bulbs, hooks, foamboard, extension cords. They are kept apart from products,
+location stock, Office (HQ) stock and event stock. Nothing on these pages reads or
+changes those.
+
+- **Regular and wide are separate parts** (for example "Pegboard panel – regular"
+  and "Pegboard panel – wide"). The name is unique (case and spaces ignored).
+- **Owned quantity changes only through "Adjust owned"**, with a reason of at
+  least 3 letters. Every change is logged in the adjustment log (who, when, +/−,
+  owned before → after, reason). The database refuses a change that would take
+  owned below zero.
+- **Load starter parts** adds the 17 starter parts with 0 owned, skipping any that
+  already exist.
+- **Pairs per hook** (on the same page) is saved in `public.settings`
+  (`layout_hook_pairs_medium_crew_half` 6, `layout_hook_pairs_medium_ankle` 8,
+  `layout_hook_pairs_short` 5). No migration needed; the code defaults apply until
+  it is saved.
+- Code: `lib/layout/parts.ts` (pure), `lib/layout/parts-server.ts`, the SQL function
+  `layout_part_adjust`, APIs under `/api/parts`.
+
+### Fixture recipes, styles and stand sharing
+
+- **Recipe** (on each fixture in Fixtures): the parts for one copy of the fixture,
+  part × qty, with a role. Exactly **one stand part, qty 2** (one each side), at
+  most **one pegboard panel part** (hooks are counted from it), no duplicates.
+  Saving a recipe is separate from the fixture's own Save.
+- **Accessories** (the old free-text list) still work and still show.
+- **3D style**: Box (plain) or Pegboard rack. **Top board image** (optional, https)
+  is used for the logo board on a 2 m rack; empty = black with the fixture name.
+- **Load starter recipes** sets the recipe on the four racks, matched by name
+  (Regular rack, Wide rack, Short regular rack, Short wide rack), and sets them to
+  Pegboard rack. A fixture that already has a recipe is skipped, not overwritten.
+  It also sets **Table** to Counter with display capacity 0 (even when the Table
+  already has a recipe), and adds the Table's recipe if it has none.
+- **Optional lines**: a recipe line marked *Optional* is left out of a placed fixture
+  when that fixture's option is off. On the Table this is the two patch machines.
+- **Stand sharing** (`lib/layout/racks.ts`): racks that touch side by side in a
+  straight run, with the same rotation, the same height and the same stand part,
+  share the stand between them. **N racks in a run need N + 1 stands.** A 1 m rack
+  never shares with a 2 m rack. The checklist and the 3D view use the same runs.
+- **Rack height** when the fixture has no stored height: a name with "short" is
+  1 m; any other rack is 2 m. (The general name default of 1.5 m for "rack" in
+  `heights.ts` is not used for pegboard racks.)
+
+### Parts kinds: equipment and consumables
+
+- **Equipment** comes back. Losses are confirmed against owned quantity.
+- **Consumables** are used up at events: Ziplock bags, Patches (24 designs), Free
+  socks. They stay on all three checklist stages and the parts list, but a short
+  return is never a loss, and **Confirm losses** never reduces them. The database
+  function skips them too, so this holds even when called directly.
+- Set the kind on the Parts page (Kind). Starter parts come with the right kind.
+
+### Hooks and capacity
+
+- **Per layout** (Plan): **Hooks per board** (6 default, or 7) and **Hook type**
+  (Medium default, or Short). Saved in the layout content, so they are versioned.
+- **Per placed fixture** (inspector): overrides for both, or "Layout" to follow the
+  layout default.
+- **Hooks needed** = pegboard panels × hooks per board, counted as **Hook – medium**
+  or **Hook – short** on the Parts list.
+- **Pairs per hook**: Medium → 6 for crew and half, 8 for ankle. Short → 5 for
+  everything. Other product types on a Medium hook use the crew/half value (6); this
+  is an assumption, change it in the code if the team wants otherwise.
+- **Display pairs for a pegboard rack** = its hooks split evenly over its colours,
+  each colour's share × pairs per hook for its type. Shown on Outputs as, for
+  example, "Regular rack: 4 panels × 6 hooks × 6 pairs = 144". Fixtures without a
+  recipe keep using `display_capacity` (for example the Table).
+
+### Extras and the Parts list
+
+- **Extras** (Plan → Extras): parts not tied to a fixture, for example Foamboard 3
+  or Extension cord 2. Saved in the layout content. A part can be listed once.
+- **Parts list** (Checklist tab): needed per part = recipes of every placed fixture
+  (stands by sharing) + hooks + extras. Shown against owned: a red "short" when
+  needed > owned. Stand and hook notes are shown above the table ("3 racks in a row
+  → 4 stands"). CSV and Print on the tab.
+- A part missing from the library shows as a warning, not a silent zero (for
+  example "Add Hook – medium to the parts library").
+
+### Packing checklist (Checklist tab, share link)
+
+Three stages per event, separate from layout versions:
+
+- **Packed at office**, **Set up at booth**: a tick (= needed; untick = 0) or a
+  partial count per line.
+- **Packed back**: the count that came back per line. Missing = needed − returned.
+- Every count is an **append-only log row**: who, when, the new count and the one
+  before, and whether it came from XCMS or the share link. Nothing is overwritten.
+- **Progress** per stage (for example 18/24) on the Checklist tab and on the event
+  page Layout card. A stage counts a line done in the first two stages when the
+  count reaches needed, and in the third once a returned count is entered.
+- **A stage remembers the layout version it started on.** If the layout is saved
+  later, the stage shows **"Layout changed since packing started"** with the lines
+  added, removed or changed. A save with no change to the parts list shows
+  "Layout saved since, parts list the same".
+- **Confirm losses** (**super admin only**; ops see the lines but not the button):
+  for each **equipment** line, the outstanding loss (needed − returned − already
+  confirmed) reduces that part's owned quantity, with a reason, in one transaction.
+  Consumables are skipped (see "Parts kinds"). Nothing
+  reduces owned quantity automatically. Running it twice does not double-count.
+  If a part has fewer owned than the loss, nothing is changed and the message says
+  so: fix the owned count, then confirm again.
+- **Share link (setup team)**: the same view-only link. They type their name once
+  (kept on that device) and every tick is stamped with that name and the time.
+  They cannot confirm losses or change parts, recipes or the layout. Limit: 600
+  share-link counts per event in 10 minutes. **Regenerating the link stops the old
+  ticks** (the token is the key). The public view shows counts and progress only:
+  no owned quantities, no losses, no names of who typed.
+- Code: `lib/layout/pack.ts` (pure), `lib/layout/pack-server.ts`, `components/layout/LayoutChecklist.tsx`,
+  `components/layout/ShareChecklist.tsx`, APIs under `/api/events/<id>/pack` and
+  `/api/layout-view/<token>/pack`.
+
+### The event Table (counter)
+
+A mobile counter, not a display. It holds no sock stock.
+
+- **Stock rule:** a Counter fixture adds no pairs and no colours to the stock list.
+  Its display capacity is 0 (set by Load starter recipes) and Outputs ignore it
+  even if a capacity or colour is stored. Its parts still go on the parts list.
+- **Recipe** (Load starter recipes, or edit it on the fixture): Patch machine × 2
+  (optional), Patches display board × 1, Card terminal × 1, QR display × 1, Company
+  phone × 1, Fake leg (sock display) × 1, Patches (24 designs) × 24, Ziplock bags × 1,
+  Free socks × 1. Every quantity is editable.
+- **Bring patch machines** (in the layout inspector, on a selected Table): on by
+  default. Off drops the two patch machines from the parts list and all three
+  checklist stages. Saved in the layout content and logged in history as
+  "Table: bring patch machines on/off".
+- **3D**: a 4 × 2 × 3 ft black cabinet on castors (five across the front, two on
+  each short end); a front sticker of diagonal black and white stripes with yellow
+  strips top and bottom and the logo in the centre (the fixture's top image when
+  set, else the XOCKS logo file); fold-out wing shelves on both short ends a little
+  below the top; an open back with two bays and a middle shelf in the left bay; white
+  clips on both sides; a cable hole in the top board 100 mm in from both edges at the
+  back-left corner; the Patches display board on the back half of the top, leaning
+  back on a tray; a QR display post and sign beside it; two patch machine blocks on the
+  front half of the top when the toggle is on. The QR sign is a **placeholder pattern**,
+  not a real code.
+- Code: `lib/layout/counter-view.ts` (pure geometry), drawn in
+  `components/layout/View3DScene.tsx`. Tested in `scripts/test-layout-parts.ts`.
+
+### Pegboard racks (3D)
+
+- Built from the fixture size and its recipe: a black base board across the full
+  width and depth; a bottom small panel; two stands at the sides (drawn only where a
+  stand is shared once); pegboard panels stacked between the stands (black, with a
+  light hole pattern); hooks in rows (panels × hooks per board); on 2 m racks a
+  top logo board (the top board image, or black with the fixture name) and a light
+  rail with the recipe's bulbs as small warm-white lights; on 1 m racks a second
+  small panel on top and no light rail.
+- A rack with no recipe draws with the defaults: 4 panels, a top board and a light
+  rail with 4 bulbs (1 m racks: 3 panels, 2 small panels, no bulbs).
+- **Show sock photos** puts one small card per hook on the rack, cycling through
+  its colours. The top board image loads whether or not sock photos are on.
+- Holes are drawn on a 5 cm grid (not the real 25 mm pitch), to keep the phone
+  drawing light. The camera, PNG download and the share link are unchanged.
+- Pure geometry: `lib/layout/racks.ts` and `lib/layout/pegboard-view.ts`, tested by
+  `npx tsx scripts/test-layout-parts.ts` and `npx tsx scripts/test-layout-pegboard-view.ts`.
+
+### Sidebar (admin)
+
+The admin sidebar is grouped as: Overview · Consignment · Events · Central Market ·
+Others · HR · Analytics · System. Each section header opens and closes (the
+section with the current page always stays open). The open/closed state is kept in
+this browser (`localStorage` key `xcms_nav_sections_open`); clearing site data
+resets it to all open. Every page keeps its address and role rules. **Parts** sits
+under Events.
 
 ## Payment receipts (store upload)
 

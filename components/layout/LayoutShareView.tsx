@@ -10,6 +10,7 @@ import { cn, formatMYDate } from '@/lib/utils'
 import { LayoutCanvas, canvasDataFor } from './LayoutCanvas'
 import { buildDefs } from './defs'
 import { View3D } from './View3D'
+import { ShareChecklist } from './ShareChecklist'
 import { formatMeasure } from '@/lib/layout/format'
 import type { PublicLayoutView } from '@/lib/layout/view-types'
 
@@ -109,6 +110,11 @@ export function LayoutShareView({ token }: { token: string }) {
         <section className="rounded-xl bg-white p-4 shadow-sm">
           <h2 className="mb-2 text-sm font-semibold">3D view</h2>
           <View3D content={data.content} fixtures={data.fixtures} colours={data.colours} eventName={data.event.name} photos="off" />
+        </section>
+
+        <section className="rounded-xl bg-white p-4 shadow-sm">
+          <h2 className="mb-3 text-sm font-semibold">Packing checklist</h2>
+          <ShareChecklist token={token} initial={data.checklist} stageKeys={data.stage_keys} />
         </section>
 
         <section className="overflow-x-auto rounded-xl bg-white p-4 shadow-sm">
