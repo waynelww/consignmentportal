@@ -10,6 +10,7 @@ import { toast } from 'sonner'
 import { Download, Printer, PackagePlus, AlertTriangle } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { fixturesCsv, stockCsv, basisLabel } from '@/lib/layout/format'
+import { EVENT_SIZE_LABELS } from '@/lib/layout/event-size'
 import type { AdminLayoutView } from '@/lib/layout/view-types'
 import { eventStockPrefillKey } from '@/lib/layout/prefill'
 
@@ -130,14 +131,20 @@ export function LayoutOutputs({ view }: { view: AdminLayoutView }) {
         </section>
 
         <section className="bg-white rounded-xl shadow-sm border border-gray-100 p-4 overflow-x-auto">
-          <h3 className="text-sm font-semibold text-gray-900">Stock to bring, by type and colour</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold text-gray-900">Stock to bring, by type and colour</h3>
+            <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-700">
+              Event size: {EVENT_SIZE_LABELS[out.formula.event_size]}
+            </span>
+          </div>
           <div className="mt-2 mb-3 rounded-lg bg-gray-50 p-3 text-[11px] text-gray-700 space-y-1">
-            <p><strong>Display</strong> = pairs per colour, summed over every fixture that carries the colour.</p>
+            <p><strong>Display</strong> = pairs per colour, summed over every fixture that carries the colour. Size does not change display.</p>
             <p><strong>Backup</strong> = pairs per day × event days × backup multiplier, rounded up.</p>
-            <p>Pairs per day = pairs sold at closed past events ÷ the event days they cover. A colour with no history uses the average for its type.</p>
+            <p>Pairs per day = pairs sold at past events ÷ the event days they cover, scaled to this event&apos;s size. A colour with no history uses the average for its type.</p>
+            <p className="font-semibold text-gray-800">Backup method: {out.formula.size_method.text}</p>
             <p><strong>Total to bring</strong> = display + backup.</p>
             <p className="pt-1 text-gray-600">
-              This event: <strong>{out.formula.event_days}</strong> day{out.formula.event_days === 1 ? '' : 's'} · Past event days (POS history): <strong>{out.formula.past_event_days}</strong> · Backup multiplier: <strong>{view.layout.content.backup_multiplier}</strong>
+              This event: <strong>{out.formula.event_days}</strong> day{out.formula.event_days === 1 ? '' : 's'} · Past event days (POS history): <strong>{out.formula.past_event_days}</strong> · Size multiplier: <strong>{out.formula.size_multiplier}</strong> · Backup multiplier: <strong>{view.layout.content.backup_multiplier}</strong>
             </p>
           </div>
           <table className="w-full text-sm">

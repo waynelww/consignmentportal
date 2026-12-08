@@ -13,6 +13,7 @@
 import { PRODUCT_TYPE_LABELS, PRODUCT_TYPES, type FixtureDef, type LayoutContent, type PlacedFixture } from './types'
 import { gridSize } from './geometry'
 import { DEFAULT_HOOK_PAIRS, itemHooks, layoutHooks, pairsPerHook, type HookPairs } from './hooks'
+import { DEFAULT_SIZE_SETTINGS, estimateSizeRates, type EventSize, type PastEvent, type SizeMethod, type SizeSettings } from './event-size'
 
 export interface OutputProduct {
   id: string
@@ -22,16 +23,9 @@ export interface OutputProduct {
   category: string
 }
 
-export interface PosHistoryRow {
-  product_id: string
-  category: string
-  pairs: number
-}
-
+/** Past events that used the POS: each one's size, days and pairs per product id. */
 export interface PosHistory {
-  /** Total event days covered by the past events that used the POS. */
-  past_event_days: number
-  rows: PosHistoryRow[]
+  events: PastEvent[]
 }
 
 export type BackupBasis = 'history' | 'type_average' | 'none'
@@ -86,6 +80,11 @@ export interface LayoutOutputs {
     event_days: number
     past_event_days: number
     has_history: boolean
+    /** The event's size and its multiplier (backup only). */
+    event_size: EventSize
+    size_multiplier: number
+    /** How the backup rates were estimated, with a line of text for the page. */
+    size_method: SizeMethod
   }
   warnings: string[]
 }
@@ -163,11 +162,16 @@ export function buildOutputs(input: {
   products: OutputProduct[]
   history: PosHistory
   eventDays: number
+  /** This event's size (drives the backup estimate). */
+  eventSize: EventSize
+  /** Size multipliers and minimum history count from the settings (code defaults when omitted). */
+  sizeSettings?: SizeSettings
   /** Hook pairs from the settings (code defaults when omitted). */
   hookPairs?: HookPairs
 }): LayoutOutputs {
-  const { content, fixtures, products, history, eventDays } = input
+  const { content, fixtures, products, history, eventDays, eventSize } = input
   const hookPairs = input.hookPairs ?? DEFAULT_HOOK_PAIRS
+  const sizeSettings = input.sizeSettings ?? DEFAULT_SIZE_SETTINGS
   const hookLayout = layoutHooks(content)
   const grid = gridSize(content)
   const multiplier = content.backup_multiplier
@@ -269,21 +273,22 @@ export function buildOutputs(input: {
         : `${head} = ${hooks} hooks; pairs per hook differ by colour, total ${capacity}`
   }
 
-  // ── Backup: history per colour, then a per-type average as fallback ─────
-  const days = history.past_event_days
-  const hasHistory = days > 0 && history.rows.some((r) => r.pairs > 0)
+  // ── Backup: history per colour (size-aware), then a per-type average as fallback ─────
+  const days = history.events.reduce((s, e) => s + e.days, 0)
+  const estimate = estimateSizeRates(history.events, eventSize, sizeSettings)
+  const hasHistory = estimate.rates.size > 0
   if (!hasHistory) {
     warnings.push('No past event has POS sales yet, so backup stock is 0 for every colour')
   }
-  const pairsById = new Map(history.rows.map((r) => [r.product_id, r.pairs]))
-  // Per-type average: mean pairs-per-day over the colours of that type with history.
+  // Per-type average: mean pairs-per-day over the colours of that type that sold (rate above 0).
   const typeTotals = new Map<string, { sum: number; n: number }>()
-  for (const r of history.rows) {
-    if (r.pairs <= 0 || days <= 0) continue
-    const t = typeTotals.get(r.category) ?? { sum: 0, n: 0 }
-    t.sum += r.pairs / days
+  for (const [pid, rate] of estimate.rates) {
+    if (rate <= 0) continue
+    const type = productById.get(pid)?.category ?? 'other'
+    const t = typeTotals.get(type) ?? { sum: 0, n: 0 }
+    t.sum += rate
     t.n += 1
-    typeTotals.set(r.category, t)
+    typeTotals.set(type, t)
   }
   const typeAverage = (type: string): number | null => {
     const t = typeTotals.get(type)
@@ -301,12 +306,12 @@ export function buildOutputs(input: {
     const p = productById.get(pid)
     const type = p?.category ?? 'other'
     const disp = display.get(pid) ?? 0
-    const pairs = pairsById.get(pid) ?? 0
     let basis: BackupBasis = 'none'
     let perDay = 0
-    if (pairs > 0 && days > 0) {
+    const own = estimate.rates.get(pid)
+    if (own !== undefined) {
       basis = 'history'
-      perDay = pairs / days
+      perDay = own
     } else {
       const avg = typeAverage(type)
       if (avg !== null) {
@@ -360,7 +365,15 @@ export function buildOutputs(input: {
     patches: { fixtures: patchFixtures },
     stock,
     totals,
-    formula: { multiplier, event_days: eventDays, past_event_days: days, has_history: hasHistory },
+    formula: {
+      multiplier,
+      event_days: eventDays,
+      past_event_days: days,
+      has_history: hasHistory,
+      event_size: eventSize,
+      size_multiplier: sizeSettings.multipliers[eventSize],
+      size_method: estimate.method,
+    },
     warnings,
   }
 }

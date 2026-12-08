@@ -1902,3 +1902,31 @@ edit → `npx next build` + `npx tsc --noEmit` → commit (small, descriptive)
 → push to `main` → Vercel deploys → verify on the live site. For schema
 changes, write the migration file AND paste it into the Supabase SQL editor
 — nothing applies it automatically.
+
+## Event size and the backup estimate
+
+Every event has a size: **Small / Medium / Big** (`events.event_size`, default
+Medium). It is set on the event page and saved straight away. Each change is
+logged in `event_size_changes` (who, when, from, to, and whether the layout was
+Final) and shows on the layout history as "Event size changed Medium → Big
+(backup recalculated)". On a Final layout it also appears under "Changed after
+final", with no reason needed.
+
+- **Backup only.** Size changes backup stock and nothing else. Display and rack
+  stock do not change. Office (HQ) and location stock are never read or written.
+- **How backup is estimated** (`lib/layout/event-size.ts`, tested by
+  `npx tsx scripts/test-event-size.ts`): if at least
+  `event_size_min_history_events` (2) past events have the **same size**, each
+  colour's rate is its pairs per day at those events only. Otherwise every past
+  event is turned into a Medium equivalent (pairs per day ÷ its size multiplier),
+  the results are averaged, and the average is multiplied by this event's
+  multiplier. Backup = rate × event days × layout backup multiplier, rounded up.
+- **Multipliers** are settings rows, editable on the admin Settings page:
+  `event_size_mult_small` (0.4), `event_size_mult_medium` (1.0),
+  `event_size_mult_big` (2.8), `event_size_min_history_events` (2).
+- **Outputs** show the method used ("Based on 3 past Big events" or "Estimated
+  from 1 Medium event × Big multiplier (2.8)") and the size next to the stock list.
+  The stock CSV carries the same two lines.
+- Migration `supabase/migrations/20261212_event_size_backup.sql` adds the column,
+  the log, the settings rows and the two service-role functions. Apply it before
+  the layout pages are deployed: they read `events.event_size`.

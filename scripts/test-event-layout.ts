@@ -83,14 +83,14 @@ const content: LayoutContent = {
 }
 // History: A27 sold 60 pairs and A18 none, over 10 event days in past events.
 // Crew (C5) sold 30 pairs; C6 none, so it falls back to the crew average.
+// One past Medium event of 10 days. Below the default minimum (2 same-size events),
+// so the fallback runs; at Medium the multiplier is 1.0, so the numbers are unchanged.
 const history: PosHistory = {
-  past_event_days: 10,
-  rows: [
-    { product_id: 'p1', category: 'ankle', pairs: 60 },
-    { product_id: 'p3', category: 'crew', pairs: 30 },
+  events: [
+    { event_id: 'e1', size: 'medium', days: 10, pairs: { p1: 60, p3: 30 } },
   ],
 }
-const out = buildOutputs({ content, fixtures, products, history, eventDays: 3 })
+const out = buildOutputs({ content, fixtures, products, history, eventDays: 3, eventSize: 'medium' })
 // Used vs owned: f1 used twice of 2 owned (ok), f2 used twice of 1 owned (over).
 const panel = out.fixtures.find((f) => f.name === 'Grid wall panel')!
 assert.equal(panel.used, 2)
@@ -120,11 +120,11 @@ assert.equal(ankle.rows.some((r) => r.sku === 'A18'), false)
 assert.equal(out.totals.display, 48)
 assert.equal(out.totals.total, out.totals.display + out.totals.backup)
 // Backup multiplier 1.5 scales backup only: 6 × 3 × 1.5 = 27.
-const boosted = buildOutputs({ content: { ...content, backup_multiplier: 1.5 }, fixtures, products, history, eventDays: 3 })
+const boosted = buildOutputs({ content: { ...content, backup_multiplier: 1.5 }, fixtures, products, history, eventDays: 3, eventSize: 'medium' })
 assert.equal(boosted.stock.find((g) => g.type === 'ankle')!.rows[0].backup, 27)
 assert.equal(boosted.stock.find((g) => g.type === "ankle")!.rows[0].display, 32)
 // No history at all: backup 0 with a warning.
-const none = buildOutputs({ content, fixtures, products, history: { past_event_days: 0, rows: [] }, eventDays: 3 })
+const none = buildOutputs({ content, fixtures, products, history: { events: [] }, eventDays: 3, eventSize: 'medium' })
 assert.equal(none.totals.backup, 0)
 assert.ok(none.warnings.some((w) => w.startsWith('No past event')))
 

@@ -325,7 +325,7 @@ test('Table with "Bring patch machines" off: the two machines drop off the parts
 test('Table holds no stock: no pairs, no stock rows, capacity 0 even when a colour is picked', () => {
   const products = [{ id: 'c-crew', sku: 'CR-01', name: 'Crew black', image_url: null, category: 'crew' }]
   const content = layout([item('t1', 'f-counter', 0, 3, 0, { product_ids: ['c-crew'], auto_pairs: false, pairs: { 'c-crew': 40 } })])
-  const out = buildOutputs({ content, fixtures: [...FIXTURES, counterTable], products, history: { past_event_days: 2, rows: [{ product_id: 'c-crew', category: 'crew', pairs: 10 }] }, eventDays: 1 })
+  const out = buildOutputs({ content, fixtures: [...FIXTURES, counterTable], products, history: { events: [{ event_id: 'e1', size: 'medium', days: 2, pairs: { 'c-crew': 10 } }] }, eventDays: 1, eventSize: 'medium' })
   assert.equal(out.totals.display, 0)
   assert.equal(out.stock.length, 0)
   assert.equal(out.fixtures.find((f) => f.fixture_id === 'f-counter')!.capacity, 0)

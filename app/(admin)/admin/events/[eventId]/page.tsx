@@ -16,6 +16,8 @@ import { LayoutSummaryCard } from '@/components/layout/LayoutSummaryCard'
 import { eventStockPrefillKey, parsePrefill } from '@/lib/layout/prefill'
 import { StockListToggle, StockListPanel, type StockListLineIn } from '@/components/stock/StockListReader'
 import { isExcludedFromPos, isPatchSku } from '@/lib/pos/catalog'
+import { EventSizeSelector } from '@/components/events/EventSizeSelector'
+import type { EventSize } from '@/lib/layout/event-size'
 import type { PatchSummary } from '@/lib/pos/patches'
 
 interface EventDetail {
@@ -28,6 +30,8 @@ interface EventDetail {
   end_date: string | null
   status: 'active' | 'closed'
   notes: string | null
+  /** Small / Medium / Big: drives the layout's backup estimate. */
+  event_size: EventSize
 }
 
 interface EventItem {
@@ -343,6 +347,11 @@ export default function EventDetailPage() {
               {event.shopify_location_name && ` · Shopify: ${event.shopify_location_name}`}
             </p>
             {event.notes && <p className="text-xs text-gray-500 mt-2 italic">{event.notes}</p>}
+            <EventSizeSelector
+              eventId={event.id}
+              size={event.event_size ?? 'medium'}
+              onChanged={(s) => setEvent((prev) => (prev ? { ...prev, event_size: s } : prev))}
+            />
           </div>
           <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
             {isActive && (
