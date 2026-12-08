@@ -118,6 +118,12 @@ export interface PlacedFixture {
    * Off drops the recipe's optional lines from the parts list and the checklist.
    */
   bring_patch_machines?: boolean
+  /**
+   * Pegboard racks only: the board each colour hangs on, by products.id. 1 = the top
+   * board. A colour with no entry (or a missing map, as in older layouts) is "Any board".
+   * Used by the 3D view and the hook warnings; it never changes the stock totals.
+   */
+  boards?: Record<string, number>
 }
 
 /** Free-text label / zone on the grid. Zones never block fixtures. */

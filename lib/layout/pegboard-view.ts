@@ -6,8 +6,10 @@
 // on the floor. It only rotates the frame (never mirrors it), so the left stand stays
 // on the left. Stands are chosen by the same runs that feed the parts list
 // (findStandRuns / standSides), so the picture and the checklist agree.
+import { allocateHooks, boardCountFor, boardOf, type BoardColour } from './boards'
 import { cellSizeMetres } from './geometry'
-import { itemHooks, layoutHooks } from './hooks'
+import { DEFAULT_HOOK_PAIRS, itemHooks, layoutHooks, pairsPerHook, type HookPairs } from './hooks'
+import { planPairsFor } from './outputs'
 import {
   PEG,
   findStandRuns,
@@ -18,7 +20,7 @@ import {
   type PegBox,
   type PegPoint,
 } from './racks'
-import type { Edge, SceneBox } from './scene3d'
+import type { ColourRef, Edge, SceneBox } from './scene3d'
 import type { FixtureDef, LayoutContent, RecipeLine } from './types'
 
 /** Spacing of the holes on a pegboard face, metres. A light pattern, not the real 25 mm pitch. */
@@ -33,6 +35,8 @@ export const PEG_HOOK_OUT_M = 0.012
 /** The fixture fields the 3D view reads. Recipe lines may carry a part name (public view). */
 export type PegFixture = Pick<FixtureDef, 'id' | 'name' | 'width' | 'depth' | 'unit' | 'height' | 'color' | 'style' | 'top_image_url'> & {
   recipe?: (RecipeLine & { part_name?: string })[]
+  /** Display capacity (pairs), the fallback when a rack has no recipe. Missing = 0. */
+  display_capacity?: number
 }
 
 /** A pegboard rack ready to draw. x, z: centre on the floor (scene metres). */
@@ -53,8 +57,10 @@ export interface PegRack {
   boxes: PegBox[]
   hooks: PegPoint[]
   bulbs: PegPoint[]
-  /** Colours of the SKUs on this rack, in the order chosen. */
+  /** Colours shown on this rack, in the order chosen (only those with pairs that fit). */
   skus: SceneBox['skus']
+  /** The colour on each hook, aligned with `hooks`. null = an empty hook (only the hook is drawn). */
+  hookSkus: (ColourRef | null)[]
   topImageUrl: string | null
 }
 
@@ -145,8 +151,15 @@ export function buildPegRacks(args: {
   front: Edge
   /** Part names by id (admin view: the parts list). Missing ids fall back to recipe part names. */
   partNames: Record<string, string>
+  /** Colours on the layout (category and SKU). Needed to place each colour on its hooks. */
+  colours?: ColourRef[]
+  /** Pairs per hook settings. Missing = code defaults. */
+  hookPairs?: HookPairs
 }): PegRack[] {
   const { content, fixtures, boxes, front } = args
+  const colourById = new Map<string, ColourRef>((args.colours ?? []).map((c) => [c.id, c]))
+  const categoryOf = (pid: string) => colourById.get(pid)?.category ?? 'other'
+  const hookPairs = args.hookPairs ?? DEFAULT_HOOK_PAIRS
   const cellM = cellSizeMetres(content.cell)
   const defById = new Map<string, PegFixture>(fixtures.map((f) => [f.id, f] as [string, PegFixture]))
   const boxById = new Map<string, SceneBox>(boxes.map((b) => [b.id, b] as [string, SceneBox]))
@@ -183,6 +196,26 @@ export function buildPegRacks(args: {
     const drawn = pegLocalStands(sides.get(item.id) ?? { drawLeft: true, drawRight: true }, flipped)
     const kept = geo.boxes.filter((b) => b.kind !== 'stand' || (b.side === 'left' ? drawn.left : drawn.right))
 
+    // Each colour goes on the hooks its pairs need: pinned boards first, then Any board from the top.
+    // Only the Plan's pairs are shown, so no colour or pair appears here that the Plan does not have.
+    const hooksNow = itemHooks(item, defaults)
+    const planned = planPairsFor(item, { display_capacity: def.display_capacity ?? 0, recipe: def.recipe }, defaults, hookPairs, categoryOf)
+    const boardCount = boardCountFor(def, cellM)
+    const placed: BoardColour[] = item.product_ids.filter((pid) => colourById.has(pid)).map((pid) => ({
+      id: pid,
+      pairs: planned[pid] ?? 0,
+      perHook: pairsPerHook(hooksNow.type, categoryOf(pid), hookPairs),
+      board: boardOf(item, pid, boardCount),
+    }))
+    const allocation = allocateHooks({ panels: geo.panelCount, perBoard: hooksPerBoard, colours: placed })
+    const hookSkus = geo.hooks.map((_, k) => {
+      const pid = allocation.hooks[k]
+      return pid ? colourById.get(pid) ?? null : null
+    })
+    const shownSkus = placed
+      .filter((c) => (allocation.shown[c.id] ?? 0) > 0)
+      .map((c) => colourById.get(c.id) as ColourRef)
+
     out.push({
       id: item.id,
       name: def.name,
@@ -197,7 +230,8 @@ export function buildPegRacks(args: {
       boxes: kept,
       hooks: geo.hooks,
       bulbs: geo.bulbs,
-      skus: box.skus,
+      skus: shownSkus,
+      hookSkus,
       topImageUrl: def.top_image_url ?? null,
     })
   }

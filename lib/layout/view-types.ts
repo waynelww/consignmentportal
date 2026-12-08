@@ -84,6 +84,8 @@ export interface PublicLayoutView {
   changes_after_final: { version_no: number; description: string; reason: string | null; changed_at: string }[]
   parts: { id: string; name: string }[]
   hooks: { perBoard: HooksPerBoard; type: HookType }
+  /** Pairs per hook (settings), for the 3D view's hook placement. */
+  hook_pairs: HookPairs
   parts_list: {
     lines: { part_id: string; name: string; size_variant: PartVariant; needed: number }[]
     hook_notes: { fixture: string; panels: number; per_board: number; hook_type: HookType; hooks: number; part: string; text: string }[]

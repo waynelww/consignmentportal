@@ -455,6 +455,7 @@ export async function buildPublicView(svc: Svc, token: string) {
     })),
     parts: parts.map((p) => ({ id: p.id, name: p.name })),
     hooks: layoutHooks(content),
+    hook_pairs: hookPairs,
     parts_list: {
       lines: partsList.lines.map((l) => ({ part_id: l.part_id, name: l.name, size_variant: l.size_variant, needed: l.needed })),
       hook_notes: partsList.hook_notes.map((h) => ({ fixture: h.fixture, panels: h.panels, per_board: h.per_board, hook_type: h.hook_type, hooks: h.hooks, part: h.part, text: h.text })),

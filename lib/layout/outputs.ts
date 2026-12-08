@@ -130,7 +130,7 @@ export function pegboardPanels(def: Pick<FixtureDef, 'recipe'> | undefined): num
  * Pairs per colour for a placed pegboard rack: the hooks are split evenly over
  * its colours, and each colour's share of hooks holds pairs by its product type.
  */
-export function hookedPairsFor(item: PlacedFixture, def: FixtureDef, hookLayout: ReturnType<typeof layoutHooks>, pairs: HookPairs, categoryOf: (pid: string) => string): Record<string, number> {
+export function hookedPairsFor(item: PlacedFixture, def: Pick<FixtureDef, 'recipe'>, hookLayout: ReturnType<typeof layoutHooks>, pairs: HookPairs, categoryOf: (pid: string) => string): Record<string, number> {
   const panels = pegboardPanels(def)
   const n = item.product_ids.length
   const out: Record<string, number> = {}
@@ -139,6 +139,22 @@ export function hookedPairsFor(item: PlacedFixture, def: FixtureDef, hookLayout:
   const each = Math.floor((panels * hooks.perBoard) / n)
   for (const pid of item.product_ids) out[pid] = each * pairsPerHook(hooks.type, categoryOf(pid), pairs)
   return out
+}
+
+/**
+ * The Plan's pairs per colour for one placed fixture: hooked for a pegboard rack with
+ * automatic pairs, otherwise pairsFor. The Outputs totals, the inspector and the 3D view
+ * all read this, so they cannot disagree.
+ */
+export function planPairsFor(
+  item: PlacedFixture,
+  def: Pick<FixtureDef, 'display_capacity' | 'recipe'>,
+  hookLayout: ReturnType<typeof layoutHooks>,
+  hookPairs: HookPairs,
+  categoryOf: (pid: string) => string,
+): Record<string, number> {
+  const hooked = pegboardPanels(def) > 0 && item.auto_pairs
+  return hooked ? hookedPairsFor(item, def, hookLayout, hookPairs, categoryOf) : pairsFor(item, def)
 }
 
 export function buildOutputs(input: {
@@ -211,15 +227,12 @@ export function buildOutputs(input: {
     const def = defById.get(item.fixture_id)
     // A counter holds no sock stock: it adds no pairs and no colours to the stock list.
     if (!def || def.style === 'counter') continue
-    const hooked = pegboardPanels(def) > 0 && item.auto_pairs
-    if (hooked) {
+    if (pegboardPanels(def) > 0 && item.auto_pairs) {
       const list = hookedByFixture.get(def.id) ?? []
       list.push(item)
       hookedByFixture.set(def.id, list)
     }
-    const perColour = hooked
-      ? hookedPairsFor(item, def, hookLayout, hookPairs, categoryOf)
-      : pairsFor(item, def)
+    const perColour = planPairsFor(item, def, hookLayout, hookPairs, categoryOf)
     for (const [pid, n] of Object.entries(perColour)) {
       display.set(pid, (display.get(pid) ?? 0) + n)
     }

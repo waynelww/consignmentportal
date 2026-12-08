@@ -10,12 +10,13 @@ import { toast } from 'sonner'
 import { Copy, RotateCw, Trash2, ZoomIn, ZoomOut, Search, Type, AlertTriangle, Undo2, Save, Lock } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { LayoutCanvas, type CanvasGhost, type CanvasItem, type CanvasZone } from './LayoutCanvas'
-import { canPlace, firstFreeSpot, gridSize, insideGrid, rectOf, type Rect } from '@/lib/layout/geometry'
-import { defaultPairsEach, pairsFor, pegboardPanels } from '@/lib/layout/outputs'
+import { canPlace, cellSizeMetres, firstFreeSpot, gridSize, insideGrid, rectOf, type Rect } from '@/lib/layout/geometry'
+import { defaultPairsEach, pairsFor, pegboardPanels, planPairsFor } from '@/lib/layout/outputs'
+import { allocateHooks, boardCountFor, boardOf, pruneBoards, setBoard, type BoardColour } from '@/lib/layout/boards'
 import { checkLayoutGeometry } from '@/lib/layout/validate'
 import { diffLayout } from '@/lib/layout/diff'
 import { formatMeasure } from '@/lib/layout/format'
-import { itemHooks, layoutHooks } from '@/lib/layout/hooks'
+import { itemHooks, layoutHooks, pairsPerHook } from '@/lib/layout/hooks'
 import { PART_VARIANT_LABELS } from '@/lib/layout/parts'
 import {
   CELL_UNITS, DEFAULT_HOOKS_PER_BOARD, DEFAULT_HOOK_TYPE, HOOK_TYPES, HOOK_TYPE_LABELS, HOOKS_PER_BOARD_OPTIONS, LAYOUT_UNITS, LAYOUT_UNIT_LABELS, MAX_GRID_CELLS, PRODUCT_TYPES, PRODUCT_TYPE_LABELS,
@@ -75,7 +76,7 @@ function withTypes(item: PlacedFixture, types: LayoutProductType[], colours: Map
   const product_ids = item.product_ids.filter((pid) => types.includes(colours.get(pid)?.category as LayoutProductType))
   const pairs: Record<string, number> = {}
   for (const pid of product_ids) if (pid in item.pairs) pairs[pid] = item.pairs[pid]
-  return { ...item, types, product_ids, pairs }
+  return { ...item, types, product_ids, pairs, boards: pruneBoards(item.boards, product_ids) }
 }
 
 export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view: AdminLayoutView; eventId: string; onSaved: () => void; onDirtyChange?: (dirty: boolean) => void }) {
@@ -732,34 +733,85 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
                 )}
               </div>
 
-              {sel.product_ids.length > 0 && (
+              {sel.product_ids.length > 0 && (() => {
+                const hookLayout = layoutHooks(draft)
+                const categoryOf = (pid: string) => colourById.get(pid)?.category ?? 'other'
+                const hooked = pegboardPanels(selDef) > 0 && sel.auto_pairs
+                const planned = planPairsFor(sel, selDef, hookLayout, view.hook_pairs, categoryOf)
+                // Boards: pegboard racks only. The count is the recipe's pegboard qty, or the default when there is no recipe.
+                const boardCount = selDef.style === 'pegboard' ? boardCountFor(selDef, cellSizeMetres(draft.cell)) : 0
+                const hooksNow = itemHooks(sel, hookLayout)
+                const colours: BoardColour[] = sel.product_ids.map((pid) => ({
+                  id: pid,
+                  pairs: planned[pid] ?? 0,
+                  perHook: pairsPerHook(hooksNow.type, categoryOf(pid), view.hook_pairs),
+                  board: boardOf(sel, pid, boardCount),
+                }))
+                const alloc = boardCount > 0 ? allocateHooks({ panels: boardCount, perBoard: hooksNow.perBoard, colours }) : null
+                const overBoard = new Map((alloc?.boards ?? []).filter((b) => b.chosen > b.holds).map((b) => [b.board, `Board ${b.board} holds ${b.holds} pairs, ${b.chosen} chosen`]))
+                const setLineBoard = (pid: string, v: string) => updateItem(sel.id, (it) => ({ ...it, boards: pruneBoards(setBoard(it.boards, pid, v === '' ? null : Number(v)), it.product_ids) }))
+                return (
                 <div>
                   <p className="text-xs font-semibold text-gray-700 mb-1.5">Pairs per colour</p>
                   {sel.auto_pairs ? (
                     <p className="text-[11px] text-gray-600">
-                      Automatic: {selDef.display_capacity} pairs ÷ {sel.product_ids.length} colour{sel.product_ids.length === 1 ? '' : 's'} = {defaultPairsEach(selDef.display_capacity, sel.product_ids.length)} each (rounded down).
+                      {hooked
+                        ? `Automatic: the hooks are split over the colours, and each colour's hooks hold its pairs by type.`
+                        : `Automatic: ${selDef.display_capacity} pairs ÷ ${sel.product_ids.length} colour${sel.product_ids.length === 1 ? '' : 's'} = ${defaultPairsEach(selDef.display_capacity, sel.product_ids.length)} each (rounded down).`}
                     </p>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {sel.product_ids.map((pid) => (
-                        <label key={pid} className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-mono">{colourById.get(pid)?.sku ?? '?'} <span className="font-sans text-gray-500">{colourName(colourById.get(pid))}</span></span>
-                          <input type="number" min={0} step={1} value={sel.pairs[pid] ?? 0}
-                            onChange={(e) => updateItem(sel.id, (it) => ({ ...it, pairs: { ...it.pairs, [pid]: Math.max(0, Math.floor(Number(e.target.value) || 0)) } }))}
-                            className="w-20 px-2 py-1 border border-gray-200 rounded-lg text-right" />
-                        </label>
-                      ))}
+                  ) : null}
+                  <div className="mt-1.5 space-y-2">
+                    {sel.product_ids.map((pid) => {
+                      const board = boardOf(sel, pid, boardCount)
+                      const warn = board != null ? overBoard.get(board) : undefined
+                      return (
+                        <div key={pid} className="space-y-1">
+                          <label className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-mono">{colourById.get(pid)?.sku ?? '?'} <span className="font-sans text-gray-500">{colourName(colourById.get(pid))}</span></span>
+                            {sel.auto_pairs ? (
+                              <span className="w-20 text-right font-semibold tabular-nums">{planned[pid] ?? 0}</span>
+                            ) : (
+                              <input type="number" min={0} step={1} value={sel.pairs[pid] ?? 0}
+                                onChange={(e) => updateItem(sel.id, (it) => ({ ...it, pairs: { ...it.pairs, [pid]: Math.max(0, Math.floor(Number(e.target.value) || 0)) } }))}
+                                className="w-20 px-2 py-1 border border-gray-200 rounded-lg text-right" />
+                            )}
+                          </label>
+                          {boardCount > 0 && (
+                            <label className="flex items-center justify-between gap-2 text-[11px] text-gray-700">
+                              <span>Board</span>
+                              <select value={board ?? ''} onChange={(e) => setLineBoard(pid, e.target.value)}
+                                className="px-2 py-1 border border-gray-200 rounded-lg bg-white">
+                                <option value="">Any board</option>
+                                {Array.from({ length: boardCount }, (_, i) => i + 1).map((b) => (
+                                  <option key={b} value={b}>{`Board ${b}${b === 1 ? ' (top)' : ''}`}</option>
+                                ))}
+                              </select>
+                            </label>
+                          )}
+                          {warn && <p className="text-[11px] font-semibold text-amber-800">{warn}</p>}
+                        </div>
+                      )
+                    })}
+                  </div>
+                  {boardCount > 0 && (
+                    <p className="mt-1.5 text-[11px] text-gray-500">Board 1 is the top board. Any board fills the hooks left over, from the top.</p>
+                  )}
+                  {alloc && alloc.anyBoardUnfitted > 0 && (
+                    <p className="mt-1.5 text-[11px] font-semibold text-amber-800">{alloc.anyBoardUnfitted} pairs of Any-board stock have no hook on this rack and are not shown in 3D.</p>
+                  )}
+                  {!sel.auto_pairs && (
+                    <div className="mt-2 flex gap-3 text-[11px] font-semibold">
+                      <button type="button" onClick={() => updateItem(sel.id, (it) => ({ ...it, auto_pairs: true, pairs: {} }))} className="text-[#B45309] hover:underline">Use automatic split</button>
                     </div>
                   )}
-                  <div className="mt-2 flex gap-3 text-[11px] font-semibold">
-                    {sel.auto_pairs ? (
+                  {sel.auto_pairs && (
+                    <div className="mt-2 flex gap-3 text-[11px] font-semibold">
                       <button type="button" onClick={() => updateItem(sel.id, (it) => ({ ...it, auto_pairs: false, pairs: pairsFor({ ...it, auto_pairs: true }, selDef) }))} className="text-[#B45309] hover:underline">Type pairs by hand</button>
-                    ) : (
-                      <button type="button" onClick={() => updateItem(sel.id, (it) => ({ ...it, auto_pairs: true, pairs: {} }))} className="text-[#B45309] hover:underline">Use automatic split</button>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
-              )}
+                )
+              })()}
 
               <label className="flex items-center gap-2 text-xs text-gray-800">
                 <input type="checkbox" checked={sel.patches} onChange={(e) => updateItem(sel.id, (it) => ({ ...it, patches: e.target.checked }))} />
@@ -853,7 +905,8 @@ function toggleColour(it: PlacedFixture, pid: string, capacity: number): PlacedF
   if (it.product_ids.includes(pid)) {
     const pairs = { ...it.pairs }
     delete pairs[pid]
-    return { ...it, product_ids: it.product_ids.filter((x) => x !== pid), pairs }
+    const product_ids = it.product_ids.filter((x) => x !== pid)
+    return { ...it, product_ids, pairs, boards: pruneBoards(it.boards, product_ids) }
   }
   const next = [...it.product_ids, pid]
   // In typed mode a new colour starts at its even share; in automatic mode the split is computed.
