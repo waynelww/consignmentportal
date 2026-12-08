@@ -1399,8 +1399,12 @@ nothing.
   to it). Otherwise the bottom edge of the plan. The front edge has an amber line
   and the caption says which edge it is.
 - **Camera:** Top, Front, Corner, and **Reset view** (re-frames the current angle).
-  Mouse: drag to turn, scroll to zoom, right-drag to move. Touch: one finger turns,
-  pinch zooms, two fingers move.
+  **Zoom out (−)**, **Zoom in (+)** and **Fit** (whole booth in view, same angle) sit
+  beside them. Each press zooms about 20% towards or away from the booth; holding a
+  zoom button keeps zooming. The min and max distance limits still apply. With the
+  picture focused (click it), **+** or **=** zooms in and **−** zooms out. Zoom
+  buttons are 40 px square. Mouse: drag to turn, scroll to zoom, right-drag to move.
+  Touch: one finger turns, pinch zooms, two fingers move.
 - **Show sock photos:** the assigned SKUs' photos as small tiles, on the front face
   of panels, racks and shelves, or on the top of tables, bins and POS counters. Up
   to 12 per fixture. Photos load only when this is switched on. A photo that cannot
@@ -1495,6 +1499,17 @@ changes those.
   layout default.
 - **Hooks needed** = pegboard panels × hooks per board, counted as **Hook – medium**
   or **Hook – short** on the Parts list.
+- **Boards and colours** (pegboard racks, inspector "Pairs per colour"): each colour
+  has a **Board** choice: Any board, or Board 1 (top) to the rack's panel count (the
+  recipe's pegboard qty; 4 or 3 with no recipe). Stored per placed fixture in the layout
+  content (`boards`, colour id → board). Older layouts with no choice load as Any board.
+  No migration. In 3D a pinned colour fills its board's hooks, left to right; Any-board
+  colours fill the hooks left over from the top board. A colour shows on
+  ceil(pairs ÷ pairs per hook) hooks, and every other hook is empty. A board that
+  cannot hold its chosen pairs shows a warning on the line (e.g. "Board 2 holds 42
+  pairs, 48 chosen"); saving is still allowed and 3D shows only what fits. A board
+  change is a change-log line. Boards never change the Outputs or CSV totals. Code:
+  `lib/layout/boards.ts` (`allocateHooks`), `npx tsx scripts/test-layout-boards.ts`.
 - **Pairs per hook**: Medium → 6 for crew and half, 8 for ankle. Short → 5 for
   everything. Other product types on a Medium hook use the crew/half value (6); this
   is an assumption, change it in the code if the team wants otherwise.

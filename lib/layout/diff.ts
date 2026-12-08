@@ -5,6 +5,7 @@
 import type { LayoutContent, LayoutExtra, PlacedFixture, HookType, HooksPerBoard } from './types'
 import { HOOK_TYPE_LABELS, PRODUCT_TYPE_LABELS, type LayoutProductType } from './types'
 import { layoutHooks } from './hooks'
+import { boardLabel } from './boards'
 
 export interface DiffNames {
   fixtureName: (fixtureId: string) => string
@@ -50,6 +51,15 @@ function fixtureLines(prev: PlacedFixture, next: PlacedFixture, names: DiffNames
     const after = next.pairs[pid]
     if (before !== after && !next.auto_pairs) {
       out.push(`${name}: pairs for ${names.colourLabel(pid)} ${before ?? 0} → ${after ?? 0}`)
+    }
+  }
+  // Board choice: only for a colour that was already on the fixture (a new colour's line says it was added).
+  for (const pid of next.product_ids) {
+    if (!prev.product_ids.includes(pid)) continue
+    const before = prev.boards?.[pid] ?? null
+    const after = next.boards?.[pid] ?? null
+    if (before !== after) {
+      out.push(`${name}: ${names.colourLabel(pid)} on ${boardLabel(before)} → ${boardLabel(after)}`)
     }
   }
   if (prev.patches !== next.patches) {

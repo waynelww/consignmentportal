@@ -7,10 +7,10 @@
 // on demand (a frame only while the camera moves), pixel ratio capped at 1.5,
 // sock photos fetched only when switched on and drawn at 128 px.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { Download, RotateCcw } from 'lucide-react'
+import { Download, Maximize, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { formatMeasure } from '@/lib/layout/format'
 import { buildScene3D, type ColourRef, type Edge, type SceneBox, type Scene3DModel, type CameraPreset } from '@/lib/layout/scene3d'
@@ -27,6 +27,7 @@ import {
 } from '@/lib/layout/pegboard-view'
 import { buildCounters, COUNTER, type CounterModel, type CounterPrim } from '@/lib/layout/counter-view'
 import type { View3DProps } from './View3D'
+import { DEFAULT_HOOK_PAIRS } from '@/lib/layout/hooks'
 
 type ViewName = 'top' | 'front' | 'corner'
 const VIEW_LABEL: Record<ViewName, string> = { top: 'Top', front: 'Front', corner: 'Corner' }
@@ -57,6 +58,10 @@ interface Runtime {
   group: THREE.Group
   raf: number
   request: () => void
+  /** Zooms the camera by this factor on distance to the target (clamped to the min/max limits). */
+  zoom: (factor: number) => void
+  /** Frames the whole booth from the current angle. */
+  fit: () => void
   photos: Map<string, PhotoTile>
   pegAssets: PegAssets
 }
@@ -573,9 +578,11 @@ function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, reques
     for (const h of p.hooks) hooks.push(rackMatrix(p, h.x, h.y, h.z + PEG_HOOK_OUT_M))
     for (const bl of p.bulbs) bulbs.push(rackMatrix(p, bl.x, bl.y, bl.z))
     if (photos && p.skus.length > 0) {
-      // One card per hook, cycling through the rack's colours.
+      // One card per hook that has a colour on it. Empty hooks show just the hook.
       p.hooks.forEach((h, k) => {
-        const tile = photoTileFor(rt, p.skus[k % p.skus.length], request)
+        const colour = p.hookSkus[k]
+        if (!colour) return
+        const tile = photoTileFor(rt, colour, request)
         const c = pegCardCentre(h, cardSize, p.depth)
         const list = cards.get(tile) ?? []
         list.push(rackMatrix(p, c.x, c.y, c.z, cardSize, cardSize, 1))
@@ -657,12 +664,52 @@ function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, reques
   return made
 }
 
-export function View3DScene({ content, fixtures, colours, eventName, photos: photoMode, note, parts }: View3DProps) {
+/** One zoom step: 20% of the distance to the booth's target, each press. */
+const ZOOM_IN = 0.8
+const ZOOM_OUT = 1.2
+
+/**
+ * A zoom button. A press zooms once; holding it keeps zooming. Keyboard activation
+ * (Enter or Space, which fires a click with detail 0) zooms once. Min 40 px for phones.
+ */
+function HoldZoomButton({ label, factor, onZoom, children }: { label: string; factor: number; onZoom: (f: number) => void; children: ReactNode }) {
+  const timers = useRef<{ delay?: ReturnType<typeof setTimeout>; repeat?: ReturnType<typeof setInterval> }>({})
+  const stop = useCallback(() => {
+    clearTimeout(timers.current.delay)
+    clearInterval(timers.current.repeat)
+    timers.current = {}
+  }, [])
+  useEffect(() => stop, [stop])
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      className="flex min-h-10 min-w-10 items-center justify-center rounded-lg bg-gray-100 text-gray-800 hover:bg-gray-200"
+      onPointerDown={(e) => {
+        if (e.button !== 0) return
+        stop()
+        onZoom(factor)
+        timers.current.delay = setTimeout(() => {
+          timers.current.repeat = setInterval(() => onZoom(factor), 120)
+        }, 350)
+      }}
+      onPointerUp={stop}
+      onPointerLeave={stop}
+      onPointerCancel={stop}
+      onClick={(e) => { if (e.detail === 0) onZoom(factor) }}
+    >
+      {children}
+    </button>
+  )
+}
+
+export function View3DScene({ content, fixtures, colours, eventName, photos: photoMode, note, parts, hookPairs }: View3DProps) {
   const model = useMemo(() => buildScene3D(content, fixtures, colours), [content, fixtures, colours])
   const partNames = useMemo(() => Object.fromEntries((parts ?? []).map((p) => [p.id, p.name])), [parts])
   const pegs = useMemo(
-    () => buildPegRacks({ content, fixtures, boxes: model.boxes, front: model.front, partNames }),
-    [content, fixtures, model, partNames],
+    () => buildPegRacks({ content, fixtures, boxes: model.boxes, front: model.front, partNames, colours, hookPairs: hookPairs ?? DEFAULT_HOOK_PAIRS }),
+    [content, fixtures, model, partNames, colours, hookPairs],
   )
   const cardSize = useMemo(() => pegCardSize(pegs), [pegs])
   const counters = useMemo(
@@ -712,15 +759,56 @@ export function View3DScene({ content, fixtures, colours, eventName, photos: pho
     controls.maxPolarAngle = Math.PI / 2 - 0.04
 
     const pegAssets = makePegAssets()
-    const rt: Runtime = { renderer, camera, controls, scene, group, raf: 0, request: () => {}, photos: new Map(), pegAssets }
+    // Zoom goal: distance to the target that the frames are easing towards (null = not zooming).
+    let zoomGoal: number | null = null
+    const zoomBy = (factor: number) => {
+      const current = zoomGoal ?? camera.position.distanceTo(controls.target)
+      zoomGoal = Math.min(controls.maxDistance, Math.max(controls.minDistance, current * factor))
+      rt.request()
+    }
+    const fitView = () => {
+      const fit = modelRef.current.fit
+      zoomGoal = null
+      const offset = camera.position.clone().sub(controls.target)
+      if (offset.lengthSq() === 0) offset.set(0, 1, 0)
+      offset.setLength(fit.distance)
+      controls.target.set(...fit.target)
+      camera.position.copy(controls.target).add(offset)
+      controls.update()
+      rt.request()
+    }
+    const rt: Runtime = { renderer, camera, controls, scene, group, raf: 0, request: () => {}, zoom: zoomBy, fit: fitView, photos: new Map(), pegAssets }
     const frame = () => {
       rt.raf = 0
+      if (zoomGoal !== null) {
+        // Ease the distance towards the goal; snap when close, so the zoom always ends exactly on it.
+        const offset = camera.position.clone().sub(controls.target)
+        const d = offset.length()
+        if (d === 0) {
+          zoomGoal = null
+        } else {
+          const goal = zoomGoal
+          const next = Math.abs(goal - d) < 0.001 * goal ? goal : d + (goal - d) * 0.3
+          offset.setLength(next)
+          camera.position.copy(controls.target).add(offset)
+          if (next === goal) zoomGoal = null
+        }
+      }
       const moving = controls.update()
       renderer.render(scene, camera)
-      if (moving) rt.request()
+      if (moving || zoomGoal !== null) rt.request()
     }
     rt.request = () => { if (!rt.raf) rt.raf = requestAnimationFrame(frame) }
     controls.addEventListener('change', rt.request)
+
+    // Keyboard: + or = zooms in, - zooms out, while the picture has focus.
+    renderer.domElement.tabIndex = 0
+    renderer.domElement.setAttribute('aria-label', '3D view of the booth. Plus and minus keys zoom in and out.')
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomBy(ZOOM_IN) }
+      else if (e.key === '-' || e.key === '_') { e.preventDefault(); zoomBy(ZOOM_OUT) }
+    }
+    renderer.domElement.addEventListener('keydown', onKey)
 
     const resize = () => {
       const w = Math.max(240, host.clientWidth || 640)
@@ -739,6 +827,7 @@ export function View3DScene({ content, fixtures, colours, eventName, photos: pho
       ro.disconnect()
       cancelAnimationFrame(rt.raf)
       controls.removeEventListener('change', rt.request)
+      renderer.domElement.removeEventListener('keydown', onKey)
       controls.dispose()
       group.clear()
       rt.photos.forEach((t) => t.texture.dispose())
@@ -829,6 +918,18 @@ export function View3DScene({ content, fixtures, colours, eventName, photos: pho
           <button type="button" onClick={() => applyPreset(view)} className="flex items-center gap-1 rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-semibold text-gray-800 hover:bg-gray-200">
             <RotateCcw size={13} /> Reset view
           </button>
+          <div className="flex items-center gap-1" role="group" aria-label="Zoom">
+            <HoldZoomButton label="Zoom out" factor={ZOOM_OUT} onZoom={(f) => runtime.current?.zoom(f)}>
+              <ZoomOut size={16} />
+            </HoldZoomButton>
+            <HoldZoomButton label="Zoom in" factor={ZOOM_IN} onZoom={(f) => runtime.current?.zoom(f)}>
+              <ZoomIn size={16} />
+            </HoldZoomButton>
+            <button type="button" aria-label="Fit whole booth in view" onClick={() => runtime.current?.fit()}
+              className="flex min-h-10 min-w-10 items-center justify-center gap-1 rounded-lg bg-gray-100 px-2 text-xs font-semibold text-gray-800 hover:bg-gray-200">
+              <Maximize size={14} /> Fit
+            </button>
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <label className="flex items-center gap-2 text-xs font-semibold text-gray-800">
@@ -842,7 +943,7 @@ export function View3DScene({ content, fixtures, colours, eventName, photos: pho
       <p className="text-[11px] text-gray-500">
         Booth {formatMeasure(content.booth.width, content.booth.unit)} × {formatMeasure(content.booth.depth, content.booth.unit)}
         {' · '}{frontText}
-        {' · '}Drag to turn, scroll or pinch to zoom, two fingers or right-drag to move. Read-only.
+        {' · '}Drag to turn, scroll or pinch to zoom, two fingers or right-drag to move. Zoom buttons, or + and − with the picture focused. Read-only.
       </p>
       <div ref={hostRef} data-testid="view-3d" className="w-full overflow-hidden rounded-lg border border-gray-200" style={{ touchAction: 'none' }} />
     </div>

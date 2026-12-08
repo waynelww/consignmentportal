@@ -98,6 +98,7 @@ export default function EventLayoutPage() {
           eventName={view.event.name}
           photos="phone-off"
           parts={view.parts}
+          hookPairs={view.hook_pairs}
           note={planDirty ? '3D shows the last saved version. The Plan has unsaved changes, which are not in this picture.' : null}
         />
       )}

@@ -22,6 +22,8 @@ export interface ColourRef {
   id: string
   sku: string
   image_url: string | null
+  /** Product type (ankle, crew, …). Needed for pairs per hook on a pegboard rack. */
+  category?: string | null
 }
 
 export interface SceneBox {
@@ -76,6 +78,8 @@ export interface Scene3DModel {
   /** Tallest box, metres (0 when empty). */
   maxHeight: number
   cameras: { top: CameraPreset; front: CameraPreset; corner: CameraPreset }
+  /** Fit: the distance and target that frame the whole booth from the current angle. */
+  fit: { distance: number; target: [number, number, number] }
 }
 
 const ENTRANCE_PATTERN = /\bentrance\b/i
@@ -187,5 +191,6 @@ export function buildScene3D(
     front,
     maxHeight,
     cameras,
+    fit: { distance: dist, target: lookAt },
   }
 }

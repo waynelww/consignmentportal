@@ -10,6 +10,7 @@ import { Loader2 } from 'lucide-react'
 import type { ColourRef } from '@/lib/layout/scene3d'
 import type { LayoutContent } from '@/lib/layout/types'
 import type { PegFixture } from '@/lib/layout/pegboard-view'
+import type { HookPairs } from '@/lib/layout/hooks'
 
 export interface View3DProps {
   /** The saved layout content (the same shape the editor saves). */
@@ -24,6 +25,8 @@ export interface View3DProps {
   note?: string | null
   /** Parts by id and name (admin view). Optional: recipe part names are used when this is missing. */
   parts?: { id: string; name: string }[] | null
+  /** Pairs per hook (settings). Optional: the code defaults are used when this is missing. */
+  hookPairs?: HookPairs | null
 }
 
 export const View3D = dynamic<View3DProps>(
