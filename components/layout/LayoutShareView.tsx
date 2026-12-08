@@ -48,7 +48,8 @@ export function LayoutShareView({ token }: { token: string }) {
   const canvas = useMemo(() => {
     if (!data) return null
     const base = Math.max(10, Math.min(36, Math.floor((width - 24) / Math.max(1, data.outputs.grid.w))))
-    return { ...canvasDataFor(data.content, defs), px: Math.round(base * zoom) }
+    const colourCategory = new Map(data.colours.map((c) => [c.id, c.category ?? 'other']))
+    return { ...canvasDataFor(data.content, defs, null, data.hook_pairs, (pid) => colourCategory.get(pid) ?? 'other'), px: Math.round(base * zoom) }
   }, [data, defs, width, zoom])
 
   if (error) {

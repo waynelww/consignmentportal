@@ -104,9 +104,17 @@ export interface PlacedFixture {
   types: LayoutProductType[]
   /** Colours (products.id) chosen for this fixture. */
   product_ids: string[]
-  /** true = pairs split evenly: capacity ÷ colours (rounded down). false = typed in `pairs`. */
-  auto_pairs: boolean
-  pairs: Record<string, number>
+  /**
+   * Not pegboard racks: true = pairs split evenly (capacity ÷ colours, rounded down), false = typed in `pairs`.
+   * Pegboard racks use `hooks`; these two are only read from older layouts (converted on read).
+   */
+  auto_pairs?: boolean
+  pairs?: Record<string, number>
+  /**
+   * Pegboard racks only: whole hooks per colour (products.id → hooks). Pairs = hooks × pairs per hook.
+   * Missing = an older layout, converted from `pairs` on read (see rack-hooks.ts).
+   */
+  hooks?: Record<string, number>
   /** Patches are listed with no count, as on the POS. */
   patches: boolean
   /** Per-fixture override of the layout's hooks per board (null / missing = layout default). */

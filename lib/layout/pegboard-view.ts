@@ -9,7 +9,7 @@
 import { allocateHooks, boardCountFor, boardOf, type BoardColour } from './boards'
 import { cellSizeMetres } from './geometry'
 import { DEFAULT_HOOK_PAIRS, itemHooks, layoutHooks, pairsPerHook, type HookPairs } from './hooks'
-import { planPairsFor } from './outputs'
+import { rackHooks } from './rack-hooks'
 import {
   PEG,
   findStandRuns,
@@ -196,14 +196,14 @@ export function buildPegRacks(args: {
     const drawn = pegLocalStands(sides.get(item.id) ?? { drawLeft: true, drawRight: true }, flipped)
     const kept = geo.boxes.filter((b) => b.kind !== 'stand' || (b.side === 'left' ? drawn.left : drawn.right))
 
-    // Each colour goes on the hooks its pairs need: pinned boards first, then Any board from the top.
-    // Only the Plan's pairs are shown, so no colour or pair appears here that the Plan does not have.
+    // Each colour takes the hooks the Plan gives it: pinned boards first, then Any board from the top.
+    // Only the Plan's hooks are drawn, so no colour or hook appears here that the Plan does not have.
     const hooksNow = itemHooks(item, defaults)
-    const planned = planPairsFor(item, { display_capacity: def.display_capacity ?? 0, recipe: def.recipe }, defaults, hookPairs, categoryOf)
+    const held = rackHooks(item, def, defaults, hookPairs, categoryOf).hooks
     const boardCount = boardCountFor(def, cellM)
     const placed: BoardColour[] = item.product_ids.filter((pid) => colourById.has(pid)).map((pid) => ({
       id: pid,
-      pairs: planned[pid] ?? 0,
+      hooks: held[pid] ?? 0,
       perHook: pairsPerHook(hooksNow.type, categoryOf(pid), hookPairs),
       board: boardOf(item, pid, boardCount),
     }))

@@ -1,6 +1,7 @@
 // Tests for pegboard boards and the 3D hook placement (lib/layout/boards.ts, pegboard-view.ts):
-// no colour repeats on the hooks, board placement and overflow, old layouts load as Any board,
-// boards never change the stock totals, and the change log line for a board change.
+// no colour repeats on the hooks, board placement and the board limit, old layouts load as Any
+// board, boards never change the stock totals when the hooks fit, and the change log line for a
+// board change. Hooks are counted per colour (rack-hooks.ts); see test-layout-hooks.ts for the rest.
 // Run: npx tsx scripts/test-layout-boards.ts
 import assert from 'node:assert/strict'
 import {
@@ -8,7 +9,6 @@ import {
   boardCountFor,
   boardLabel,
   boardOf,
-  hooksNeeded,
   pruneBoards,
   setBoard,
   type BoardColour,
@@ -19,6 +19,7 @@ import { buildOutputs, type OutputProduct } from '../lib/layout/outputs'
 import { diffLayout } from '../lib/layout/diff'
 import { parseLayoutContent } from '../lib/layout/validate'
 import type { FixtureDef, LayoutContent, PlacedFixture } from '../lib/layout/types'
+import { materialiseHooks } from '../lib/layout/rack-hooks'
 
 let failures = 0
 function test(name: string, fn: () => void) {
@@ -60,7 +61,7 @@ const BASE: LayoutContent = {
 }
 
 const rackItem = (over: Partial<PlacedFixture>): PlacedFixture => ({
-  id: 'r1', fixture_id: 'rack', x: 0, y: 0, rotation: 0, types: ['crew'], product_ids: [], auto_pairs: false, pairs: {}, patches: false, ...over,
+  id: 'r1', fixture_id: 'rack', x: 0, y: 0, rotation: 0, types: ['crew'], product_ids: [], patches: false, ...over,
 })
 
 /** Builds the 3D racks for one content, the way the 3D view does. */
@@ -89,8 +90,8 @@ const BOARD1 = [18, 19, 20, 21, 22, 23]
 // ── Allocation: the hooks ─────────────────────────────────────────────────────
 test('fewer colours than hooks: each colour only on its own hooks, the rest stay empty', () => {
   const colours: BoardColour[] = [
-    { id: 'A', pairs: 6, perHook: 6, board: null },
-    { id: 'B', pairs: 12, perHook: 6, board: null },
+    { id: 'A', hooks: 1, perHook: 6, board: null },
+    { id: 'B', hooks: 2, perHook: 6, board: null },
   ]
   const r = allocateHooks({ panels: 4, perBoard: 6, colours })
   assert.equal(r.hooks.length, 24)
@@ -104,9 +105,10 @@ test('fewer colours than hooks: each colour only on its own hooks, the rest stay
 })
 
 test('a pinned colour fills its board left to right, in its own hooks only', () => {
-  const r = allocateHooks({ panels: 4, perBoard: 6, colours: [{ id: 'A', pairs: 18, perHook: 6, board: 2 }] })
+  const r = allocateHooks({ panels: 4, perBoard: 6, colours: [{ id: 'A', hooks: 3, perHook: 6, board: 2 }] })
   assert.deepEqual([12, 13, 14].map((i) => r.hooks[i]), ['A', 'A', 'A'])
   assert.equal(r.hooks.filter((h) => h === 'A').length, 3)
+  assert.equal(r.shown.A, 18)
 })
 
 test('Any-board colours fill the space left after pinned colours, from the top board', () => {
@@ -114,8 +116,8 @@ test('Any-board colours fill the space left after pinned colours, from the top b
     panels: 4,
     perBoard: 6,
     colours: [
-      { id: 'A', pairs: 18, perHook: 6, board: 2 },
-      { id: 'B', pairs: 24, perHook: 6, board: null },
+      { id: 'A', hooks: 3, perHook: 6, board: 2 },
+      { id: 'B', hooks: 4, perHook: 6, board: null },
     ],
   })
   assert.deepEqual(BOARD1.slice(0, 4).map((i) => r.hooks[i]), ['B', 'B', 'B', 'B'])
@@ -123,38 +125,37 @@ test('Any-board colours fill the space left after pinned colours, from the top b
   assert.equal(r.hooks[12], 'A')
 })
 
-test('overflow: a pinned colour shows only the pairs its board holds (7 hooks × 6 = 42 of 48)', () => {
-  const r = allocateHooks({ panels: 4, perBoard: 7, colours: [{ id: 'X', pairs: 48, perHook: 6, board: 1 }] })
-  assert.equal(r.shown.X, 42)
-  assert.deepEqual(r.boards, [{ board: 1, chosen: 48, holds: 42 }])
-  // Board 1 is panel 3 of 4, so with 7 hooks it is indices 21–27. All seven carry X.
-  assert.equal(r.hooks.slice(21, 28).filter((h) => h === 'X').length, 7)
-  assert.equal(r.anyBoardUnfitted, 0)
+test('board limit: a pinned colour can never get more hooks than its board has (7 asked, 6 on a 6-hook board)', () => {
+  const r = allocateHooks({ panels: 4, perBoard: 6, colours: [{ id: 'X', hooks: 7, perHook: 6, board: 1 }] })
+  assert.equal(r.hooks.slice(18, 24).filter((h) => h === 'X').length, 6)
+  assert.equal(r.shown.X, 36)
+  assert.deepEqual(r.boards, [{ board: 1, hooks: 6 }])
+  assert.equal(r.anyBoardUnseated, 0)
 })
 
-test('ankle on a medium hook holds 8 pairs: 48 pairs need 6 hooks and fit a 6-hook board', () => {
-  const r = allocateHooks({ panels: 4, perBoard: 6, colours: [{ id: 'K', pairs: 48, perHook: 8, board: 3 }] })
+test('ankle on a medium hook holds 8 pairs: 6 hooks give 48 pairs and fill a 6-hook board', () => {
+  const r = allocateHooks({ panels: 4, perBoard: 6, colours: [{ id: 'K', hooks: 6, perHook: 8, board: 3 }] })
   assert.equal(r.shown.K, 48)
   assert.equal(r.hooks.slice(6, 12).filter((h) => h === 'K').length, 6)
-  assert.deepEqual(r.boards, [{ board: 3, chosen: 48, holds: 48 }])
+  assert.deepEqual(r.boards, [{ board: 3, hooks: 6 }])
 })
 
-test('a colour never shows more pairs than planned (a partial hook shows only its pairs)', () => {
-  const r = allocateHooks({ panels: 4, perBoard: 6, colours: [{ id: 'C', pairs: 5, perHook: 6, board: null }] })
-  assert.equal(r.shown.C, 5)
+test('a colour shows exactly its hooks × pairs per hook', () => {
+  const r = allocateHooks({ panels: 4, perBoard: 6, colours: [{ id: 'C', hooks: 1, perHook: 6, board: null }] })
+  assert.equal(r.shown.C, 6)
   assert.equal(r.hooks.filter((h) => h === 'C').length, 1)
 })
 
-test('Any-board stock that finds no hook is counted, not drawn', () => {
-  // 30 hooks needed, 24 on the rack.
-  const r = allocateHooks({ panels: 4, perBoard: 6, colours: [{ id: 'Z', pairs: 180, perHook: 6, board: null }] })
+test('Any-board hooks that find no free hook are counted, not drawn', () => {
+  // 30 hooks asked for, 24 on the rack.
+  const r = allocateHooks({ panels: 4, perBoard: 6, colours: [{ id: 'Z', hooks: 30, perHook: 6, board: null }] })
   assert.equal(r.shown.Z, 144)
-  assert.equal(r.anyBoardUnfitted, 36)
+  assert.equal(r.anyBoardUnseated, 6)
   assert.equal(r.hooks.filter((h) => h === 'Z').length, 24)
 })
 
 test('a board above the rack\'s panel count acts as Any board', () => {
-  const r = allocateHooks({ panels: 4, perBoard: 6, colours: [{ id: 'D', pairs: 6, perHook: 6, board: 9 }] })
+  const r = allocateHooks({ panels: 4, perBoard: 6, colours: [{ id: 'D', hooks: 1, perHook: 6, board: 9 }] })
   assert.equal(r.hooks[18], 'D')
 })
 
@@ -163,18 +164,12 @@ test('boards report lists only pinned boards, top board first', () => {
     panels: 4,
     perBoard: 6,
     colours: [
-      { id: 'X', pairs: 6, perHook: 6, board: 3 },
-      { id: 'Y', pairs: 6, perHook: 6, board: 1 },
-      { id: 'Z', pairs: 6, perHook: 6, board: null },
+      { id: 'X', hooks: 1, perHook: 6, board: 3 },
+      { id: 'Y', hooks: 1, perHook: 6, board: 1 },
+      { id: 'Z', hooks: 1, perHook: 6, board: null },
     ],
   })
   assert.deepEqual(r.boards.map((b) => b.board), [1, 3])
-})
-
-test('hooks needed: ceil(pairs ÷ pairs per hook), zero with no pairs', () => {
-  assert.equal(hooksNeeded({ pairs: 0, perHook: 6 }), 0)
-  assert.equal(hooksNeeded({ pairs: 6, perHook: 6 }), 1)
-  assert.equal(hooksNeeded({ pairs: 7, perHook: 6 }), 2)
 })
 
 // ── Helpers: picking, pruning, labels, counts ────────────────────────────────
@@ -207,16 +202,16 @@ test('board count: recipe pegboard qty, else 4 for a full-height rack and 3 for 
 })
 
 // ── 3D: each colour on its own hooks, no repeats ──────────────────────────────
-test('3D: typed pairs that need one hook each draw each colour once, with the other hooks empty', () => {
-  const r = racksFor({ ...BASE, items: [rackItem({ product_ids: ['a', 'b'], pairs: { a: 6, b: 6 } })] })[0]
+test('3D: hooks per colour draw each colour on its own hooks, the rest empty', () => {
+  const r = racksFor({ ...BASE, items: [rackItem({ product_ids: ['a', 'b'], hooks: { a: 1, b: 1 } })] })[0]
   assert.equal(r.hooks.length, 24)
   assert.deepEqual(coloursOn(r.hookSkus), { a: 1, b: 1 })
   assert.equal(r.hookSkus.filter((c) => c === null).length, 22)
   assert.deepEqual(r.skus.map((c) => c.id), ['a', 'b'])
 })
 
-test('3D: automatic split fills each hook once; each colour gets exactly its share of hooks', () => {
-  // 24 hooks ÷ 2 colours = 12 hooks each, 72 pairs each at 6 per crew hook.
+test('3D: an older automatic split fills each hook once; each colour gets its share of hooks', () => {
+  // 24 hooks ÷ 2 colours = 12 hooks each (converted on read from the automatic split).
   const r = racksFor({ ...BASE, items: [rackItem({ product_ids: ['a', 'b'], auto_pairs: true })] })[0]
   assert.deepEqual(coloursOn(r.hookSkus), { a: 12, b: 12 })
 })
@@ -224,18 +219,18 @@ test('3D: automatic split fills each hook once; each colour gets exactly its sha
 test('3D: a pinned colour sits on its board; Any-board colours fill the rest from the top', () => {
   const r = racksFor({
     ...BASE,
-    items: [rackItem({ product_ids: ['a', 'b'], pairs: { a: 18, b: 6 }, boards: { a: 2 } })],
+    items: [rackItem({ product_ids: ['a', 'b'], hooks: { a: 3, b: 1 }, boards: { a: 2 } })],
   })[0]
   assert.deepEqual([12, 13, 14].map((i) => r.hookSkus[i]?.id), ['a', 'a', 'a'])
   assert.equal(r.hookSkus[18]?.id, 'b')
   assert.equal(r.hookSkus[15], null)
 })
 
-test('3D: board overflow draws only the pairs that fit (all 7 hooks of the board)', () => {
+test('3D: hooks over a board\'s limit are cut to the board (7 hooks per board)', () => {
   const r = racksFor({
     ...BASE,
     hooks_per_board: 7,
-    items: [rackItem({ product_ids: ['a'], pairs: { a: 48 }, boards: { a: 1 } })],
+    items: [rackItem({ product_ids: ['a'], hooks: { a: 9 }, boards: { a: 1 } })],
   })[0]
   assert.equal(r.hooks.length, 28)
   assert.equal(r.hookSkus.filter((c) => c?.id === 'a').length, 7)
@@ -243,13 +238,13 @@ test('3D: board overflow draws only the pairs that fit (all 7 hooks of the board
 })
 
 test('3D: a colour that is not on the Plan is never drawn', () => {
-  const r = racksFor({ ...BASE, items: [rackItem({ product_ids: ['a', 'gone'], pairs: { a: 6, gone: 6 } })] })[0]
+  const r = racksFor({ ...BASE, items: [rackItem({ product_ids: ['a', 'gone'], hooks: { a: 1, gone: 1 } })] })[0]
   assert.deepEqual(coloursOn(r.hookSkus), { a: 1 })
 })
 
 // ── Old layouts ───────────────────────────────────────────────────────────────
 test('old layouts with no board choice load as Any board (3D, validation and change log)', () => {
-  const old = { ...BASE, items: [rackItem({ product_ids: ['a'], pairs: { a: 18 } })] }
+  const old = { ...BASE, items: [rackItem({ product_ids: ['a'], pairs: { a: 18 }, auto_pairs: false })] }
   const r = racksFor(old)[0]
   assert.deepEqual([18, 19, 20].map((i) => r.hookSkus[i]?.id), ['a', 'a', 'a'])
   assert.equal(boardOf(old.items[0], 'a', 4), null)
@@ -258,23 +253,23 @@ test('old layouts with no board choice load as Any board (3D, validation and cha
   assert.equal(parsed.ok, true)
 
   // Saving a board choice is accepted; an invalid board is refused.
-  assert.equal(parseLayoutContent({ ...BASE, items: [rackItem({ product_ids: ['a'], pairs: { a: 18 }, boards: { a: 2 } })] }).ok, true)
-  assert.equal(parseLayoutContent({ ...BASE, items: [rackItem({ product_ids: ['a'], pairs: { a: 18 }, boards: { a: 0 } })] }).ok, false)
+  assert.equal(parseLayoutContent({ ...BASE, items: [rackItem({ product_ids: ['a'], hooks: { a: 3 }, boards: { a: 2 } })] }).ok, true)
+  assert.equal(parseLayoutContent({ ...BASE, items: [rackItem({ product_ids: ['a'], hooks: { a: 3 }, boards: { a: 0 } })] }).ok, false)
 
   // Old to old: no board lines. A colour going from Any board to Board 2 is one line.
   assert.deepEqual(diffLayout(old, old, { fixtureName: () => 'Regular rack', colourLabel: (id) => COLOURS.find((c) => c.id === id)?.sku ?? id }), [])
-  const moved = { ...old, items: [rackItem({ product_ids: ['a'], pairs: { a: 18 }, boards: { a: 2 } })] }
+  const moved = { ...old, items: [rackItem({ product_ids: ['a'], pairs: { a: 18 }, auto_pairs: false, boards: { a: 2 } })] }
   assert.deepEqual(
     diffLayout(old, moved, { fixtureName: () => 'Regular rack', colourLabel: (id) => COLOURS.find((c) => c.id === id)?.sku ?? id }),
     ['Regular rack: A-BLK on Any board → Board 2'],
   )
 })
 
-test('boards never change the stock totals (Outputs add up the same)', () => {
+test('boards never change the stock totals when the hooks fit the boards (Outputs add up the same)', () => {
   const products: OutputProduct[] = COLOURS.map((c) => ({ id: c.id, sku: c.sku, name: c.sku, image_url: null, category: c.category ?? 'other' }))
   const history = { events: [] }
-  const plain = { ...BASE, items: [rackItem({ product_ids: ['a', 'b'], auto_pairs: true })] }
-  const boarded = { ...BASE, items: [rackItem({ product_ids: ['a', 'b'], auto_pairs: true, boards: { a: 1, b: 3 } })] }
+  const plain = { ...BASE, items: [rackItem({ product_ids: ['a', 'b'], hooks: { a: 3, b: 3 } })] }
+  const boarded = { ...BASE, items: [rackItem({ product_ids: ['a', 'b'], hooks: { a: 3, b: 3 }, boards: { a: 1, b: 3 } })] }
   const o1 = buildOutputs({ content: plain, fixtures: [RACK], products, history, eventDays: 2, eventSize: 'medium' })
   const o2 = buildOutputs({ content: boarded, fixtures: [RACK], products, history, eventDays: 2, eventSize: 'medium' })
   assert.deepEqual(o2.totals, o1.totals)

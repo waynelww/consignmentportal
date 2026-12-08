@@ -1,16 +1,16 @@
 // Event Layout Builder — pegboard boards: which board each colour hangs on, and how its
-// pairs fill the hooks. Pure: no React, no three.js, no I/O.
+// hooks fill the rack. Pure: no React, no three.js, no I/O.
 //
 // A pegboard rack has `panels` boards (the pegboard qty in its recipe; with no recipe,
 // 4 for a full-height rack and 3 for a short one). Board 1 is the TOP board. Each board
-// has `perBoard` hooks, counted left to right. A colour needs
-// ceil(pairs ÷ pairs per hook) hooks.
+// has `perBoard` hooks, counted left to right. Each colour has whole hooks (rack-hooks.ts);
+// its pairs are hooks × pairs per hook.
 //
-//   1. A colour pinned to a board fills that board's hooks, left to right, in the order
-//      the colours were chosen. Pairs that do not fit are not shown (the inspector warns).
-//   2. "Any board" colours fill the hooks still free, from the top board down, left to right.
+//   1. A colour pinned to a board takes that board's hooks, left to right, in the order
+//      the colours were chosen. The board limit is enforced in rack-hooks.ts.
+//   2. "Any board" colours take the hooks still free, from the top board down, left to right.
 //
-// Boards only change where stock hangs. They never change the stock totals.
+// Boards only change where stock hangs. Hooks given out are what the totals count.
 import { pegboardSpecFor } from './racks'
 import type { FixtureDef, PlacedFixture } from './types'
 
@@ -49,8 +49,8 @@ export function pruneBoards(boards: Record<string, number> | undefined, productI
 
 export interface BoardColour {
   id: string
-  /** Planned pairs for this colour on this fixture (the Plan, see planPairsFor). */
-  pairs: number
+  /** Whole hooks this colour has on the rack (rack-hooks.ts). */
+  hooks: number
   /** Pairs one hook holds for this colour (pairsPerHook). */
   perHook: number
   /** Chosen board (1 = top), or null for Any board. */
@@ -59,53 +59,47 @@ export interface BoardColour {
 
 export interface BoardReport {
   board: number
-  /** Planned pairs of the colours pinned to this board. */
-  chosen: number
-  /** Pairs its hooks hold for those colours. chosen − holds = pairs that do not fit. */
-  holds: number
+  /** Hooks of the colours pinned to this board that are on its hooks. */
+  hooks: number
 }
 
 export interface HookAllocation {
   /** One entry per hook in drawing order (bottom board first, left to right): the colour on it, or null. */
   hooks: (string | null)[]
-  /** Pairs shown per colour. Never more than planned. */
+  /** Pairs shown per colour: the hooks it has on the rack × pairs per hook. */
   shown: Record<string, number>
   /** One report per board that has a colour pinned to it, top board first. */
   boards: BoardReport[]
-  /** Any-board pairs that found no free hook. */
-  anyBoardUnfitted: number
-}
-
-/** Hooks needed for a colour: ceil(pairs ÷ pairs per hook). Zero when it has no pairs. */
-export function hooksNeeded(c: Pick<BoardColour, 'pairs' | 'perHook'>): number {
-  return c.pairs > 0 && c.perHook > 0 ? Math.ceil(c.pairs / c.perHook) : 0
+  /** Hooks of Any-board colours that found no free hook (0 when the rack's hooks are not over-given). */
+  anyBoardUnseated: number
 }
 
 /**
- * Places each colour on the hooks of a pegboard rack. Pure and deterministic: the 3D
- * view draws `hooks`, the inspector reads `boards` and `shown`.
+ * Places each colour's hooks on a pegboard rack. Pure and deterministic: the 3D view draws
+ * `hooks`, the inspector reads `boards`. Pinned colours take their board's hooks first, left to
+ * right, then Any-board colours take the free hooks from the top board down.
  */
 export function allocateHooks(args: { panels: number; perBoard: number; colours: BoardColour[] }): HookAllocation {
   const panels = Math.max(0, Math.floor(args.panels))
   const perBoard = Math.max(0, Math.floor(args.perBoard))
   const hooks: (string | null)[] = new Array(panels * perBoard).fill(null)
   const shown: Record<string, number> = {}
-  const chosen = new Map<number, number>()
-  const holds = new Map<number, number>()
+  const pinnedOn = new Map<number, number>()
   const validBoard = (b: number | null) => b != null && Number.isInteger(b) && b >= 1 && b <= panels
+  let anyBoardUnseated = 0
 
-  // Takes the first free hooks in `indices` the colour needs; sets what it shows.
-  const seat = (c: BoardColour, indices: number[]): void => {
-    const need = hooksNeeded(c)
+  // Takes the first free hooks in `indices` that the colour needs; sets what it shows.
+  const seat = (c: BoardColour, indices: number[]): number => {
     let got = 0
     for (const idx of indices) {
-      if (got >= need) break
+      if (got >= Math.max(0, c.hooks)) break
       if (hooks[idx] === null) {
         hooks[idx] = c.id
         got += 1
       }
     }
-    shown[c.id] = Math.min(Math.max(0, c.pairs), got * c.perHook)
+    shown[c.id] = got * Math.max(0, c.perHook)
+    return got
   }
 
   // Board b (1 = top) is panel index (panels − b) counted from the bottom.
@@ -117,23 +111,21 @@ export function allocateHooks(args: { panels: number; perBoard: number; colours:
   for (const c of args.colours) {
     if (!validBoard(c.board)) continue
     const b = c.board as number
-    seat(c, boardHooks(b))
-    chosen.set(b, (chosen.get(b) ?? 0) + Math.max(0, c.pairs))
-    holds.set(b, (holds.get(b) ?? 0) + (shown[c.id] ?? 0))
+    const got = seat(c, boardHooks(b))
+    pinnedOn.set(b, (pinnedOn.get(b) ?? 0) + got)
   }
 
   const free: number[] = []
   for (let b = 1; b <= panels; b += 1) free.push(...boardHooks(b))
-  let anyBoardUnfitted = 0
   for (const c of args.colours) {
     if (validBoard(c.board)) continue
-    seat(c, free)
-    anyBoardUnfitted += Math.max(0, c.pairs) - (shown[c.id] ?? 0)
+    const got = seat(c, free)
+    anyBoardUnseated += Math.max(0, c.hooks) - got
   }
 
-  const boards: BoardReport[] = [...chosen.keys()]
+  const boards: BoardReport[] = [...pinnedOn.keys()]
     .sort((x, y) => x - y)
-    .map((b) => ({ board: b, chosen: chosen.get(b) ?? 0, holds: holds.get(b) ?? 0 }))
+    .map((b) => ({ board: b, hooks: pinnedOn.get(b) ?? 0 }))
 
-  return { hooks, shown, boards, anyBoardUnfitted }
+  return { hooks, shown, boards, anyBoardUnseated }
 }

@@ -79,7 +79,8 @@ export function LayoutHistory({ view, eventId, onChanged }: { view: AdminLayoutV
     }
   }
 
-  const viewingData = viewing ? canvasDataFor(viewing.content, defs) : null
+  const colourCategory = new Map(view.colours.map((c) => [c.id, c.category ?? 'other']))
+  const viewingData = viewing ? canvasDataFor(viewing.content, defs, null, view.hook_pairs, (pid) => colourCategory.get(pid) ?? 'other') : null
 
   return (
     <div className="space-y-4">

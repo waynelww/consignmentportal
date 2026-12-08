@@ -16,7 +16,9 @@ import { allocateHooks, boardCountFor, boardOf, pruneBoards, setBoard, type Boar
 import { checkLayoutGeometry } from '@/lib/layout/validate'
 import { diffLayout } from '@/lib/layout/diff'
 import { formatMeasure } from '@/lib/layout/format'
-import { itemHooks, layoutHooks, pairsPerHook } from '@/lib/layout/hooks'
+import { itemHooks, layoutHooks, pairsPerHook, type HookPairs } from '@/lib/layout/hooks'
+import { materialiseHooks, rackHooks, seatsOf, startingHooks } from '@/lib/layout/rack-hooks'
+import { RackHookEditor } from './RackHookEditor'
 import { PART_VARIANT_LABELS } from '@/lib/layout/parts'
 import {
   CELL_UNITS, DEFAULT_HOOKS_PER_BOARD, DEFAULT_HOOK_TYPE, HOOK_TYPES, HOOK_TYPE_LABELS, HOOKS_PER_BOARD_OPTIONS, LAYOUT_UNITS, LAYOUT_UNIT_LABELS, MAX_GRID_CELLS, PRODUCT_TYPES, PRODUCT_TYPE_LABELS,
@@ -75,14 +77,22 @@ function newItem(fixtureId: string, x: number, y: number): PlacedFixture {
 function withTypes(item: PlacedFixture, types: LayoutProductType[], colours: Map<string, ColourOption>): PlacedFixture {
   const product_ids = item.product_ids.filter((pid) => types.includes(colours.get(pid)?.category as LayoutProductType))
   const pairs: Record<string, number> = {}
-  for (const pid of product_ids) if (pid in item.pairs) pairs[pid] = item.pairs[pid]
-  return { ...item, types, product_ids, pairs, boards: pruneBoards(item.boards, product_ids) }
+  for (const pid of product_ids) if (item.pairs && pid in item.pairs) pairs[pid] = item.pairs[pid]
+  const hooks = item.hooks ? Object.fromEntries(Object.entries(item.hooks).filter(([pid]) => product_ids.includes(pid))) : undefined
+  return { ...item, types, product_ids, pairs, hooks, boards: pruneBoards(item.boards, product_ids) }
 }
 
 export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view: AdminLayoutView; eventId: string; onSaved: () => void; onDirtyChange?: (dirty: boolean) => void }) {
   const fixtures = view.fixtures
   const colourList = view.colours
-  const savedContent = useMemo(() => withHookDefaults(view.layout.content), [view.layout.content])
+  // Older racks with typed or automatic pairs are converted to hooks here (rack-hooks.ts). The
+  // conversion is only saved when the layout is saved; `savedTypedIds` drives the one-time note.
+  const savedMaterial = useMemo(() => {
+    const cat = new Map(view.colours.map((c) => [c.id, c.category ?? 'other']))
+    return materialiseHooks(withHookDefaults(view.layout.content), new Map(view.fixtures.map((f) => [f.id, f])), view.hook_pairs, (pid) => cat.get(pid) ?? 'other')
+  }, [view.layout.content, view.fixtures, view.colours, view.hook_pairs])
+  const savedContent = savedMaterial.content
+  const savedTypedIds = useMemo(() => new Set(savedMaterial.typed), [savedMaterial])
   const savedVersion = view.layout.version
   const partChoices = useMemo(() => view.parts.filter((p) => p.active), [view.parts])
   const partById = useMemo(() => new Map(view.parts.map((p) => [p.id, p])), [view.parts])
@@ -108,6 +118,7 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
 
   const defs = useMemo(() => new Map(fixtures.map((f) => [f.id, f])), [fixtures])
   const colourById = useMemo(() => new Map(colourList.map((c) => [c.id, c])), [colourList])
+  const rackCategoryOf = (pid: string) => colourById.get(pid)?.category ?? 'other'
   const grid = useMemo(() => gridSize(draft), [draft])
   const gridBad = grid.w > MAX_GRID_CELLS || grid.h > MAX_GRID_CELLS
   const baseCell = Math.max(10, Math.min(44, Math.floor((wrapWidth - 24) / Math.max(1, grid.w))))
@@ -447,7 +458,7 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
     if (!def) return []
     let r = rectOf(it, def, draft.cell)
     if (drag?.kind === 'item' && drag.id === it.id && drag.moved) r = { ...r, x: drag.cur.x, y: drag.cur.y }
-    const pairs = Object.values(pairsFor(it, def)).reduce((s, n) => s + n, 0)
+    const pairs = Object.values(planPairsFor(it, def, layoutHooks(draft), view.hook_pairs, rackCategoryOf)).reduce((s, n) => s + n, 0)
     return [{
       id: it.id, x: r.x, y: r.y, w: r.w, h: r.h,
       name: def.name, color: def.color, photo_url: def.photo_url,
@@ -713,7 +724,9 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
                         const on = sel.product_ids.includes(c.id)
                         return (
                           <button key={c.id} type="button"
-                            onClick={() => updateItem(sel.id, (it) => toggleColour(it, c.id, selDef.display_capacity))}
+                            onClick={() => updateItem(sel.id, (it) => pegboardPanels(selDef) > 0
+                              ? toggleRackColour(it, c.id, selDef, layoutHooks(draft), view.hook_pairs, rackCategoryOf)
+                              : toggleColour(it, c.id, selDef.display_capacity))}
                             className={cn('rounded-lg border p-1 text-left', on ? 'border-[#B45309] ring-2 ring-[#FFD700]' : 'border-gray-200 hover:bg-gray-50')}
                             data-colour={c.sku}>
                             <div className="aspect-square w-full overflow-hidden rounded-md bg-gray-100">
@@ -733,31 +746,35 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
                 )}
               </div>
 
-              {sel.product_ids.length > 0 && (() => {
+              {pegboardPanels(selDef) > 0 && (
+                <RackHookEditor item={sel} def={selDef} layout={layoutHooks(draft)} hookPairs={view.hook_pairs}
+                  colourLabel={(pid) => `${colourById.get(pid)?.sku ?? '?'} ${colourName(colourById.get(pid))}`}
+                  categoryOf={rackCategoryOf} converted={savedTypedIds.has(sel.id)}
+                  onChange={(next) => updateItem(sel.id, () => next)} />
+              )}
+              {pegboardPanels(selDef) === 0 && sel.product_ids.length > 0 && (() => {
                 const hookLayout = layoutHooks(draft)
-                const categoryOf = (pid: string) => colourById.get(pid)?.category ?? 'other'
-                const hooked = pegboardPanels(selDef) > 0 && sel.auto_pairs
-                const planned = planPairsFor(sel, selDef, hookLayout, view.hook_pairs, categoryOf)
+                const categoryOf = rackCategoryOf
+                const planned = pairsFor(sel, selDef)
                 // Boards: pegboard racks only. The count is the recipe's pegboard qty, or the default when there is no recipe.
                 const boardCount = selDef.style === 'pegboard' ? boardCountFor(selDef, cellSizeMetres(draft.cell)) : 0
                 const hooksNow = itemHooks(sel, hookLayout)
-                const colours: BoardColour[] = sel.product_ids.map((pid) => ({
-                  id: pid,
-                  pairs: planned[pid] ?? 0,
-                  perHook: pairsPerHook(hooksNow.type, categoryOf(pid), view.hook_pairs),
-                  board: boardOf(sel, pid, boardCount),
-                }))
+                // No pegboard recipe: the boards hold the hooks the pairs need (the same as before hooks).
+                const colours: BoardColour[] = sel.product_ids.map((pid) => {
+                  const perHook = pairsPerHook(hooksNow.type, categoryOf(pid), view.hook_pairs)
+                  return { id: pid, hooks: perHook > 0 ? Math.ceil((planned[pid] ?? 0) / perHook) : 0, perHook, board: boardOf(sel, pid, boardCount) }
+                })
                 const alloc = boardCount > 0 ? allocateHooks({ panels: boardCount, perBoard: hooksNow.perBoard, colours }) : null
-                const overBoard = new Map((alloc?.boards ?? []).filter((b) => b.chosen > b.holds).map((b) => [b.board, `Board ${b.board} holds ${b.holds} pairs, ${b.chosen} chosen`]))
+                const wanted = new Map<number, number>()
+                for (const c of colours) if (c.board != null) wanted.set(c.board, (wanted.get(c.board) ?? 0) + c.hooks)
+                const overBoard = new Map([...wanted].filter(([, n]) => n > hooksNow.perBoard).map(([b, n]) => [b, `Board ${b} holds ${hooksNow.perBoard} hooks, ${n} needed`]))
                 const setLineBoard = (pid: string, v: string) => updateItem(sel.id, (it) => ({ ...it, boards: pruneBoards(setBoard(it.boards, pid, v === '' ? null : Number(v)), it.product_ids) }))
                 return (
                 <div>
                   <p className="text-xs font-semibold text-gray-700 mb-1.5">Pairs per colour</p>
                   {sel.auto_pairs ? (
                     <p className="text-[11px] text-gray-600">
-                      {hooked
-                        ? `Automatic: the hooks are split over the colours, and each colour's hooks hold its pairs by type.`
-                        : `Automatic: ${selDef.display_capacity} pairs ÷ ${sel.product_ids.length} colour${sel.product_ids.length === 1 ? '' : 's'} = ${defaultPairsEach(selDef.display_capacity, sel.product_ids.length)} each (rounded down).`}
+                      {`Automatic: ${selDef.display_capacity} pairs ÷ ${sel.product_ids.length} colour${sel.product_ids.length === 1 ? '' : 's'} = ${defaultPairsEach(selDef.display_capacity, sel.product_ids.length)} each (rounded down).`}
                     </p>
                   ) : null}
                   <div className="mt-1.5 space-y-2">
@@ -771,8 +788,8 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
                             {sel.auto_pairs ? (
                               <span className="w-20 text-right font-semibold tabular-nums">{planned[pid] ?? 0}</span>
                             ) : (
-                              <input type="number" min={0} step={1} value={sel.pairs[pid] ?? 0}
-                                onChange={(e) => updateItem(sel.id, (it) => ({ ...it, pairs: { ...it.pairs, [pid]: Math.max(0, Math.floor(Number(e.target.value) || 0)) } }))}
+                              <input type="number" min={0} step={1} value={sel.pairs?.[pid] ?? 0}
+                                onChange={(e) => updateItem(sel.id, (it) => ({ ...it, pairs: { ...(it.pairs ?? {}), [pid]: Math.max(0, Math.floor(Number(e.target.value) || 0)) } }))}
                                 className="w-20 px-2 py-1 border border-gray-200 rounded-lg text-right" />
                             )}
                           </label>
@@ -796,8 +813,8 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
                   {boardCount > 0 && (
                     <p className="mt-1.5 text-[11px] text-gray-500">Board 1 is the top board. Any board fills the hooks left over, from the top.</p>
                   )}
-                  {alloc && alloc.anyBoardUnfitted > 0 && (
-                    <p className="mt-1.5 text-[11px] font-semibold text-amber-800">{alloc.anyBoardUnfitted} pairs of Any-board stock have no hook on this rack and are not shown in 3D.</p>
+                  {alloc && alloc.anyBoardUnseated > 0 && (
+                    <p className="mt-1.5 text-[11px] font-semibold text-amber-800">{alloc.anyBoardUnseated} hooks of Any-board colours have no free hook on this rack and are not shown in 3D.</p>
                   )}
                   {!sel.auto_pairs && (
                     <div className="mt-2 flex gap-3 text-[11px] font-semibold">
@@ -899,6 +916,25 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
       </div>
     </div>
   )
+}
+
+/** Pegboard racks: a new colour takes one free hook (none when the rack is full); removing it frees its hooks. */
+function toggleRackColour(it: PlacedFixture, pid: string, def: FixtureDef, layout: { perBoard: HooksPerBoard; type: HookType }, hookPairs: HookPairs, categoryOf: (pid: string) => string): PlacedFixture {
+  const panels = pegboardPanels(def)
+  const r = rackHooks(it, def, layout, hookPairs, categoryOf)
+  const hooks = { ...r.hooks }
+  let product_ids: string[]
+  if (it.product_ids.includes(pid)) {
+    product_ids = it.product_ids.filter((x) => x !== pid)
+    delete hooks[pid]
+  } else {
+    product_ids = [...it.product_ids, pid]
+    hooks[pid] = startingHooks(seatsOf(it, panels), r.hooks, r.limits)
+  }
+  const next: PlacedFixture = { ...it, product_ids, hooks, boards: pruneBoards(it.boards, product_ids) }
+  delete next.pairs
+  delete next.auto_pairs
+  return next
 }
 
 function toggleColour(it: PlacedFixture, pid: string, capacity: number): PlacedFixture {
