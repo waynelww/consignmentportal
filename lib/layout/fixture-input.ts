@@ -1,6 +1,6 @@
 // Event Layout Builder — fixture library input (create / edit). Pure.
 import { z } from 'zod'
-import { LAYOUT_UNITS } from './types'
+import { FIXTURE_STYLES, LAYOUT_UNITS } from './types'
 
 export const FixtureInputSchema = z.object({
   name: z.string().trim().min(1, 'Name is needed').max(80),
@@ -18,6 +18,9 @@ export const FixtureInputSchema = z.object({
     item: z.string().trim().min(1).max(60),
     qty: z.number().int().min(1).max(9999),
   })).max(30),
+  // Optional. Omitted leaves the stored value alone (the recipe has its own route).
+  style: z.enum(FIXTURE_STYLES).optional(),
+  top_image_url: z.string().regex(/^https:\/\//, 'Top board image must be a secure link').nullable().optional(),
 })
 
 export type FixtureInput = z.infer<typeof FixtureInputSchema>
@@ -36,5 +39,7 @@ export function fixtureRow(input: FixtureInput) {
     notes: input.notes || null,
     active: input.active,
     accessories: input.accessories,
+    ...(input.style !== undefined ? { style: input.style } : {}),
+    ...(input.top_image_url !== undefined ? { top_image_url: input.top_image_url } : {}),
   }
 }

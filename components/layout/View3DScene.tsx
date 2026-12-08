@@ -14,6 +14,17 @@ import { Download, RotateCcw } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { formatMeasure } from '@/lib/layout/format'
 import { buildScene3D, type ColourRef, type Edge, type SceneBox, type Scene3DModel, type CameraPreset } from '@/lib/layout/scene3d'
+import {
+  PEG_HOLE_PITCH_M,
+  PEG_HOOK_OUT_M,
+  PEG_SLOT_PITCH_M,
+  buildPegRacks,
+  pegCardCentre,
+  pegCardSize,
+  pegHolePoints,
+  standSlotYs,
+  type PegRack,
+} from '@/lib/layout/pegboard-view'
 import type { View3DProps } from './View3D'
 
 type ViewName = 'top' | 'front' | 'corner'
@@ -46,9 +57,105 @@ interface Runtime {
   raf: number
   request: () => void
   photos: Map<string, PhotoTile>
+  pegAssets: PegAssets
 }
 
 interface Disposable { dispose: () => void }
+
+/** Geometry and materials shared by every pegboard rack. Made once per view, disposed on unmount. */
+interface PegAssets {
+  unitBox: THREE.BoxGeometry
+  unitPlane: THREE.PlaneGeometry
+  hole: THREE.CircleGeometry
+  hook: THREE.CylinderGeometry
+  slot: THREE.BoxGeometry
+  bulb: THREE.SphereGeometry
+  black: THREE.MeshLambertMaterial
+  stand: THREE.MeshLambertMaterial
+  rail: THREE.MeshLambertMaterial
+  metal: THREE.MeshLambertMaterial
+  holeMat: THREE.MeshBasicMaterial
+  slotMat: THREE.MeshBasicMaterial
+  bulbMat: THREE.MeshBasicMaterial
+}
+
+const AXIS_Y = new THREE.Vector3(0, 1, 0)
+const LOGO_H_M = 0.35
+
+function makePegAssets(): PegAssets {
+  // Pre-turned so its axis runs along the rack's local z (out of the board).
+  const hook = new THREE.CylinderGeometry(0.0025, 0.0025, 0.045, 5)
+  hook.rotateX(Math.PI / 2)
+  return {
+    unitBox: new THREE.BoxGeometry(1, 1, 1),
+    unitPlane: new THREE.PlaneGeometry(1, 1),
+    hole: new THREE.CircleGeometry(0.007, 8),
+    hook,
+    slot: new THREE.BoxGeometry(0.022, 0.01, 0.004),
+    bulb: new THREE.SphereGeometry(0.012, 8, 6),
+    black: new THREE.MeshLambertMaterial({ color: '#141414' }),
+    stand: new THREE.MeshLambertMaterial({ color: '#4B5563' }),
+    rail: new THREE.MeshLambertMaterial({ color: '#D1D5DB' }),
+    metal: new THREE.MeshLambertMaterial({ color: '#B6BCC8' }),
+    holeMat: new THREE.MeshBasicMaterial({ color: '#8A8F98' }),
+    slotMat: new THREE.MeshBasicMaterial({ color: '#0B0B0B' }),
+    bulbMat: new THREE.MeshBasicMaterial({ color: '#FFEFC2', toneMapped: false }),
+  }
+}
+
+function disposePegAssets(a: PegAssets) {
+  for (const d of Object.values(a)) (d as Disposable).dispose()
+}
+
+/** World matrix of a point in a rack's local frame (x 0..width, z 0..depth, y up), with a size. */
+function rackMatrix(p: PegRack, lx: number, ly: number, lz: number, sx = 1, sy = 1, sz = 1): THREE.Matrix4 {
+  const ox = lx - p.width / 2
+  const oz = lz - p.depth / 2
+  const c = Math.cos(p.theta)
+  const s = Math.sin(p.theta)
+  // Same turn as a group with rotation.y = theta: (x, z) -> (x c + z s, -x s + z c).
+  const pos = new THREE.Vector3(p.x + ox * c + oz * s, ly, p.z - ox * s + oz * c)
+  const quat = new THREE.Quaternion().setFromAxisAngle(AXIS_Y, p.theta)
+  return new THREE.Matrix4().compose(pos, quat, new THREE.Vector3(sx, sy, sz))
+}
+
+/** A logo board: the rack's top image when set, else the fixture name on black. Canvas kept at 256 px or less. */
+function boardTexture(name: string, widthM: number, imageUrl: string | null, request: () => void, live: () => boolean): THREE.CanvasTexture {
+  const w = 256
+  const h = Math.round(Math.min(256, Math.max(48, (w * LOGO_H_M) / Math.max(widthM, 0.2))))
+  const canvas = canvasOf(w, h)
+  const ctx = canvas.getContext('2d')!
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.generateMipmaps = false
+  texture.minFilter = THREE.LinearFilter
+  const paint = (img: HTMLImageElement | null) => {
+    ctx.fillStyle = '#0B0B0B'
+    ctx.fillRect(0, 0, w, h)
+    if (img && img.naturalWidth > 0) {
+      const s = Math.min((w - 16) / img.naturalWidth, (h - 16) / img.naturalHeight)
+      const dw = img.naturalWidth * s
+      const dh = img.naturalHeight * s
+      ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh)
+    } else {
+      drawText(ctx, name, w, h, '#FFFFFF', 14)
+    }
+  }
+  paint(null)
+  if (imageUrl) {
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    img.onload = () => {
+      if (!live()) return
+      paint(img)
+      texture.needsUpdate = true
+      request()
+    }
+    // A failed or blocked logo keeps the name.
+    img.src = imageUrl
+  }
+  return texture
+}
 
 function isPhone(): boolean {
   if (typeof window === 'undefined') return false
@@ -168,10 +275,14 @@ function photoTileFor(rt: Runtime, c: ColourRef, request: () => void): PhotoTile
 }
 
 /** Everything in the scene that depends on the layout and the photo switch. */
-function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, request: () => void): Disposable[] {
+function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, request: () => void, pegs: PegRack[], cardSize: number): Disposable[] {
   const made: Disposable[] = []
   const add = <T extends THREE.Object3D>(o: T, parent: THREE.Object3D = rt.group): T => { parent.add(o); return o }
   const track = <T extends Disposable>(d: T): T => { made.push(d); return d }
+  // Async image loads check this, so a late photo never touches a rebuilt or disposed scene.
+  let live = true
+  made.push({ dispose: () => { live = false } })
+  const assets = rt.pegAssets
 
   // Floor at the true booth size.
   const floorGeo = track(new THREE.PlaneGeometry(model.width, model.depth))
@@ -220,8 +331,93 @@ function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, reques
     plane.position.set(z.x, 0.005, z.z)
   }
 
+  // Pegboard racks: instanced holes, hooks, slots, bulbs and cards, one InstancedMesh each for the whole booth.
+  const holes: THREE.Matrix4[] = []
+  const hooks: THREE.Matrix4[] = []
+  const slots: THREE.Matrix4[] = []
+  const bulbs: THREE.Matrix4[] = []
+  const cards = new Map<PhotoTile, THREE.Matrix4[]>()
+  const pegById = new Map(pegs.map((p) => [p.id, p]))
+
   for (const b of model.boxes) {
-    addBox(b)
+    const peg = pegById.get(b.id)
+    if (peg) {
+      addNameLabel(b, true)
+      addPegRack(peg)
+    } else {
+      addBox(b)
+    }
+  }
+
+  instanced(assets.hole, assets.holeMat, holes)
+  instanced(assets.hook, assets.metal, hooks)
+  instanced(assets.slot, assets.slotMat, slots)
+  instanced(assets.bulb, assets.bulbMat, bulbs)
+  cards.forEach((list, tile) => {
+    const mat = track(new THREE.MeshBasicMaterial({ map: tile.texture, toneMapped: false }))
+    instanced(assets.unitPlane, mat, list)
+  })
+
+  function instanced(geo: THREE.BufferGeometry, mat: THREE.Material, list: THREE.Matrix4[]) {
+    if (list.length === 0) return
+    const im = add(new THREE.InstancedMesh(geo, mat, list.length))
+    list.forEach((m, i) => im.setMatrixAt(i, m))
+    im.instanceMatrix.needsUpdate = true
+    track(im)
+  }
+
+  function addPegRack(p: PegRack) {
+    const g = add(new THREE.Group())
+    g.position.set(p.x, 0, p.z)
+    g.rotation.y = p.theta
+    const hw = p.width / 2
+    const hd = p.depth / 2
+    for (const b of p.boxes) {
+      const mat = b.kind === 'stand' ? assets.stand : b.kind === 'light_rail' ? assets.rail : assets.black
+      const m = new THREE.Mesh(assets.unitBox, mat)
+      m.scale.set(b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0)
+      m.position.set((b.x0 + b.x1) / 2 - hw, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2 - hd)
+      g.add(m)
+      if (b.kind === 'logo_board') {
+        // The face of the logo board, just in front of the black slab.
+        const tex = track(boardTexture(p.name, p.width, p.topImageUrl, request, () => live))
+        const face = new THREE.Mesh(assets.unitPlane, track(new THREE.MeshBasicMaterial({ map: tex, toneMapped: false })))
+        face.scale.set(b.x1 - b.x0, b.y1 - b.y0, 1)
+        face.position.set((b.x0 + b.x1) / 2 - hw, (b.y0 + b.y1) / 2, b.z1 + 0.002 - hd)
+        g.add(face)
+      }
+    }
+    for (const b of p.boxes) {
+      if (b.kind === 'pegboard') {
+        for (const pt of pegHolePoints(b, PEG_HOLE_PITCH_M)) holes.push(rackMatrix(p, pt.x, pt.y, pt.z))
+      } else if (b.kind === 'stand') {
+        for (const y of standSlotYs(b, PEG_SLOT_PITCH_M)) {
+          slots.push(rackMatrix(p, (b.x0 + b.x1) / 2, y, b.z1 + 0.002))
+        }
+      }
+    }
+    for (const h of p.hooks) hooks.push(rackMatrix(p, h.x, h.y, h.z + PEG_HOOK_OUT_M))
+    for (const bl of p.bulbs) bulbs.push(rackMatrix(p, bl.x, bl.y, bl.z))
+    if (photos && p.skus.length > 0) {
+      // One card per hook, cycling through the rack's colours.
+      p.hooks.forEach((h, k) => {
+        const tile = photoTileFor(rt, p.skus[k % p.skus.length], request)
+        const c = pegCardCentre(h, cardSize, p.depth)
+        const list = cards.get(tile) ?? []
+        list.push(rackMatrix(p, c.x, c.y, c.z, cardSize, cardSize, 1))
+        cards.set(tile, list)
+      })
+    }
+  }
+
+  function addNameLabel(b: SceneBox, pegboard: boolean) {
+    // Name above the fixture (always faces the camera). Racks hang their photos on the front, so no top offset.
+    const label = nameSprite(b.name)
+    track(label.texture)
+    track(label.sprite.material)
+    const hasTop = !pegboard && photos && b.photoKind === 'top' && b.skus.length > 0
+    label.sprite.position.set(b.x, b.h + LABEL_H_M * 0.75 + (hasTop ? 0.04 : 0), b.z)
+    add(label.sprite)
   }
 
   function addBox(b: SceneBox) {
@@ -231,13 +427,7 @@ function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, reques
     const edges = new THREE.LineSegments(track(new THREE.EdgesGeometry(geo)), track(new THREE.LineBasicMaterial({ color: '#0A0A0A', transparent: true, opacity: 0.5 })))
     mesh.add(edges)
 
-    // Name above the fixture (always faces the camera).
-    const label = nameSprite(b.name)
-    track(label.texture)
-    track(label.sprite.material)
-    const hasTop = photos && b.photoKind === 'top' && b.skus.length > 0
-    label.sprite.position.set(b.x, b.h + LABEL_H_M * 0.75 + (hasTop ? 0.04 : 0), b.z)
-    add(label.sprite)
+    addNameLabel(b, false)
 
     if (!photos || b.skus.length === 0) return
     const n = Math.min(b.skus.length, MAX_TILES)
@@ -293,8 +483,14 @@ function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, reques
   return made
 }
 
-export function View3DScene({ content, fixtures, colours, eventName, photos: photoMode, note }: View3DProps) {
+export function View3DScene({ content, fixtures, colours, eventName, photos: photoMode, note, parts }: View3DProps) {
   const model = useMemo(() => buildScene3D(content, fixtures, colours), [content, fixtures, colours])
+  const partNames = useMemo(() => Object.fromEntries((parts ?? []).map((p) => [p.id, p.name])), [parts])
+  const pegs = useMemo(
+    () => buildPegRacks({ content, fixtures, boxes: model.boxes, front: model.front, partNames }),
+    [content, fixtures, model, partNames],
+  )
+  const cardSize = useMemo(() => pegCardSize(pegs), [pegs])
   const [photos, setPhotos] = useState(() => (photoMode === 'phone-off' ? !isPhone() : false))
   const [view, setView] = useState<ViewName>('corner')
   const [error, setError] = useState<string | null>(null)
@@ -337,7 +533,8 @@ export function View3DScene({ content, fixtures, colours, eventName, photos: pho
     controls.minPolarAngle = 0.02
     controls.maxPolarAngle = Math.PI / 2 - 0.04
 
-    const rt: Runtime = { renderer, camera, controls, scene, group, raf: 0, request: () => {}, photos: new Map() }
+    const pegAssets = makePegAssets()
+    const rt: Runtime = { renderer, camera, controls, scene, group, raf: 0, request: () => {}, photos: new Map(), pegAssets }
     const frame = () => {
       rt.raf = 0
       const moving = controls.update()
@@ -368,6 +565,7 @@ export function View3DScene({ content, fixtures, colours, eventName, photos: pho
       group.clear()
       rt.photos.forEach((t) => t.texture.dispose())
       rt.photos.clear()
+      disposePegAssets(pegAssets)
       renderer.dispose()
       renderer.forceContextLoss()
       renderer.domElement.remove()
@@ -382,13 +580,13 @@ export function View3DScene({ content, fixtures, colours, eventName, photos: pho
     const size = Math.max(model.width, model.depth, model.maxHeight, 1)
     rt.controls.minDistance = size * 0.25
     rt.controls.maxDistance = size * 4
-    const made = buildContents(rt, model, photos, rt.request)
+    const made = buildContents(rt, model, photos, rt.request, pegs, cardSize)
     rt.request()
     return () => {
       rt.group.clear()
       made.forEach((d) => d.dispose())
     }
-  }, [model, photos])
+  }, [model, photos, pegs, cardSize])
 
   // Frame the booth once, when the view opens. Later saves keep the user's camera.
   useEffect(() => {

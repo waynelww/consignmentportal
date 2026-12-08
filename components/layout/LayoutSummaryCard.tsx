@@ -15,6 +15,10 @@ interface Summary {
   layout: { version: number; updated_at: string | null }
   changes_after_final: unknown[]
   outputs: { totals: { total: number }; fixtures: { used: number }[] }
+  checklist?: {
+    stages: { stage: string; label: string; done: number; total: number }[]
+    losses: { outstanding_lines: number; outstanding_qty: number }
+  }
 }
 
 export function LayoutSummaryCard({ eventId }: { eventId: string }) {
@@ -57,6 +61,23 @@ export function LayoutSummaryCard({ eventId }: { eventId: string }) {
               {s.final_reminder === 'tomorrow' ? 'Event starts tomorrow — mark the layout as final when it\u2019s agreed.' : 'Event has started — mark the layout as final when it\u2019s agreed.'}
             </span>
           )}
+        </div>
+      )}
+      {s?.checklist && (
+        <div className="mt-3 border-t border-gray-100 pt-3">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Packing checklist</p>
+          <div className="mt-1.5 flex flex-wrap gap-2 text-xs">
+            {s.checklist.stages.map((st) => (
+              <span key={st.stage} className={cn('rounded-full px-2.5 py-1 font-medium', st.total > 0 && st.done === st.total ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-700')}>
+                {st.label} <strong className="tabular-nums">{st.done}/{st.total}</strong>
+              </span>
+            ))}
+            {s.checklist.losses.outstanding_lines > 0 && (
+              <span className="rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-900">
+                Confirm losses: {s.checklist.losses.outstanding_lines} line{s.checklist.losses.outstanding_lines === 1 ? '' : 's'}, {s.checklist.losses.outstanding_qty} outstanding
+              </span>
+            )}
+          </div>
         </div>
       )}
     </div>

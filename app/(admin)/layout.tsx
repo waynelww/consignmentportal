@@ -33,6 +33,7 @@ import {
   ClipboardCheck,
   LayoutGrid,
   ShoppingBasket,
+  Boxes,
 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
@@ -42,7 +43,8 @@ import { toast } from 'sonner'
 import dynamic from 'next/dynamic'
 const AiAssistant = dynamic(() => import('@/components/AiAssistant'), { ssr: false })
 
-const NAV_ITEMS = [
+// Sidebar sections, in display order. Every item keeps its href, icon and role flags.
+const NAV_SECTIONS = [
   {
     section: 'Overview',
     items: [
@@ -50,42 +52,43 @@ const NAV_ITEMS = [
     ],
   },
   {
-    section: 'Onboarding',
+    section: 'Consignment',
     items: [
       { label: 'Onboarding', href: '/admin/onboarding', icon: UserPlus },
-    ],
-  },
-  {
-    section: 'Network',
-    items: [
       { label: 'Stores', href: '/admin/stores', icon: Store },
       { label: 'Store Types', href: '/admin/store-types', icon: Tag },
-      { label: 'Products', href: '/admin/products', icon: Package },
-      { label: 'Stock', href: '/admin/stock', icon: Layers },
-    ],
-  },
-  {
-    section: 'Operations',
-    items: [
       { label: 'Restock Queue', href: '/admin/restocks', icon: RefreshCcw },
       { label: 'Predictions', href: '/admin/predictions', icon: Sparkles },
       { label: 'Restock Calculator', href: '/admin/restock-calculator', icon: Calculator },
       { label: 'Delivery Orders', href: '/admin/delivery-orders', icon: Truck },
-      { label: 'Events', href: '/admin/events', icon: CalendarDays },
-      { label: 'Fixtures', href: '/admin/fixtures', icon: LayoutGrid },
       { label: 'Payments', href: '/admin/payments', icon: Wallet },
       { label: 'Commissions', href: '/admin/commissions', icon: DollarSign },
       { label: 'Follow-ups', href: '/admin/followups', icon: ClipboardCheck },
-      { label: 'Promos', href: '/admin/promos', icon: Tag },
-      { label: 'OEM Calculator', href: '/admin/oem-calculator', icon: Calculator },
-      { label: 'Xocks Gang', href: '/admin/gang', icon: Users },
-      { label: 'WhatsApp', href: '/admin/whatsapp', icon: MessageCircle },
+    ],
+  },
+  {
+    section: 'Events',
+    items: [
+      { label: 'Events', href: '/admin/events', icon: CalendarDays },
+      { label: 'Fixtures', href: '/admin/fixtures', icon: LayoutGrid },
+      { label: 'Parts', href: '/admin/parts', icon: Boxes },
     ],
   },
   {
     section: 'Central Market',
     items: [
       { label: 'Central Market', href: '/admin/central-market', icon: ShoppingBasket },
+    ],
+  },
+  {
+    section: 'Others',
+    items: [
+      { label: 'Products', href: '/admin/products', icon: Package },
+      { label: 'Stock', href: '/admin/stock', icon: Layers },
+      { label: 'Promos', href: '/admin/promos', icon: Tag },
+      { label: 'OEM Calculator', href: '/admin/oem-calculator', icon: Calculator },
+      { label: 'Xocks Gang', href: '/admin/gang', icon: Users },
+      { label: 'WhatsApp', href: '/admin/whatsapp', icon: MessageCircle },
     ],
   },
   {
@@ -111,6 +114,13 @@ const NAV_ITEMS = [
     ],
   },
 ]
+
+const NAV_OPEN_KEY = 'xcms_nav_sections_open'
+
+/** Is this nav item the current page? '/hr' is inside '/admin/hr/manage', so it needs an exact match. */
+function isNavActive(pathname: string, href: string): boolean {
+  return href === '/hr' ? pathname === href : pathname.includes(href)
+}
 
 function getInitials(name: string): string {
   return name
@@ -141,6 +151,7 @@ function getPageTitle(pathname: string): string {
     '/admin/central-market/settings': 'Central Market · Settings',
     '/admin/central-market/test-activity': 'Central Market · Test activity',
     '/admin/fixtures': 'Fixtures',
+    '/admin/parts': 'Parts',
     '/admin/payments': 'Payments',
     '/admin/exports': 'Data Export',
     '/admin/commissions': 'Commissions',
@@ -168,7 +179,31 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const [userEmail, setUserEmail] = useState<string | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [unreadCount, setUnreadCount] = useState(0)
+  // Section open/closed state, per browser. Missing = open. Saved under NAV_OPEN_KEY.
+  const [sectionOpen, setSectionOpen] = useState<Record<string, boolean>>({})
   const supabase = createClient()
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(NAV_OPEN_KEY)
+      const parsed = raw ? JSON.parse(raw) : null
+      if (parsed && typeof parsed === 'object') setSectionOpen(parsed as Record<string, boolean>)
+    } catch {
+      // Private mode or bad JSON: every section stays open.
+    }
+  }, [])
+
+  function toggleSection(name: string) {
+    setSectionOpen((prev) => {
+      const next = { ...prev, [name]: prev[name] === false }
+      try {
+        window.localStorage.setItem(NAV_OPEN_KEY, JSON.stringify(next))
+      } catch {
+        // Not saved; the toggle still works for this visit.
+      }
+      return next
+    })
+  }
 
   useEffect(() => {
     supabase.auth.getUser().then(({ data: { user } }) => {
@@ -214,44 +249,56 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         </div>
 
         {/* Nav items */}
-        <nav className="flex-1 overflow-y-auto py-4 space-y-6 px-3">
-          {NAV_ITEMS.map((section) => (
-            <div key={section.section}>
-              {!collapsed && (
-                <p className="text-white/30 text-[10px] font-semibold uppercase tracking-widest px-2 mb-2">
-                  {section.section}
-                </p>
-              )}
-              <ul className="space-y-1">
-                {section.items
-                  .filter((item) => !('hrAdminOnly' in item && item.hrAdminOnly) || (profile?.role === 'super_admin' && isHrAdminEmail(userEmail)))
-                  .map(({ label, href, icon: Icon }) => {
-                  // '/hr' is inside '/admin/hr/manage', so the staff link needs an exact match.
-                  const active = href === '/hr' ? pathname === href : pathname.includes(href)
-                  return (
-                    <li key={href}>
-                      <Link
-                        href={href}
-                        onClick={() => setSidebarOpen(false)}
-                        className={cn(
-                          'flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all relative',
-                          active
-                            ? 'text-[#FFD700] bg-white/5'
-                            : 'text-white/60 hover:text-white hover:bg-white/5'
-                        )}
-                      >
-                        {active && (
-                          <span className="absolute left-0 top-1/2 -translate-y-1/2 w-0.5 h-5 bg-[#FFD700] rounded-r-full" />
-                        )}
-                        <Icon size={18} className="flex-shrink-0" />
-                        {!collapsed && <span>{label}</span>}
-                      </Link>
-                    </li>
-                  )
-                })}
-              </ul>
-            </div>
-          ))}
+        <nav className="flex-1 overflow-y-auto py-4 space-y-4 px-3">
+          {NAV_SECTIONS.map((section) => {
+            const visible = section.items.filter((item) => !('hrAdminOnly' in item && item.hrAdminOnly) || (profile?.role === 'super_admin' && isHrAdminEmail(userEmail)))
+            if (visible.length === 0) return null
+            // The section holding the current page is always open.
+            const holdsPage = visible.some((item) => isNavActive(pathname, item.href))
+            const open = holdsPage || sectionOpen[section.section] !== false
+            return (
+              <div key={section.section}>
+                {!collapsed && (
+                  <button
+                    type="button"
+                    aria-expanded={open}
+                    onClick={() => { if (!holdsPage) toggleSection(section.section) }}
+                    className="w-full flex items-center justify-between px-2 mb-1 text-white/30 hover:text-white/60 text-[10px] font-semibold uppercase tracking-widest"
+                  >
+                    <span>{section.section}</span>
+                    <ChevronRight size={12} className={cn('transition-transform', open && 'rotate-90')} />
+                  </button>
+                )}
+                {(open || collapsed) && (
+                  <ul className="space-y-1">
+                    {visible.map(({ label, href, icon: Icon }) => {
+                      const active = isNavActive(pathname, href)
+                      return (
+                        <li key={href}>
+                          <Link
+                            href={href}
+                            onClick={() => setSidebarOpen(false)}
+                            className={cn(
+                              'flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all relative',
+                              active
+                                ? 'text-[#FFD700] bg-white/5'
+                                : 'text-white/60 hover:text-white hover:bg-white/5'
+                            )}
+                          >
+                            {active && (
+                              <span className="absolute left-0 top-1/2 -translate-y-1/2 w-0.5 h-5 bg-[#FFD700] rounded-r-full" />
+                            )}
+                            <Icon size={18} className="flex-shrink-0" />
+                            {!collapsed && <span>{label}</span>}
+                          </Link>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </div>
+            )
+          })}
         </nav>
 
         {/* Sign out */}

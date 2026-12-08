@@ -12,6 +12,7 @@
 
 import { cellSizeMetres, gridSize, rectOf } from './geometry'
 import { fixtureHeightMetres, defaultFor, metresPerUnit } from './heights'
+import { rackHeightMetres } from './racks'
 import type { FixtureDef, LayoutContent, PlacedFixture } from './types'
 
 export type Edge = 'north' | 'south' | 'east' | 'west'
@@ -99,7 +100,7 @@ function sideOf(e: Edge): { x: number; z: number } {
 
 export function buildScene3D(
   content: LayoutContent,
-  fixtures: Pick<FixtureDef, 'id' | 'name' | 'width' | 'depth' | 'unit' | 'height' | 'color'>[],
+  fixtures: Pick<FixtureDef, 'id' | 'name' | 'width' | 'depth' | 'unit' | 'height' | 'color' | 'style'>[],
   colours: ColourRef[],
 ): Scene3DModel {
   const cellM = cellSizeMetres(content.cell)
@@ -133,7 +134,10 @@ export function buildScene3D(
     const def = defById.get(item.fixture_id)
     if (!def) continue
     const r = rectOf(item, def, content.cell)
-    const h = fixtureHeightMetres(def, cellM)
+    // Pegboard racks use the pegboard model's height (racks.ts), so the rack, its label and the camera agree.
+    const h = def.style === 'pegboard'
+      ? { metres: rackHeightMetres(def, cellM), isDefault: !(def.height != null && def.height > 0) }
+      : fixtureHeightMetres(def, cellM)
     const name = def.name
     const skus = item.product_ids.map((pid) => colourById.get(pid)).filter((c): c is ColourRef => Boolean(c))
     boxes.push({

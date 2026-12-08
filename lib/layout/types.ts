@@ -36,6 +36,37 @@ export interface Accessory {
   qty: number
 }
 
+/** 3D style of a fixture: a plain box, or a pegboard rack built from its recipe. */
+export const FIXTURE_STYLES = ['box', 'pegboard'] as const
+export type FixtureStyle = (typeof FIXTURE_STYLES)[number]
+
+/** Role of a recipe line: the stand, the pegboard panel (hooks are counted from it), or anything else. */
+export const RECIPE_ROLES = ['stand', 'pegboard', 'other'] as const
+export type RecipeRole = (typeof RECIPE_ROLES)[number]
+
+/** One line of a fixture recipe: part × qty for one copy of the fixture. */
+export interface RecipeLine {
+  part_id: string
+  qty: number
+  role: RecipeRole
+}
+
+/** Hooks: how many per pegboard panel, and which hook part they are (Medium or Short). */
+export const HOOKS_PER_BOARD_OPTIONS = [6, 7] as const
+export type HooksPerBoard = (typeof HOOKS_PER_BOARD_OPTIONS)[number]
+export const DEFAULT_HOOKS_PER_BOARD: HooksPerBoard = 6
+
+export const HOOK_TYPES = ['medium', 'short'] as const
+export type HookType = (typeof HOOK_TYPES)[number]
+export const DEFAULT_HOOK_TYPE: HookType = 'medium'
+export const HOOK_TYPE_LABELS: Record<HookType, string> = { medium: 'Medium', short: 'Short' }
+
+/** A part used on the booth but not tied to a fixture (e.g. foamboard, extension cord). */
+export interface LayoutExtra {
+  part_id: string
+  qty: number
+}
+
 /** A fixture in the library (layout_fixtures row, as the app reads it). */
 export interface FixtureDef {
   id: string
@@ -45,6 +76,12 @@ export interface FixtureDef {
   unit: LayoutUnit
   /** Optional height in the fixture's unit (null = default by name, see heights.ts). */
   height: number | null
+  /** 3D style. Missing = box (older rows and test data). */
+  style?: FixtureStyle
+  /** Optional top board image for a rack (the XOCKS logo, for example). */
+  top_image_url?: string | null
+  /** Recipe: parts for one copy of the fixture. Missing = no recipe (display_capacity is the fallback). */
+  recipe?: RecipeLine[]
   quantity_owned: number
   display_capacity: number
   color: string | null
@@ -70,6 +107,10 @@ export interface PlacedFixture {
   pairs: Record<string, number>
   /** Patches are listed with no count, as on the POS. */
   patches: boolean
+  /** Per-fixture override of the layout's hooks per board (null / missing = layout default). */
+  hooks_per_board?: HooksPerBoard | null
+  /** Per-fixture override of the layout's hook type (null / missing = layout default). */
+  hook_type?: HookType | null
 }
 
 /** Free-text label / zone on the grid. Zones never block fixtures. */
@@ -89,6 +130,12 @@ export interface LayoutContent {
   backup_multiplier: number
   items: PlacedFixture[]
   zones: LayoutZone[]
+  /** Layout default hooks per pegboard panel. Missing = 6 (see layoutHooks in hooks.ts). */
+  hooks_per_board?: HooksPerBoard
+  /** Layout default hook type. Missing = medium. */
+  hook_type?: HookType
+  /** Parts not tied to a fixture. Missing = none. */
+  extras?: LayoutExtra[]
 }
 
 export const DEFAULT_LAYOUT_CONTENT: LayoutContent = {
@@ -97,4 +144,7 @@ export const DEFAULT_LAYOUT_CONTENT: LayoutContent = {
   backup_multiplier: 1,
   items: [],
   zones: [],
+  hooks_per_board: DEFAULT_HOOKS_PER_BOARD,
+  hook_type: DEFAULT_HOOK_TYPE,
+  extras: [],
 }

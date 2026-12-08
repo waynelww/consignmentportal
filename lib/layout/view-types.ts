@@ -1,7 +1,12 @@
 // Event Layout Builder — shape of the admin layout page data (GET /api/events/[id]/layout).
 // Types only: safe to import from client components.
 import type { LayoutOutputs } from './outputs'
-import type { FixtureDef, LayoutContent } from './types'
+import type { FixtureDef, HookType, HooksPerBoard, LayoutContent } from './types'
+import type { PartsList } from './parts-list'
+import type { PartVariant, PartDef } from './parts'
+import type { HookPairs } from './hooks'
+import type { ChecklistView } from './pack-server'
+import type { PackStage } from './pack'
 
 export interface ChangeLine {
   version_no: number
@@ -46,6 +51,21 @@ export interface AdminLayoutView {
   versions: VersionRow[]
   changes: ChangeLine[]
   changes_after_final: ChangeLine[]
+  /** Parts library (owned quantities included). Admin view only. */
+  parts: (Pick<PartDef, 'id' | 'name' | 'photo_url' | 'notes' | 'active'> & { size_variant: PartVariant; qty_owned: number })[]
+  /** Parts list for the layout: needed per part, owned, short. */
+  parts_list: PartsList
+  hook_pairs: HookPairs
+  /** Packing checklist: three stages, lines with counts, losses, history. */
+  checklist: ChecklistView
+}
+
+/** A part's name and recipe line as the 3D and share views use them. */
+export interface PublicRecipeLine {
+  part_id: string
+  part_name: string
+  qty: number
+  role: 'stand' | 'pegboard' | 'other'
 }
 
 /** Public share page data (GET /api/layout-view/[token]). No internal notes, no names. */
@@ -57,8 +77,19 @@ export interface PublicLayoutView {
   version: number
   updated_at: string
   content: LayoutContent
-  fixtures: { id: string; name: string; width: number; depth: number; unit: FixtureDef['unit']; height: number | null; color: string | null; photo_url: string | null; display_capacity: number }[]
+  fixtures: { id: string; name: string; width: number; depth: number; unit: FixtureDef['unit']; height: number | null; color: string | null; photo_url: string | null; display_capacity: number; style: 'box' | 'pegboard'; top_image_url: string | null; recipe: PublicRecipeLine[] }[]
   colours: ColourOption[]
   outputs: LayoutOutputs
   changes_after_final: { version_no: number; description: string; reason: string | null; changed_at: string }[]
+  parts: { id: string; name: string }[]
+  hooks: { perBoard: HooksPerBoard; type: HookType }
+  parts_list: {
+    lines: { part_id: string; name: string; size_variant: PartVariant; needed: number }[]
+    hook_notes: { fixture: string; panels: number; per_board: number; hook_type: HookType; hooks: number; part: string; text: string }[]
+    stand_runs: { text: string }[]
+  }
+  /** Checklist for the share page: counts and progress only (no owned stock, no names of who typed). */
+  checklist: Omit<ChecklistView, 'history' | 'losses'> & { losses: { confirmed: []; outstanding_lines: 0; outstanding_qty: 0 }; history: [] }
+  /** Stage keys, for the share page's buttons. */
+  stage_keys: PackStage[]
 }

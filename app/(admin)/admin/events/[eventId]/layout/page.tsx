@@ -12,12 +12,14 @@ import { LayoutHistory, ChangedAfterFinalBanner } from '@/components/layout/Layo
 import { ShareLinkCard } from '@/components/layout/ShareLinkCard'
 import { FinalMarkCard } from '@/components/layout/FinalMarkCard'
 import { View3D } from '@/components/layout/View3D'
+import { LayoutChecklist } from '@/components/layout/LayoutChecklist'
 
-type Tab = 'plan' | 'view3d' | 'outputs' | 'history'
+type Tab = 'plan' | 'view3d' | 'outputs' | 'checklist' | 'history'
 const TABS: { key: Tab; label: string }[] = [
   { key: 'plan', label: 'Plan' },
   { key: 'view3d', label: '3D view' },
   { key: 'outputs', label: 'Fixtures & stock' },
+  { key: 'checklist', label: 'Checklist' },
   { key: 'history', label: 'History' },
 ]
 
@@ -95,10 +97,12 @@ export default function EventLayoutPage() {
           colours={view.colours}
           eventName={view.event.name}
           photos="phone-off"
+          parts={view.parts}
           note={planDirty ? '3D shows the last saved version. The Plan has unsaved changes, which are not in this picture.' : null}
         />
       )}
       {tab === 'outputs' && <LayoutOutputs view={view} />}
+      {tab === 'checklist' && <LayoutChecklist view={view} eventId={eventId} onChanged={load} />}
       {tab === 'history' && <LayoutHistory view={view} eventId={eventId} onChanged={load} />}
     </div>
   )

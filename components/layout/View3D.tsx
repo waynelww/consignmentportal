@@ -8,18 +8,22 @@
 import dynamic from 'next/dynamic'
 import { Loader2 } from 'lucide-react'
 import type { ColourRef } from '@/lib/layout/scene3d'
-import type { FixtureDef, LayoutContent } from '@/lib/layout/types'
+import type { LayoutContent } from '@/lib/layout/types'
+import type { PegFixture } from '@/lib/layout/pegboard-view'
 
 export interface View3DProps {
   /** The saved layout content (the same shape the editor saves). */
   content: LayoutContent
-  fixtures: Pick<FixtureDef, 'id' | 'name' | 'width' | 'depth' | 'unit' | 'height' | 'color'>[]
+  /** Fixtures, with style and recipe for pegboard racks. Recipe lines may carry part_name (public view). */
+  fixtures: PegFixture[]
   colours: ColourRef[]
   eventName: string
   /** 'phone-off': sock photos on, except on phones. 'off': always off to start. */
   photos: 'phone-off' | 'off'
   /** A short note shown above the picture, e.g. unsaved changes. */
   note?: string | null
+  /** Parts by id and name (admin view). Optional: recipe part names are used when this is missing. */
+  parts?: { id: string; name: string }[] | null
 }
 
 export const View3D = dynamic<View3DProps>(
