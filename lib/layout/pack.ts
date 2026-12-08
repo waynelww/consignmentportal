@@ -22,6 +22,16 @@ export function isPackStage(v: unknown): v is PackStage {
   return typeof v === 'string' && (PACK_STAGES as readonly string[]).includes(v)
 }
 
+/** The stage keys a share page shows, in order. Used by the server view and as the client fallback. */
+export function packStageKeys(): PackStage[] {
+  return [...PACK_STAGES]
+}
+
+/** The given stage keys, or all three stages when the list is missing or empty. */
+export function stageKeysOrDefault(keys: readonly PackStage[] | null | undefined): PackStage[] {
+  return keys && keys.length > 0 ? [...keys] : packStageKeys()
+}
+
 export interface PackEntry {
   stage: PackStage
   part_id: string
