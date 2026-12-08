@@ -125,9 +125,11 @@ export async function loadLayoutRow(svc: Svc, eventId: string): Promise<LayoutRo
 async function nameMap(svc: Svc, ids: string[]): Promise<Map<string, string>> {
   const unique = [...new Set(ids.filter(Boolean))]
   if (unique.length === 0) return new Map()
-  const { data, error } = await svc.from('profiles').select('id, name').in('id', unique)
+  const { data, error } = await svc.from('profiles').select('id, full_name').in('id', unique)
   if (error) throw new Error(error.message)
-  return new Map((data ?? []).map((p: { id: string; name: string }) => [p.id, p.name]))
+  // An empty full_name is left out, so callers fall back to null.
+  const rows = (data ?? []) as { id: string; full_name: string | null }[]
+  return new Map(rows.filter((p) => p.full_name?.trim()).map((p) => [p.id, p.full_name!.trim()]))
 }
 
 export interface ChangeLine {
