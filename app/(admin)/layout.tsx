@@ -32,6 +32,7 @@ import {
   Briefcase,
   ClipboardCheck,
   LayoutGrid,
+  CreditCard,
   ShoppingBasket,
   Boxes,
 } from 'lucide-react'
@@ -78,6 +79,12 @@ const NAV_SECTIONS = [
     section: 'Central Market',
     items: [
       { label: 'Central Market', href: '/admin/central-market', icon: ShoppingBasket },
+    ],
+  },
+  {
+    section: 'Xocks Card',
+    items: [
+      { label: 'Xocks Card', href: '/admin/crm', icon: CreditCard },
     ],
   },
   {
@@ -150,6 +157,7 @@ function getPageTitle(pathname: string): string {
     '/admin/central-market/stock': 'Central Market · Stock',
     '/admin/central-market/settings': 'Central Market · Settings',
     '/admin/central-market/test-activity': 'Central Market · Test activity',
+    '/admin/crm': 'Xocks Card',
     '/admin/fixtures': 'Fixtures',
     '/admin/parts': 'Parts',
     '/admin/payments': 'Payments',
