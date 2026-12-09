@@ -23,9 +23,9 @@ export async function GET(request: NextRequest) {
         .eq('is_test', test)
         .maybeSingle(),
       loadCmZones(db),
-      fetchAll<{ total: number; payment_method: string; voided_at: string | null }>((from, to) =>
+      fetchAll<{ total: number; payment_method: string; voided_at: string | null; discount_label: string | null; discount_amount: number }>((from, to) =>
         db.from('cm_sales')
-          .select('total, payment_method, voided_at')
+          .select('total, payment_method, voided_at, discount_label, discount_amount')
           .eq('business_day', today)
           .eq('is_test', test)
           .order('business_day')
@@ -80,6 +80,9 @@ export async function GET(request: NextRequest) {
         card: byMethod('card'),
         qr: byMethod('qr'),
         voided_count: sales.length - live_sales.length,
+        // Xocks Card sales: their own discount line for the day.
+        card_voucher_count: live_sales.filter((s) => (s.discount_label ?? '').startsWith('Xocks Card')).length,
+        card_voucher_total: sumRm(live_sales.filter((s) => (s.discount_label ?? '').startsWith('Xocks Card')).map((s) => s.discount_amount)),
       },
       below_par: belowPar,
       flags_open: flagsRes.count ?? 0,

@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import {
   LayoutDashboard, Store, Package, ArchiveX, PackageCheck,
-  Truck, Banknote, BarChart2, Settings, User, LogOut, Menu, X, UserPlus
+  Truck, Banknote, BarChart2, Settings, User, LogOut, Menu, X, UserPlus, CreditCard
 } from 'lucide-react'
 import { useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
@@ -44,6 +44,12 @@ const navGroups = [
     label: 'Analytics',
     items: [
       { href: '/admin/reports', icon: BarChart2, label: 'Monthly Sales' },
+    ],
+  },
+  {
+    label: 'Xocks Card',
+    items: [
+      { href: '/admin/crm', icon: CreditCard, label: 'Xocks Card' },
     ],
   },
 ]

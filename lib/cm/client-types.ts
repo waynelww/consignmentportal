@@ -94,6 +94,8 @@ export interface SalePayload {
   payment: CmPayment
   lines: CmCartLine[]
   discount_id: string | null
+  /** Xocks Card code (one discount per sale: never with discount_id). */
+  voucher_code?: string | null
   cash_received?: number | null
   offline: boolean
 }

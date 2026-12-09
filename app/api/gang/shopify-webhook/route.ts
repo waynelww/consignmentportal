@@ -4,6 +4,7 @@ import { normalizePhone } from '@/lib/gang/phone'
 import { getOrderById } from '@/lib/shopify/order-lookup'
 import { assignTickets } from '@/lib/gang/tickets'
 import { grantFirstTimerCodes, countValidSubmissions } from '@/lib/gang/first-timer'
+import { recordCardOnlineRedemption } from '@/lib/crm/online-redemption'
 
 // POST /api/gang/shopify-webhook?key=CRON_SECRET
 // Shopify ORDERS_PAID webhook: auto-enrolls website buyers into the Gang.
@@ -27,6 +28,10 @@ export async function POST(request: NextRequest) {
 
   const order = await getOrderById(payload.id).catch(() => null)
   if (!order) return Response.json({ ok: true, skipped: 'order not found on Shopify' })
+
+  // Xocks Card (CRM) redemption: an isolated step. It runs on its own, its failure is logged and
+  // ignored, and nothing below depends on it, so Gang's handling is unchanged.
+  await recordCardOnlineRedemption(payload.id).catch((err) => console.error('[crm online redemption]', err))
 
   // Online-store orders only. POS sales (Central Market / IOI walk-ins)
   // and manually created / draft orders (wholesale, OEM invoices) must

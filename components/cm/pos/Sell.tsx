@@ -21,8 +21,13 @@ export interface CartState {
   counts: Record<string, number>
   order: string[]
   discountId: string | null
+  /** Xocks Card code applied to this cart (never together with discountId). */
+  voucherCode: string | null
 }
-export const EMPTY_CART: CartState = { counts: {}, order: [], discountId: null }
+export const EMPTY_CART: CartState = { counts: {}, order: [], discountId: null, voucherCode: null }
+
+/** The server's answer for a Xocks Card on the current cart. */
+interface CardCheck { code: string; label: string; discount_amount: number; total: number; valid_until: string }
 
 export type SaleSubmitter = (args: {
   clientId: string
@@ -31,6 +36,7 @@ export type SaleSubmitter = (args: {
   total: number
   lines: { key: string; name: string; qty: number }[]
   discountId: string | null
+  voucherCode: string | null
 }) => Promise<Outcome>
 
 const CHIPS = POS_CHIPS.filter((c) => c.key !== 'combos')
@@ -50,11 +56,12 @@ function toDiscountLine(t: PtTile, qty: number): DiscountLine {
   }
 }
 
-export function Sell({ catalog, cart, setCart, online, onBack, onSale, onDone }: {
+export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, onDone }: {
   catalog: CmCatalog
   cart: CartState
   setCart: Dispatch<SetStateAction<CartState>>
   online: boolean
+  staffId: string
   onBack: () => void
   onSale: SaleSubmitter
   onDone: () => void
@@ -64,6 +71,9 @@ export function Sell({ catalog, cart, setCart, online, onBack, onSale, onDone }:
   const [cartOpen, setCartOpen] = useState(false)
   const [discountOpen, setDiscountOpen] = useState(false)
   const [payOpen, setPayOpen] = useState(false)
+  const [cardOpen, setCardOpen] = useState(false)
+  const [cardCheck, setCardCheck] = useState<CardCheck | null>(null)
+  const [cardChecking, setCardChecking] = useState(false)
 
   const tilesById = useMemo(() => new Map(catalog.tiles.map((t) => [t.id, t])), [catalog.tiles])
   // priceCart and chipMatches read prices, flags and categories only, never a quantity.
@@ -97,6 +107,30 @@ export function Sell({ catalog, cart, setCart, online, onBack, onSale, onDone }:
     }
   }, [discountLines, cart.discountId, catalog.discounts, setCart])
 
+  // Xocks Card: re-check the server price whenever the cart changes. Drop it if it no longer applies.
+  const linesKey = JSON.stringify(cartLines)
+  useEffect(() => {
+    if (!cart.voucherCode) { setCardCheck(null); return }
+    if (!cartLines.length) { setCardCheck(null); return }
+    let cancelled = false
+    setCardChecking(true)
+    fetch('/api/cm/xocks-card/check', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ staff_id: staffId, code: cart.voucherCode, lines: cartLines }),
+    }).then(async (res) => {
+      const json = await res.json().catch(() => null)
+      if (cancelled) return
+      if (res.ok && json?.ok) { setCardCheck(json as CardCheck) }
+      else {
+        toast.info(`Xocks Card removed: ${json?.error ?? 'it no longer applies'}`)
+        setCardCheck(null)
+        setCart((c) => ({ ...c, voucherCode: null }))
+      }
+    }).catch(() => { if (!cancelled) setCardCheck(null) }).finally(() => { if (!cancelled) setCardChecking(false) })
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linesKey, cart.voucherCode, staffId])
+
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase()
     return catalog.tiles.filter((t) => chipMatches(asProduct(t), chip) && (!q || t.name.toLowerCase().includes(q) || t.sku.toLowerCase().includes(q)))
@@ -129,12 +163,20 @@ export function Sell({ catalog, cart, setCart, online, onBack, onSale, onDone }:
     setCartOpen(false)
   }
 
-  const summary: PaySummary | null = pricedOk ? {
+  // A Xocks Card replaces the cart discount (one per sale). Pay waits for the server's figure.
+  const cardActive = Boolean(cart.voucherCode)
+  const summary: PaySummary | null = pricedOk && !cardActive ? {
     subtotal: pricedOk.subtotal,
     discountLabel: pricedOk.discount_label,
     discountAmount: pricedOk.discount_amount,
     total: pricedOk.total,
+  } : pricedOk && cardCheck ? {
+    subtotal: pricedOk.subtotal,
+    discountLabel: cardCheck.label,
+    discountAmount: cardCheck.discount_amount,
+    total: cardCheck.total,
   } : null
+  const payBlocked = cardActive && (!online || !cardCheck || cardChecking)
 
   return (
     <div className="min-h-[100dvh] bg-gray-100 pb-28">
@@ -231,10 +273,18 @@ export function Sell({ catalog, cart, setCart, online, onBack, onSale, onDone }:
                 </button>
               </div>
 
+              <div className="px-4 pt-3">
+                <button onClick={() => setCardOpen(true)} className="w-full h-12 rounded-lg border border-dashed border-gray-300 bg-white text-sm font-medium text-gray-700 active:bg-gray-50 flex items-center justify-center gap-1">
+                  {cart.voucherCode ? `Xocks Card: ${cart.voucherCode} · change` : 'Xocks Card'}
+                  <ChevronDown className="w-4 h-4" />
+                </button>
+                {cardActive && !online && <p className="mt-2 text-xs text-amber-700">A Xocks Card needs a connection. Wait for the till to come back online.</p>}
+              </div>
+
               {pricedOk && (
                 <div className="bg-white mt-4 px-4 py-3 space-y-1.5 text-sm">
                   <div className="flex justify-between text-gray-600"><span>Subtotal</span><span className="tabular-nums">{rm(pricedOk.subtotal)}</span></div>
-                  {pricedOk.discount_label && (
+                  {!cardActive && pricedOk.discount_label && (
                     <div className="flex justify-between text-[#008060]">
                       <span className="flex items-center">{pricedOk.discount_label}
                         <button onClick={() => setCart((c) => ({ ...c, discountId: null }))} className="ml-2 text-gray-400" aria-label="Remove discount"><X className="w-3.5 h-3.5" /></button>
@@ -242,14 +292,23 @@ export function Sell({ catalog, cart, setCart, online, onBack, onSale, onDone }:
                       <span className="tabular-nums">−{rm(pricedOk.discount_amount)}</span>
                     </div>
                   )}
-                  <div className="flex justify-between text-lg font-bold pt-1.5 border-t border-gray-100"><span>Total</span><span className="tabular-nums">{rm(pricedOk.total)}</span></div>
+                  {cardActive && cardCheck && (
+                    <div className="flex justify-between text-[#008060]">
+                      <span className="flex items-center">{cardCheck.label}
+                        <button onClick={() => setCart((c) => ({ ...c, voucherCode: null }))} className="ml-2 text-gray-400" aria-label="Remove Xocks Card"><X className="w-3.5 h-3.5" /></button>
+                      </span>
+                      <span className="tabular-nums">−{rm(cardCheck.discount_amount)}</span>
+                    </div>
+                  )}
+                  {cardActive && cardChecking && <p className="text-xs text-gray-400">Checking Xocks Card…</p>}
+                  <div className="flex justify-between text-lg font-bold pt-1.5 border-t border-gray-100"><span>Total</span><span className="tabular-nums">{rm(summary ? summary.total : pricedOk.total)}</span></div>
                 </div>
               )}
               <div className="h-24" />
               <div className="fixed bottom-0 inset-x-0 z-40 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white border-t border-gray-200">
-                <button onClick={() => setPayOpen(true)} disabled={!pricedOk}
+                <button onClick={() => setPayOpen(true)} disabled={!pricedOk || !summary || payBlocked}
                   className="w-full h-14 rounded-xl bg-[#008060] active:bg-[#006e52] text-white font-semibold text-base disabled:opacity-40">
-                  Pay {pricedOk ? rm(pricedOk.total) : ''}
+                  Pay {summary ? rm(summary.total) : pricedOk ? rm(pricedOk.total) : ''}
                 </button>
               </div>
             </>
@@ -257,10 +316,16 @@ export function Sell({ catalog, cart, setCart, online, onBack, onSale, onDone }:
         </FullScreen>
       )}
 
+      {cardOpen && (
+        <XocksCardSheet staffId={staffId} online={online} lines={cartLines}
+          onClose={() => setCardOpen(false)}
+          onApplied={(code) => { setCart((c) => ({ ...c, voucherCode: code, discountId: null })); setCardOpen(false) }} />
+      )}
+
       {discountOpen && (
         <Sheet title="Add discount" onClose={() => setDiscountOpen(false)}>
           <DiscountList discounts={catalog.discounts} lines={discountLines} selected={cart.discountId}
-            onPick={(id) => { setCart((c) => ({ ...c, discountId: id === c.discountId ? null : id })); setDiscountOpen(false) }} />
+            onPick={(id) => { setCart((c) => ({ ...c, discountId: id === c.discountId ? null : id, voucherCode: null })); setDiscountOpen(false) }} />
         </Sheet>
       )}
 
@@ -275,11 +340,55 @@ export function Sell({ catalog, cart, setCart, online, onBack, onSale, onDone }:
             cashReceived,
             total: summary.total,
             discountId: cart.discountId,
+            voucherCode: cart.voucherCode,
             lines: cartLines.map((l) => ({ key: l.key, name: tilesById.get(l.key)?.name ?? l.key, qty: l.qty })),
           })}
         />
       )}
     </div>
+  )
+}
+
+/** The PT types the code; the server checks it and prices the cart. Nothing is marked here. */
+function XocksCardSheet({ staffId, online, lines, onClose, onApplied }: {
+  staffId: string; online: boolean; lines: CmCartLine[]; onClose: () => void; onApplied: (code: string) => void
+}) {
+  const [code, setCode] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  async function apply() {
+    setError(null)
+    const typed = code.trim().toUpperCase()
+    if (!typed) return
+    setBusy(true)
+    try {
+      const res = await fetch('/api/cm/xocks-card/check', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ staff_id: staffId, code: typed, lines }),
+      })
+      const json = await res.json().catch(() => null)
+      if (!res.ok || !json?.ok) { setError(json?.error ?? 'Could not check that code. Try again.'); return }
+      onApplied(typed)
+    } catch {
+      setError('No connection. Try again when the till is online.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Sheet title="Xocks Card" onClose={onClose}>
+      <div className="space-y-4">
+        <p className="text-sm text-gray-600">Type the code on the customer's card. One Xocks Card per sale. Not with another discount.</p>
+        <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} maxLength={40} autoCapitalize="characters" autoCorrect="off" spellCheck={false}
+          placeholder="XCARD-XXXXXXXX" className="w-full h-14 rounded-lg border border-gray-300 px-4 font-mono text-lg tracking-wider" />
+        {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+        <button onClick={apply} disabled={busy || !online || code.trim().length < 6}
+          className="w-full h-14 rounded-xl bg-[#008060] text-white font-semibold disabled:opacity-40">
+          {busy ? 'Checking…' : 'Apply Xocks Card'}
+        </button>
+        {!online && <p className="text-xs text-amber-700">Needs a connection.</p>}
+      </div>
+    </Sheet>
   )
 }
 

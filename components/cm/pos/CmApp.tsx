@@ -78,6 +78,7 @@ export function CmApp() {
             cart={cart}
             setCart={setCart}
             online={s.online}
+            staffId={s.me?.id ?? ''}
             onBack={home}
             onDone={() => setCart(EMPTY_CART)}
             onSale={(args) => s.recordSale({
@@ -86,6 +87,7 @@ export function CmApp() {
               payment: args.payment,
               lines: args.lines,
               discountId: args.discountId,
+              voucherCode: args.voucherCode,
               cashReceived: args.cashReceived,
               total: args.total,
             })}
