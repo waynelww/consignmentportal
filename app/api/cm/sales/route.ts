@@ -10,6 +10,7 @@ import type { PosDiscount } from '@/lib/pos/discounts'
 import { lookupCardVoucher, crmDbError, tillCheck } from '@/lib/crm/cm-voucher'
 import { cardDiscountAmount, cardLabel } from '@/lib/crm/voucher-rules'
 import { deactivateCardVoucher } from '@/lib/crm/deactivate'
+import { cmMarkDecision } from '@/lib/crm/rules'
 
 export const dynamic = 'force-dynamic'
 
@@ -99,9 +100,10 @@ export async function POST(req: NextRequest) {
 
   // Real sale with a Xocks Card: the voucher is marked in the SAME transaction as the sale (crm_record_cm_sale).
   // Test PT: the sale runs exactly as a normal test sale, the real voucher is never marked and Shopify is not called.
+  const markDecision = cmMarkDecision({ isTest: staff.is_test, hasVoucher: Boolean(voucher) })
   let data: unknown = null
   let error: { message: string } | null = null
-  if (voucher && !staff.is_test) {
+  if (voucher && markDecision === 'mark') {
     ;({ data, error } = await db.rpc('crm_record_cm_sale', {
       p_voucher_code: voucher.code,
       p_client_id: common.p_client_id,
@@ -129,7 +131,7 @@ export async function POST(req: NextRequest) {
 
   const result = data as Record<string, unknown>
   let voucherOut: Record<string, unknown> | null = null
-  if (voucher && !staff.is_test) {
+  if (voucher && markDecision === 'mark') {
     // Switch the Shopify code off so it cannot also be used online. Retries and flags on failure.
     // Also runs for a retried sale whose code was not yet switched off.
     const { data: row } = await db.from('crm_vouchers').select('id, deactivate_status').eq('id', voucher.id).single()

@@ -7,6 +7,7 @@ import { generateCardCode, maskCardCode } from './codes'
 import { CARD_SETTING_KEYS, parseCardSettings, type CardSettings } from './config'
 import { NOTICE_VERSION } from './privacy-notice'
 import { createCardDiscount, findCardDiscountByCode } from './shopify'
+import { classifyIdentity, expiresAt, type IdentityRow } from './rules'
 
 export const CARD_SHOP_URL = (code: string) => `https://xocks.co/discount/${encodeURIComponent(code)}`
 
@@ -84,16 +85,15 @@ async function findExisting(db: SupabaseClient, whatsapp: string, email: string)
     .from('crm_members')
     .select('id, whatsapp, email')
     .or(`whatsapp.eq."${whatsapp.replace(/"/g, '')}",email.eq."${email.replace(/"/g, '')}"`)
-  const rows = (data ?? []) as { id: string; whatsapp: string; email: string }[]
-  if (!rows.length) return null
-  const primary = rows.find((r) => r.whatsapp === whatsapp) ?? rows[0]
-  if (rows.length > 1 && rows.some((r) => r.id !== primary.id)) {
+  const match = classifyIdentity((data ?? []) as IdentityRow[], whatsapp, email)
+  if (match.kind === 'none') return null
+  if (match.conflictingMemberIds.length) {
     await db.from('crm_flags').insert({
-      kind: 'duplicate_identity', member_id: primary.id,
+      kind: 'duplicate_identity', member_id: match.memberId,
       detail: `Registration with WhatsApp ${whatsapp} and email ${email} matched two different members. The first match was shown.`,
     })
   }
-  return primary
+  return { id: match.memberId }
 }
 
 async function existingResult(db: SupabaseClient, memberId: string): Promise<RegisterResult> {
@@ -146,7 +146,7 @@ export async function registerCard(db: SupabaseClient, input: RegisterInput, now
     { member_id: member.id, kind: 'lucky_draw', granted: input.lucky_draw_opt_in, notice_version: NOTICE_VERSION, lang: input.lang, recorded_at: consentAt },
   ])
 
-  const validUntil = new Date(now.getTime() + settings.valid_days * 86_400_000)
+  const validUntil = expiresAt(now, settings.valid_days)
   let voucher: VoucherRow | null = null
   for (let attempt = 0; attempt < 5 && !voucher; attempt++) {
     const { data, error } = await db.from('crm_vouchers').insert({

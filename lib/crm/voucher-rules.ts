@@ -9,6 +9,7 @@ export interface CardVoucher {
   valid_until: string      // ISO timestamp
   redeemed_at: string | null
   deactivate_status: 'pending' | 'done' | 'failed' | null
+  expired_at?: string | null
 }
 
 export type VoucherCheck =
@@ -18,7 +19,7 @@ export type VoucherCheck =
 /** Can this voucher be used now for a cart of this subtotal (RM)? */
 export function checkVoucher(v: CardVoucher, subtotal: number, now: Date = new Date()): VoucherCheck {
   if (v.redeemed_at) return { ok: false, reason: 'redeemed', error: 'This Xocks Card has already been used.' }
-  if (new Date(v.valid_until).getTime() <= now.getTime()) {
+  if (v.expired_at || new Date(v.valid_until).getTime() <= now.getTime()) {
     return { ok: false, reason: 'expired', error: 'This Xocks Card has expired.' }
   }
   if (subtotal + 1e-9 < v.min_spend) {

@@ -12,7 +12,7 @@ interface Overview {
   baseline_at: string | null
   business_day: string
   on_shift: { id: string; staff_name: string; opening_float: number; started_at: string } | null
-  today: { business_day: string; sales_count: number; total: number; cash: number; card: number; qr: number; voided_count: number }
+  today: { business_day: string; sales_count: number; total: number; cash: number; card: number; qr: number; voided_count: number; card_voucher_count: number; card_voucher_total: number }
   below_par: { product_id: string; sku: string; name: string; display: number; par: number; need: number; back: number }[]
   flags_open: number
 }
@@ -54,6 +54,8 @@ export default function CentralMarketOverviewPage() {
             <Stat label={`Sales today (${fmtDay(data.business_day)})`} value={data.today.sales_count}
               sub={`${data.today.voided_count} voided`} />
             <Stat label="Takings today" value={rm(data.today.total)} sub="Excludes voided sales" />
+            <Stat label="Xocks Card today" value={rm(data.today.card_voucher_total)}
+              sub={`${data.today.card_voucher_count} sale${data.today.card_voucher_count === 1 ? '' : 's'} · discount given`} />
             <Stat label="Open flags" value={data.flags_open}
               tone={data.flags_open > 0 ? 'bad' : undefined}
               sub={<Link href="/admin/central-market/settings?tab=flags" className="underline">Review offline shortfalls</Link>} />

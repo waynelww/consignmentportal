@@ -1,7 +1,8 @@
 import { type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { checkRateLimit, recordAttempt } from '@/lib/rate-limit'
+import { checkRateLimit, recordAttempt, getClientIp } from '@/lib/rate-limit'
+import { underCap } from '@/lib/crm/rules'
 import { normalizeCardPhone } from '@/lib/crm/phone'
 import { registerCard } from '@/lib/crm/register'
 
@@ -20,6 +21,8 @@ const Body = z.object({
 })
 
 const RATE = { endpoint: 'crm-register', maxFailures: 30, windowSeconds: 3600 }
+// New cards per IP: one device cannot farm codes. Counts successful NEW registrations only (endpoint crm-created).
+const NEW_CARDS_PER_HOUR = 5
 
 // POST /api/crm/register — public. Creates (or shows the existing) Xocks Card. Never returns a
 // second code for the same WhatsApp number or email.
@@ -43,6 +46,13 @@ export async function POST(request: NextRequest) {
   }
 
   const db = createAdminClient()
+  const since = new Date(Date.now() - 3600_000).toISOString()
+  const { count: recent } = await db.from('rate_limit_attempts').select('id', { count: 'exact', head: true })
+    .eq('ip', getClientIp(request)).eq('endpoint', 'crm-created').eq('succeeded', true).gte('created_at', since)
+  if (!underCap(recent ?? 0, NEW_CARDS_PER_HOUR)) {
+    return Response.json({ error: 'Too many new cards from this device. Please try again later.' }, { status: 429 })
+  }
+
   const { data: store } = await db.from('crm_stores').select('id').eq('id', body.store_id).eq('active', true).maybeSingle()
   if (!store) {
     await recordAttempt(request, { endpoint: RATE.endpoint, succeeded: false })
@@ -65,6 +75,6 @@ export async function POST(request: NextRequest) {
     await recordAttempt(request, { endpoint: RATE.endpoint, email: body.email, succeeded: false })
     return Response.json({ error: result.error }, { status: 503 })
   }
-  await recordAttempt(request, { endpoint: RATE.endpoint, email: body.email, succeeded: true })
+  if (result.status === 'created') await recordAttempt(request, { endpoint: 'crm-created', email: body.email, succeeded: true })
   return Response.json(result, { headers: { 'Cache-Control': 'no-store' } })
 }

@@ -1,0 +1,54 @@
+'use client'
+
+import { useState } from 'react'
+import { api, input, btn, btnLine, Banner, useAction } from './shared'
+
+export interface Point { id: string; name: string; type: 'official' | 'consignment' | 'pop_up' | 'gym'; active: boolean; sort: number }
+
+const TYPE_LABEL: Record<Point['type'], string> = { official: 'Official', consignment: 'Consignment', pop_up: 'Pop-up', gym: 'Gym' }
+
+export function PointsTab({ points, onChanged }: { points: Point[]; onChanged: () => void }) {
+  const [name, setName] = useState('')
+  const [type, setType] = useState<Point['type']>('consignment')
+  const { busy, error, notice, run } = useAction()
+
+  async function add(e: React.FormEvent) {
+    e.preventDefault()
+    if (!name.trim()) return
+    const ok = await run('add', () => api('/api/admin/crm/stores', { method: 'POST', body: { name: name.trim(), type } }), 'Place added.')
+    if (ok !== undefined) { setName(''); onChanged() }
+  }
+
+  async function patch(p: Point, body: Partial<Pick<Point, 'type' | 'active'>>) {
+    const ok = await run(p.id, () => api('/api/admin/crm/stores', { method: 'PATCH', body: { id: p.id, ...body } }), 'Saved.')
+    if (ok !== undefined) onChanged()
+  }
+
+  return (
+    <div className="space-y-4 max-w-2xl">
+      <Banner error={error} notice={notice} />
+      <p className="text-sm text-gray-500">The places a customer can say they got the card. Only active ones are offered on /card. Retired ones keep their history. The first seed copies active consignment stores from XCMS; later XCMS edits do not change this list.</p>
+      <form onSubmit={add} className="flex flex-wrap gap-2">
+        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} placeholder="New place, e.g. Pasar Malam Jalan Ipoh" className={`${input} flex-1 min-w-[200px]`} />
+        <select value={type} onChange={(e) => setType(e.target.value as Point['type'])} className={`${input} max-w-[160px]`}>
+          {(Object.keys(TYPE_LABEL) as Point['type'][]).map((t) => <option key={t} value={t}>{TYPE_LABEL[t]}</option>)}
+        </select>
+        <button disabled={busy === 'add'} className={btn}>Add</button>
+      </form>
+      <ul className="divide-y divide-gray-200 rounded-xl border border-gray-200 bg-white">
+        {points.map((p) => (
+          <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+            <span className={p.active ? '' : 'text-gray-400 line-through'}>{p.name}</span>
+            <div className="flex items-center gap-2">
+              <select value={p.type} disabled={busy === p.id} onChange={(e) => patch(p, { type: e.target.value as Point['type'] })} className="rounded-lg border border-gray-300 px-2 py-1 text-xs">
+                {(Object.keys(TYPE_LABEL) as Point['type'][]).map((t) => <option key={t} value={t}>{TYPE_LABEL[t]}</option>)}
+              </select>
+              <button disabled={busy === p.id} onClick={() => patch(p, { active: !p.active })} className={btnLine}>{p.active ? 'Retire' : 'Restore'}</button>
+            </div>
+          </li>
+        ))}
+        {points.length === 0 && <li className="px-4 py-3 text-sm text-gray-500">No places yet. Add one before the card goes live, or /card cannot register anyone.</li>}
+      </ul>
+    </div>
+  )
+}

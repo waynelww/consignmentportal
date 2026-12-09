@@ -4,6 +4,7 @@
 import { createAdminClient } from '@/lib/supabase/admin'
 import { fetchOrderCardInfo } from './shopify'
 import { isCardCode } from './codes'
+import { redemptionOutcome } from './rules'
 
 export async function recordCardOnlineRedemption(orderId: string | number): Promise<{ recorded: number; flagged: number }> {
   const info = await fetchOrderCardInfo(orderId)
@@ -25,8 +26,9 @@ export async function recordCardOnlineRedemption(orderId: string | number): Prom
       .maybeSingle()
     if (!v) continue
 
-    if (v.redeemed_at) {
-      if (v.redeemed_order_id === String(orderId)) continue // retry of the same webhook
+    const outcome = redemptionOutcome(v, String(orderId))
+    if (outcome === 'already_recorded') continue // webhook retry for the same order
+    if (outcome === 'conflict') {
       await db.from('crm_flags').insert({
         kind: 'double_redemption', voucher_id: v.id, member_id: v.member_id,
         detail: `${code} used on order ${orderNumber} (${channel}) but already redeemed via ${v.redeemed_channel} (order ${v.redeemed_order_id ?? 'Central Market sale'}).`,

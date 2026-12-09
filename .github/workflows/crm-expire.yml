@@ -1,0 +1,38 @@
+name: Daily Xocks Card expiry
+
+# Calls /api/cron/crm-expire every day at 02:30 Malaysia time. It marks unused Xocks Card vouchers past
+# their end date as expired, so the admin lists show Expired. Idempotent; safe to re-run.
+#
+# Requires repo secret: CRON_SECRET (same value as the Vercel env var).
+
+on:
+  schedule:
+    # 18:30 UTC = 02:30 Malaysia time
+    - cron: '30 18 * * *'
+  workflow_dispatch: {}
+
+jobs:
+  expire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Call crm-expire endpoint (3 attempts)
+        run: |
+          set -u
+          URL="https://consignmentportal.vercel.app/api/cron/crm-expire"
+          for attempt in 1 2 3; do
+            echo "Attempt ${attempt}…"
+            code=$(curl -sS -o /tmp/resp.json -w '%{http_code}' \
+              -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+              --max-time 120 "$URL" || echo "000")
+            echo "HTTP ${code}"
+            cat /tmp/resp.json || true
+            echo ""
+            if [ "$code" = "200" ]; then
+              echo "✓ Xocks Card expiry run done."
+              exit 0
+            fi
+            sleep 60
+          done
+          echo "✗ All attempts failed — check Vercel logs for /api/cron/crm-expire."
+          exit 1

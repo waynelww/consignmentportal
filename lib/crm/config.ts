@@ -23,3 +23,21 @@ export function parseCardSettings(rows: { key: string; value: string | null }[])
     valid_days: num('crm_valid_days', CARD_SETTING_DEFAULTS.valid_days),
   }
 }
+
+// Lucky draw settings. Prize: plain socks, pairs per winner (copied onto each draw when it runs).
+export interface DrawSettings { winners: number; pairs: number }
+export const DRAW_DEFAULTS: DrawSettings = { winners: 3, pairs: 3 }
+export const DRAW_SETTING_KEYS = ['crm_draw_winners', 'crm_draw_pairs'] as const
+
+/** Pure. Winners must be at least 1; pairs can be 0 up to 20. Bad values fall back to the defaults. */
+export function parseDrawSettings(rows: { key: string; value: string | null }[]): DrawSettings {
+  const map = new Map(rows.map((r) => [r.key, r.value]))
+  const int = (key: string, fallback: number, min: number, max: number) => {
+    const n = Number(map.get(key))
+    return map.has(key) && Number.isInteger(n) && n >= min && n <= max ? n : fallback
+  }
+  return {
+    winners: int('crm_draw_winners', DRAW_DEFAULTS.winners, 1, 50),
+    pairs: int('crm_draw_pairs', DRAW_DEFAULTS.pairs, 0, 20),
+  }
+}
