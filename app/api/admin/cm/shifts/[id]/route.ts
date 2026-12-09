@@ -107,6 +107,8 @@ export async function GET(
     voided: x.voided_at != null,
     pairs: ((x.cm_sale_items ?? []) as { qty: number; is_pair: boolean }[])
       .filter((i) => i.is_pair).reduce((n, i) => n + Number(i.qty), 0),
+    discount_label: x.discount_label,
+    discount_amount: Number(x.discount_amount ?? 0),
   }))
   const summary = summariseShift(shift, saleRows, countRows)
 
@@ -182,6 +184,8 @@ export async function GET(
       sales_count: summary.sales_count,
       pairs: summary.pairs,
       sales_total: summary.sales_total,
+      card_voucher_count: summary.card_voucher_count,
+      card_voucher_total: summary.card_voucher_total,
       cash_expected: summary.cash_expected,
       cash_counted: summary.cash_counted,
       cash_variance: summary.cash_variance,

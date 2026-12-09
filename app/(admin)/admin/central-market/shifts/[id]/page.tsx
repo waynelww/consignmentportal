@@ -22,6 +22,7 @@ interface Detail {
   }
   summary: {
     sales_count: number; pairs: number; sales_total: number
+    card_voucher_count: number; card_voucher_total: number
     cash_expected: number | null; cash_counted: number | null; cash_variance: number | null
     card_expected: number | null; card_terminal_total: number | null; card_variance: number | null
     qr_total: number | null; missing_pairs: number; missing_unpaired: number; likely_rung_wrong: number; over_count: number
@@ -119,6 +120,7 @@ export default function CmShiftDetailPage() {
             <Stat label="Sales" value={data.summary.sales_count} sub={`${data.summary.pairs} pairs`} />
             <Stat label="Sales RM" value={rm(data.summary.sales_total)} sub="Excludes voided" />
             <Stat label="QR total" value={rm(data.summary.qr_total)} />
+            <Stat label="Xocks Card" value={rm(data.summary.card_voucher_total)} sub={`${data.summary.card_voucher_count} sale${data.summary.card_voucher_count === 1 ? '' : 's'} · discount given`} />
             <Stat label="Handover" value={data.shift.handover.agreed ? 'Agreed' : 'Disputed'}
               tone={data.shift.handover.agreed ? 'good' : 'bad'}
               sub={data.shift.handover.agreed ? 'No SKU disagreed' : `${data.shift.handover.flags} SKU${data.shift.handover.flags === 1 ? '' : 's'} recounted`} />

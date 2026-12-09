@@ -37,6 +37,12 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next()
   }
 
+  // Xocks Card (CRM) — public page /card and its public API /api/crm/* (registration only).
+  // The admin side lives under /admin/crm and /api/admin/crm and keeps the normal session check.
+  if (path === '/card' || path.startsWith('/card/') || path.startsWith('/api/crm/')) {
+    return NextResponse.next()
+  }
+
   // Beat The Speed event leaderboard — public display (/speed) + access-code
   // gated game-master console (/speed/admin). The code is checked inside
   // /api/speed/admin itself, so no session machinery here either.

@@ -225,8 +225,13 @@ export function useCmSession() {
   /** Direct when online and nothing is waiting, otherwise queued (never blocks on stock). */
   const submit = useCallback(async (kind: QueueKind, payload: QueuePayload, summary: string, extra?: { total?: number; payment?: CmPayment }): Promise<Outcome> => {
     const shiftId = 'shift_id' in payload ? payload.shift_id : null
+    // A Xocks Card sale is never queued: its code is checked against the live database at the moment of
+    // sale, so it must go straight through or be refused. Nothing is recorded on refusal.
+    const cardSale = kind === 'sale' && Boolean((payload as SalePayload).voucher_code)
+    const cardRefused: Outcome = { state: 'refused', message: 'A Xocks Card sale needs a connection. Nothing was recorded. Try again when the till is online.' }
     try {
       const waiting = (await queueAll()).some((q) => q.status === 'pending')
+      if (cardSale && (waiting || !netRef.current)) return cardRefused
       if (!waiting && netRef.current) {
         const out = await sendItem(kind, payload, DIRECT_TIMEOUT_MS)
         if (out.ok) {
@@ -236,6 +241,7 @@ export function useCmSession() {
         if (out.reason === 'refused') return { state: 'refused', message: out.message }
         if (out.reason === 'network') setNet(false)
       }
+      if (cardSale) return cardRefused
       await enqueue(kind, payload, shiftId, summary, extra)
     } catch {
       // Storage failed: nothing was saved, so tell the PT rather than pretend it was.
@@ -248,13 +254,13 @@ export function useCmSession() {
 
   const recordSale = useCallback(async (input: {
     clientId: string; shiftId: string; payment: CmPayment; lines: { key: string; name: string; qty: number }[]
-    discountId: string | null; cashReceived: number | null; total: number
+    discountId: string | null; voucherCode?: string | null; cashReceived: number | null; total: number
   }): Promise<Outcome> => {
     if (!me) return { state: 'refused', message: 'Sign in with your PIN first.' }
     const lines: CmCartLine[] = input.lines.map(({ key, qty }) => ({ key, qty }))
     const payload: SalePayload = {
       client_id: input.clientId, shift_id: input.shiftId, staff_id: me.id, payment: input.payment, lines,
-      discount_id: input.discountId, cash_received: input.cashReceived, offline: false,
+      discount_id: input.discountId, voucher_code: input.voucherCode ?? null, cash_received: input.cashReceived, offline: false,
     }
     // This device's record of the sale (for the void list). Never blocks the till.
     await salesPut({

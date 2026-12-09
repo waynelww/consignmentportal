@@ -27,7 +27,13 @@ export interface SaleRow {
   total: number
   voided: boolean
   pairs: number
+  /** Discount label on the sale. A Xocks Card sale starts with "Xocks Card". */
+  discount_label?: string | null
+  discount_amount?: number
 }
+
+/** Xocks Card sales are reported as their own discount line. */
+export const isCardVoucherSale = (s: Pick<SaleRow, 'discount_label'>) => (s.discount_label ?? '').startsWith('Xocks Card')
 
 export interface CountRow {
   shift_id: string
@@ -78,6 +84,9 @@ export interface ShiftSummary {
   over_count: number
   handover_disputed: boolean
   display: ClassifiedVariance[]
+  /** Xocks Card (CRM) sales in the shift: count and total discount given (RM). Not voided. */
+  card_voucher_count: number
+  card_voucher_total: number
 }
 
 export function summariseShift(shift: ShiftRow, sales: SaleRow[], counts: CountRow[]): ShiftSummary {
@@ -105,5 +114,7 @@ export function summariseShift(shift: ShiftRow, sales: SaleRow[], counts: CountR
     over_count: display.filter((c) => c.classification === 'over').length,
     handover_disputed: shift.handover_flags.length > 0,
     display,
+    card_voucher_count: live.filter(isCardVoucherSale).length,
+    card_voucher_total: sumRm(live.filter(isCardVoucherSale).map((s) => s.discount_amount ?? 0)),
   }
 }

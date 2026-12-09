@@ -35,7 +35,7 @@ export async function GET(request: NextRequest) {
 
     const sales = await fetchAll<Record<string, unknown>>((a, b) =>
       db.from('cm_sales')
-        .select('id, shift_id, total, voided_at, cm_sale_items(qty, is_pair)')
+        .select('id, shift_id, total, voided_at, discount_label, discount_amount, cm_sale_items(qty, is_pair)')
         .eq('is_test', test)
         .gte('business_day', from)
         .lte('business_day', to)
@@ -102,6 +102,8 @@ export async function GET(request: NextRequest) {
         total: Number(s.total),
         voided: s.voided_at != null,
         pairs: items.filter((i) => i.is_pair).reduce((n, i) => n + Number(i.qty), 0),
+        discount_label: (s.discount_label as string | null) ?? null,
+        discount_amount: Number(s.discount_amount ?? 0),
       }
     })
 
