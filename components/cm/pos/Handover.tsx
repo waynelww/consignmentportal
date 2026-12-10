@@ -17,12 +17,16 @@ import { newId } from '@/lib/cm/sync'
 import type { CmStaff, CmState, EndResponse, PtZone } from '@/lib/cm/client-types'
 import type { Outcome } from './useCmSession'
 import { Banner, Centered, FullScreen, PinKeypad, QtyGroup, QtyRow, TilePhoto, categoryLabel, groupByCategory, parseCount, parseMoney, rm, splitName } from './ui'
+import { CashCount } from './CashCount'
+import { breakdownSen, emptyBreakdown, type CashBreakdown } from '@/lib/cm/cash-count'
+import { fromSen } from '@/lib/cm/money'
 
 export interface HandoverArgs {
   clientId: string
   incomingStaffId: string
   display: { product_id: string; counted: number }[]
   cashCounted: number
+  cashBreakdown: CashBreakdown
   cardTotal: number
   flags: string[]
   recounts: { product_id: string; count_a: number; count_b: number }[]
@@ -55,7 +59,8 @@ export function Handover({ state, shift, zones, staffList, online, onBack, onSig
   const [incomingId, setIncomingId] = useState<string | null>(null)
   const [pin, setPin] = useState<{ staff: CmStaff; role: 'outgoing' | 'incoming' } | null>(null)
   const [display, setDisplay] = useState<Record<string, string>>({})
-  const [cashText, setCashText] = useState('')
+  const [cash, setCash] = useState<CashBreakdown>(emptyBreakdown)
+  const [cashTouched, setCashTouched] = useState(false)
   const [cardText, setCardText] = useState('')
   const [decisions, setDecisions] = useState<Record<string, Decision>>({})
   const [countA, setCountA] = useState<Record<string, string>>({})
@@ -72,10 +77,10 @@ export function Handover({ state, shift, zones, staffList, online, onBack, onSig
   const groups = useMemo(() => groupByCategory(zones), [zones])
 
   const displayOf = (z: PtZone) => display[z.product_id] ?? String(z.par)
-  const cash = parseMoney(cashText)
+  const cashCounted = fromSen(breakdownSen(cash))
   const card = parseMoney(cardText)
   const countsReady = zones.length > 0 && zones.every((z) => parseCount(displayOf(z)) !== null)
-    && cash !== null && card !== null
+    && cashTouched && card !== null
 
   const decided = zones.filter((z) => decisions[z.product_id]).length
   const agreed = zones.filter((z) => decisions[z.product_id] === 'agree').length
@@ -94,14 +99,15 @@ export function Handover({ state, shift, zones, staffList, online, onBack, onSig
   }
 
   async function confirm() {
-    if (busy || keepHelper === null || !countsReady || cash === null || card === null || !incomingReady || !online) return
+    if (busy || keepHelper === null || !countsReady || card === null || !incomingReady || !online) return
     setBusy(true)
     setError(null)
     const out = await onSubmit({
       clientId: clientId.current,
       incomingStaffId: incomingId as string,
       display: zones.map((z) => ({ product_id: z.product_id, counted: parseCount(displayOf(z)) ?? 0 })),
-      cashCounted: cash,
+      cashCounted,
+      cashBreakdown: cash,
       cardTotal: card,
       flags: flagged.map((z) => z.product_id),
       recounts: flagged.map((z) => ({
@@ -219,11 +225,10 @@ export function Handover({ state, shift, zones, staffList, online, onBack, onSig
 
           <section className="rounded-xl bg-white border border-gray-200 p-4 space-y-4">
             <h3 className="text-sm font-bold text-gray-900">Cash and card</h3>
-            <label className="block">
-              <span className="text-xs font-medium text-gray-500">Cash counted in the drawer (RM)</span>
-              <input inputMode="decimal" value={cashText} onChange={(e) => setCashText(e.target.value.replace(/[^\d.]/g, ''))} placeholder="0.00"
-                className="mt-1 w-full h-14 rounded-lg border border-gray-300 px-3 text-2xl font-semibold text-[16px] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#008060]" />
-            </label>
+            <div>
+              <p className="text-xs font-medium text-gray-500 mb-1">Cash counted in the drawer, by denomination</p>
+              <CashCount value={cash} onChange={(next) => { setCash(next); setCashTouched(true) }} />
+            </div>
             <label className="block">
               <span className="text-xs font-medium text-gray-500">Card terminal settlement total (RM)</span>
               <input inputMode="decimal" value={cardText} onChange={(e) => setCardText(e.target.value.replace(/[^\d.]/g, ''))} placeholder="0.00"

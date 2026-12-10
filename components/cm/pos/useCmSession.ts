@@ -9,6 +9,7 @@ import { NET_EVENT, cmCall } from '@/lib/cm/client-api'
 import { cachePut, cacheGet, photoAll, photoPut, queueAll, salesAll, salesDelete, salesPut, type CachedValues } from '@/lib/cm/offline-queue'
 import { applySuccess, enqueue, flushQueue, newId, requeue, sendItem, QUEUE_EVENT } from '@/lib/cm/sync'
 import { formatRm, fromSen, toSen } from '@/lib/cm/money'
+import type { CashBreakdown } from '@/lib/cm/cash-count'
 import type {
   CmCartLine, CmCatalog, CmPayment, CmStaff, CmState, EndPayload, LastResult, QueueItem, QueueKind,
   QueuePayload, RefillPayload, SalePayload, SaleRecord, VoidPayload, WriteoffPayload, ExchangePayload,
@@ -326,6 +327,7 @@ export function useCmSession() {
     display: { product_id: string; counted: number }[]
     back: { product_id: string; counted: number }[]
     cashCounted: number
+    cashBreakdown: CashBreakdown
     cardTotal: number
   }): Promise<Outcome> => {
     const shift = state?.open_shift
@@ -333,7 +335,7 @@ export function useCmSession() {
     const payload: EndPayload = {
       client_id: newId(), shift_id: shift.id, outgoing_staff_id: shift.staff_id,
       incoming_staff_id: null, display: args.display, back: args.back,
-      cash_counted: args.cashCounted, card_terminal_total: args.cardTotal,
+      cash_counted: args.cashCounted, cash_breakdown: args.cashBreakdown, card_terminal_total: args.cardTotal,
       flags: [], recounts: [], keep_helper: false,
     }
     const out = await submit('end_shift', payload, `End of day · cash counted ${formatRm(args.cashCounted)}`)
@@ -365,7 +367,7 @@ export function useCmSession() {
     const payload: EndPayload = {
       client_id: args.clientId, shift_id: shift.id, outgoing_staff_id: shift.staff_id,
       incoming_staff_id: args.incomingStaffId, display: args.display, back: null,
-      cash_counted: args.cashCounted, card_terminal_total: args.cardTotal,
+      cash_counted: args.cashCounted, cash_breakdown: args.cashBreakdown, card_terminal_total: args.cardTotal,
       flags: args.flags, recounts: args.recounts, keep_helper: args.keepHelper,
     }
     const r = await cmCall<Record<string, unknown>>('/api/cm/shift/handover', { method: 'POST', timeoutMs: 30000, body: payload })

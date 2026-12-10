@@ -2,6 +2,7 @@
 // loop and the /cm screens. Pure types only: safe to import in the browser.
 import type { PosDiscount } from '@/lib/pos/discounts'
 import type { PosProduct } from '@/lib/pos/catalog'
+import type { CashBreakdown } from './cash-count'
 
 export type CmPayment = 'cash' | 'card' | 'qr'
 export type CmScreen = 'home' | 'sell' | 'refill' | 'end' | 'start' | 'handover' | 'void' | 'result' | 'writeoff' | 'exchange'
@@ -83,6 +84,12 @@ export interface EndResponse {
   back: BackRow[]
   all_tally: boolean
   is_test?: boolean
+  /** The cash breakdown the server stored (the PT's own count, echoed back). */
+  cash_breakdown?: CashBreakdown
+  /** The shift's business day, YYYY-MM-DD (Malaysia time). */
+  business_day?: string
+  /** True when the day closed (no incoming PT). */
+  closed_day?: boolean
 }
 
 export interface CmCartLine { key: string; qty: number }
@@ -110,6 +117,8 @@ export interface EndPayload {
   display: { product_id: string; counted: number }[]
   back: { product_id: string; counted: number }[] | null
   cash_counted: number
+  /** Cash by denomination. Must add up to cash_counted to the sen (CM:CASH_MISMATCH). */
+  cash_breakdown: CashBreakdown
   card_terminal_total: number
   flags: string[]
   recounts: { product_id: string; count_a: number; count_b: number }[]

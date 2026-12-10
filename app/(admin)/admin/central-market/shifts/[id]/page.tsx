@@ -4,10 +4,13 @@ import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import { useParams } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
+import { toast } from 'sonner'
 import {
   Badge, Card, CmNav, CsvLink, Empty, ErrorBanner, Stat, TABLE_WRAP, TD, TH, fmtDay, fmtTime, rm, signed, useCmData,
 } from '@/components/admin/central-market/ui'
 import { ShiftWriteoffsExchanges } from '@/components/admin/central-market/writeoff-views'
+import { DENOMINATIONS, breakdownSen, buildCashMessage, cashTotalLabel, formatAmount } from '@/lib/cm/cash-count'
+import { whatsappUrl } from '@/lib/cm/share'
 
 type Cls = 'ok' | 'missing' | 'likely_rung_wrong' | 'over' | null
 
@@ -19,6 +22,7 @@ interface Detail {
     id: string; business_day: string; pt_name: string; status: 'open' | 'closed'; started_at: string; ended_at: string | null
     closing_day: boolean; first_of_day: boolean; opening_float: number
     handover: { agreed: boolean; flags: number }
+    cash_breakdown: Record<string, number> | null
   }
   summary: {
     sales_count: number; pairs: number; sales_total: number
@@ -39,6 +43,72 @@ interface Detail {
   }[]
   refills: { id: string; created_at: string; staff_name: string; sku: string; name: string; qty: number }[]
   flags: { id: string; sale_no: number | null; sku: string; shortfall: number; created_at: string; resolved_at: string | null }[]
+}
+
+/** The cash count by note and coin, and the WhatsApp cash message for this shift. */
+function CashBreakdownCard({ shift }: { shift: Detail['shift'] }) {
+  const b = shift.cash_breakdown
+  if (!b) {
+    return (
+      <Card title="Cash by denomination">
+        <Empty>No denomination count was saved for this shift.</Empty>
+      </Card>
+    )
+  }
+  const message = buildCashMessage({
+    kind: shift.closing_day ? 'closing' : 'handover',
+    businessDay: shift.business_day,
+    breakdown: b,
+  })
+  const total = breakdownSen(b)
+  return (
+    <Card
+      title="Cash by denomination"
+      action={(
+        <div className="flex gap-2">
+          <button type="button"
+            onClick={() => {
+              navigator.clipboard.writeText(message)
+                .then(() => toast.success('Cash message copied'))
+                .catch(() => toast.error('Could not copy. Select the text and copy it.'))
+            }}
+            className="h-9 px-3 rounded-lg bg-gray-900 text-white text-sm font-medium hover:bg-black">
+            Copy cash message
+          </button>
+          <a href={whatsappUrl(message)} target="_blank" rel="noopener noreferrer"
+            className="h-9 px-3 inline-flex items-center rounded-lg bg-[#25D366] text-white text-sm font-medium">
+            WhatsApp
+          </a>
+        </div>
+      )}
+    >
+      <div className={TABLE_WRAP}>
+        <table className="min-w-full divide-y divide-gray-100">
+          <thead className="bg-gray-50">
+            <tr><th className={TH}>Denomination</th><th className={TH}>Count</th><th className={TH}>Amount</th></tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {DENOMINATIONS.map((d) => {
+              const qty = b[d.key] ?? 0
+              return (
+                <tr key={d.key}>
+                  <td className={TD}>{d.label}</td>
+                  <td className={TD + ' tabular-nums'}>{qty}</td>
+                  <td className={TD + ' tabular-nums'}>{formatAmount(qty * d.sen)}</td>
+                </tr>
+              )
+            })}
+            <tr className="bg-gray-50">
+              <td className={TD + ' font-semibold'}>Total cash counted</td>
+              <td className={TD} />
+              <td className={TD + ' tabular-nums font-semibold'}>{cashTotalLabel(total)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <pre className="mt-4 whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 text-[13px] leading-relaxed font-sans text-gray-900">{message}</pre>
+    </Card>
+  )
 }
 
 const CLASS_LABEL: Record<NonNullable<Cls>, { text: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' }> = {
@@ -151,6 +221,8 @@ export default function CmShiftDetailPage() {
               </table>
             </div>
           </Card>
+
+          <CashBreakdownCard shift={data.shift} />
 
           <Card title="Stock variance (display)">
             <div className="grid grid-cols-3 gap-4 mb-4">

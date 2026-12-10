@@ -1227,6 +1227,67 @@ Migration `20261209_cm_writeoffs_exchanges.sql` (**not applied**; apply after
   behaved as above, and no `cm_sales` rows were written. Not yet run against the
   live database or in a browser.
 
+### Barcode scanning on Sell
+
+- The **Scan** button (ScanLine icon, next to the product search, aria-label "Scan barcode")
+  opens the shared `BarcodeScanner` in continuous mode, "Scan to add". It is the same
+  component as the event POS and the store app, not a fork.
+- A scan matches **pair tiles only**, by barcode, with the same 12/13-digit rule
+  (`lib/barcode/normalize.ts`, through `lib/cm/scan.ts`). Patches and add-ons have no tag to
+  scan and keep working by tap.
+- A match adds **exactly one pair** through `addOne` (`lib/cm/cart.ts`), the same add the
+  tile tap uses. So display limits, test mode and the test sandbox, the Xocks Card re-check,
+  discounts and cash exact all apply, exactly as for a tap.
+- Results on the scanner:
+  - **Added** (green): product title, "RMxx.xx · added", photo.
+  - **Not available to sell right now** (amber): online and the tile is out of stock. This is the
+    same gate that greys a tile. Offline the gate does not block (as for tiles), and the server
+    checks on sync. Refusals never show a stock figure: PTs are on a blind count.
+  - **Not at Central Market** (red): the scanned code, for a code that is not a listed SKU.
+- Scanning the same tag again adds another pair. The shared scanner ignores a re-read of the
+  same code within 1.5 s (it treats it as the same pair still in view). Wait a moment and
+  scan again.
+- Closing the scanner returns to the cart with the items in it. Camera blocked: "Type code
+  instead" works here too.
+- Pinned by `npx tsx scripts/test-cm-cash.ts` (match adds exactly one, feedback texts carry no
+  digits for refusals).
+
+### Cash count by denomination and the cash message
+
+- **End of day** and **Handover** replace the single cash box with one row per denomination:
+  notes RM1, RM5, RM10, RM20, RM50, RM100, then coins 50, 20, 10 and 5 sen. Each row shows the
+  line amount ("RM 50 × 12 = RM600") with a number box and big − / + buttons. A live total at
+  the bottom is the cash counted that is sent (`cash_counted`), exact to the sen. Nothing is
+  rounded.
+- **Blind:** no expected cash is shown before submit. The submit button waits for the PT's
+  first tap on the counter, so an untouched count cannot send zero by accident.
+- **Saved:** the breakdown is sent with the count (`cash_breakdown`) to
+  `/api/cm/shift/handover`, which calls `cm_handover_cash()` (migration
+  `20261214_cm_cash_breakdown.sql`, **not applied**). That function refuses the breakdown when
+  its total is not `cash_counted` to the sen (`CM:CASH_MISMATCH`), or when a key is not one of
+  the ten, or a count is not a whole number of 0 or more (`CM:CASH_BREAKDOWN_INVALID`). If it
+  passes, it runs `cm_handover` unchanged and stores the breakdown on the closed shift
+  (`cm_shifts.cash_breakdown`), all in one transaction. A refusal writes nothing.
+- **Result screen:** after a successful submit, the cash message is shown with **Copy** (toast
+  "Cash message copied") and **Send on WhatsApp** (`wa.me/?text=`, no number). An offline end of
+  day shows no message until it syncs.
+- **Admin:** Central Market → Shifts → a shift → **Cash by denomination**: the table, the total,
+  **Copy cash message** and a WhatsApp link. A shift closed before this migration shows "No
+  denomination count was saved".
+- **The message** (`buildCashMessage` in `lib/cm/cash-count.ts`), in this exact layout:
+  - Line 1 `*Cash*` (bold). Line 2 `Closing Central Market` (end of day) or `Handover Central
+    Market`. Line 3 is the shift's business day in Malaysia time, `_D/M/YYYY_` (italic, no
+    leading zeros).
+  - Notes, then coins. Each line is `RM 50 - 12 (RM600)`, or `50 sen - 3 (RM1.50)`. Whole
+    ringgit shows no decimals, and sen shows two.
+  - `Total = RM 795`, or `Total = RM 795.50`.
+  - Plain ASCII only. Pinned in `scripts/test-cm-cash.ts`.
+- **Test mode** works the same and writes to test rows only. The message has no TEST line (the
+  exact format has none), so **a test message looks real. Do not paste it into a real group.**
+- **Queued counts from before this release** have no breakdown. The server refuses them (400).
+  Re-enter those end-of-day counts.
+- Nothing here touches products, `location_stock`, `stock_transfers` or Office stock.
+
 ### Build status (read before relying on this)
 
 - **Done:** migration (not applied), SQL scenario test (`/home/pgtest/pg/test2.sql`
@@ -1245,6 +1306,11 @@ Migration `20261209_cm_writeoffs_exchanges.sql` (**not applied**; apply after
   is the shared source of that type.
 - **Test mode:** built (see Test mode above). Its SQL scenario passes on a fresh
   database; the PT and admin UI are not yet run in a browser.
+- **Cash by denomination, Sell barcode scanning, cash message:** built (draft PR). Migration
+  `20261214_cm_cash_breakdown.sql` is **not applied**. Pure rules pinned in
+  `scripts/test-cm-cash.ts`. `tsc` 17 pre-existing errors (none in CM files), `next build`
+  passes. The SQL wrapper is not run against a database yet, and no PT or admin screen has
+  been run in a browser.
 - **Not verified:** sign-in, sales, sync, handover and offline have not been run
   against a live database or in a browser. Only the pure rules and the SQL
   scenario have been checked.
@@ -1258,8 +1324,11 @@ Migration `20261209_cm_writeoffs_exchanges.sql` (**not applied**; apply after
 
 ### Go-live steps (once)
 
-1. Apply `20261208_central_market.sql` (apply only after review; it seeds CM's
-   zones from the current location total, all in BACK, with Display 0).
+1. Apply `20261208_central_market.sql` (apply only after review; it seeds CM's zones from
+   the current location total, all in BACK, with Display 0), then
+   `20261209_cm_writeoffs_exchanges.sql`, then `20261214_cm_cash_breakdown.sql` (adds
+   `cm_shifts.cash_breakdown` and `cm_handover_cash()`). Apply all three before the deploy
+   that has the cash count.
 2. Settings → SKU list: confirm the list (add or remove SKUs).
 3. Settings → Par: default 6, adjust per SKU if needed.
 4. Settings → Default opening float.

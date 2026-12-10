@@ -6,25 +6,21 @@
 // stock. Quantities are never capped here; the server refuses a short DISPLAY with its
 // own message, which the payment sheet shows.
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
-import { Search, X, ChevronDown } from 'lucide-react'
+import { Search, ScanLine, X, ChevronDown } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { POS_CHIPS, chipMatches, type PosChip, type PosProduct } from '@/lib/pos/catalog'
 import { evaluateDiscount, type DiscountLine, type PosDiscount } from '@/lib/pos/discounts'
 import { priceCart } from '@/lib/cm/pricing'
+import { addOne, EMPTY_CART, type CartState } from '@/lib/cm/cart'
+import { isUnavailable, resolveScan, scanFeedback } from '@/lib/cm/scan'
 import type { CmCatalog, CmCartLine, CmPayment, PtTile } from '@/lib/cm/client-types'
 import type { Outcome } from './useCmSession'
 import { PaymentSheet, type PaySummary } from './Payment'
+import BarcodeScanner, { primeScannerAudio } from '@/components/scanner/BarcodeScanner'
 import { FullScreen, Sheet, Stepper, TilePhoto, Banner, rm, splitName } from './ui'
 
-export interface CartState {
-  counts: Record<string, number>
-  order: string[]
-  discountId: string | null
-  /** Xocks Card code applied to this cart (never together with discountId). */
-  voucherCode: string | null
-}
-export const EMPTY_CART: CartState = { counts: {}, order: [], discountId: null, voucherCode: null }
+export { EMPTY_CART, type CartState }
 
 /** The server's answer for a Xocks Card on the current cart. */
 interface CardCheck { code: string; label: string; discount_amount: number; total: number; valid_until: string }
@@ -74,6 +70,7 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
   const [cardOpen, setCardOpen] = useState(false)
   const [cardCheck, setCardCheck] = useState<CardCheck | null>(null)
   const [cardChecking, setCardChecking] = useState(false)
+  const [scanning, setScanning] = useState(false)
 
   const tilesById = useMemo(() => new Map(catalog.tiles.map((t) => [t.id, t])), [catalog.tiles])
   // priceCart and chipMatches read prices, flags and categories only, never a quantity.
@@ -136,17 +133,14 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
     return catalog.tiles.filter((t) => chipMatches(asProduct(t), chip) && (!q || t.name.toLowerCase().includes(q) || t.sku.toLowerCase().includes(q)))
   }, [catalog.tiles, chip, query])
 
-  // Greyed out only when online and the server says the tile is not in stock.
+  // Greyed out only when online and the server says the tile is not in stock (lib/cm/scan.ts).
   function unavailable(t: PtTile): boolean {
-    return online && !t.in_stock
+    return isUnavailable(t, online)
   }
 
+  // The one add. Tiles and barcode scans both come through here.
   function add(t: PtTile) {
-    setCart((c) => ({
-      ...c,
-      counts: { ...c.counts, [t.id]: (c.counts[t.id] ?? 0) + 1 },
-      order: c.order.includes(t.id) ? c.order : [...c.order, t.id],
-    }))
+    setCart((c) => addOne(c, t.id))
   }
 
   function setQty(key: string, qty: number) {
@@ -189,6 +183,9 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
               className="w-full h-10 rounded-lg bg-gray-100 pl-9 pr-8 text-[16px] focus:outline-none focus:ring-2 focus:ring-[#008060]" />
             {query && <button onClick={() => setQuery('')} className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-gray-400" aria-label="Clear search"><X className="w-4 h-4" /></button>}
           </div>
+          <button onClick={() => { primeScannerAudio(); setScanning(true) }} className="h-10 w-11 shrink-0 rounded-lg bg-gray-100 active:bg-gray-200 flex items-center justify-center" aria-label="Scan barcode">
+            <ScanLine className="w-5 h-5 text-gray-700" />
+          </button>
         </div>
         <div className="flex gap-2 overflow-x-auto px-3 pb-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {CHIPS.map((c) => (
@@ -231,6 +228,20 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
           )
         })}
       </div>
+
+      <BarcodeScanner
+        open={scanning}
+        mode="continuous"
+        title="Scan to add"
+        hint="Point at the barcode on the tag"
+        onClose={() => setScanning(false)}
+        onDetect={(code) => {
+          const r = resolveScan(catalog.tiles, code, online)
+          // Found and sellable: one pair, through the same add as the tile.
+          if (r.state === 'added') add(r.tile)
+          return scanFeedback(r, (name) => splitName(name).title)
+        }}
+      />
 
       {itemCount > 0 && !cartOpen && !payOpen && (
         <div className="fixed bottom-0 inset-x-0 z-30 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-gray-100 via-gray-100/90">

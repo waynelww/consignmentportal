@@ -10,6 +10,14 @@ export const dynamic = 'force-dynamic'
 
 const Count = z.object({ product_id: z.string().uuid(), counted: z.number().int().min(0).max(100000) })
 
+// Cash by denomination: exactly these ten keys (RM notes, then 50 to 5 sen), whole counts.
+// The SQL (cm_handover_cash) checks that they add up to cash_counted, to the sen.
+const DenomCount = z.number().int().min(0).max(100000)
+const CashBreakdown = z.object({
+  '100': DenomCount, '50': DenomCount, '20': DenomCount, '10': DenomCount, '5': DenomCount, '1': DenomCount,
+  '0.5': DenomCount, '0.2': DenomCount, '0.1': DenomCount, '0.05': DenomCount,
+}).strict()
+
 const Body = z.object({
   client_id: z.string().uuid(),
   shift_id: z.string().uuid(),
@@ -20,6 +28,7 @@ const Body = z.object({
   display: z.array(Count),                       // every active SKU, blind, by the outgoing PT
   back: z.array(Count).nullable().optional(),    // every active SKU, only when closing
   cash_counted: z.number().min(0).max(1000000),
+  cash_breakdown: CashBreakdown,
   card_terminal_total: z.number().min(0).max(1000000),
   // SKUs the incoming PT did not agree with. Each is recounted by BOTH PTs.
   flags: z.array(z.string().uuid()).default([]),
@@ -51,7 +60,9 @@ export async function POST(req: NextRequest) {
     incomingId = incoming.id
   }
 
-  const { data, error } = await db.rpc('cm_handover', {
+  // cm_handover_cash checks the breakdown, runs cm_handover unchanged, and stores the breakdown
+  // on the closed shift, all in one transaction.
+  const { data, error } = await db.rpc('cm_handover_cash', {
     p_client_id: body.client_id,
     p_shift_id: body.shift_id,
     p_outgoing_staff_id: outgoing.id,
@@ -63,6 +74,7 @@ export async function POST(req: NextRequest) {
     p_flags: body.flags,
     p_recounts: body.recounts,
     p_keep_helper: body.keep_helper,
+    p_cash_breakdown: body.cash_breakdown,
   })
   if (error) {
     const mapped = cmDbError(error.message)

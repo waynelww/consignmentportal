@@ -6,7 +6,10 @@
 // incoming PT is a separate screen.
 import { useMemo, useState } from 'react'
 import { categoryLabel, categorySortKey, Banner, FullScreen, QtyGroup, QtyRow, parseCount, parseMoney, rm } from './ui'
+import { CashCount } from './CashCount'
 import type { EndResponse, PtZone } from '@/lib/cm/client-types'
+import { breakdownSen, emptyBreakdown, type CashBreakdown } from '@/lib/cm/cash-count'
+import { fromSen } from '@/lib/cm/money'
 import type { Outcome } from './useCmSession'
 
 export function EndShift({ zones, qrToday, online, onBack, onSubmit, onResult, onQueued }: {
@@ -18,6 +21,7 @@ export function EndShift({ zones, qrToday, online, onBack, onSubmit, onResult, o
     display: { product_id: string; counted: number }[]
     back: { product_id: string; counted: number }[]
     cashCounted: number
+    cashBreakdown: CashBreakdown
     cardTotal: number
   }) => Promise<Outcome>
   onResult: (res: EndResponse) => void
@@ -25,7 +29,9 @@ export function EndShift({ zones, qrToday, online, onBack, onSubmit, onResult, o
 }) {
   const [display, setDisplay] = useState<Record<string, string>>({})
   const [back, setBack] = useState<Record<string, string>>({})
-  const [cashText, setCashText] = useState('')
+  const [cash, setCash] = useState<CashBreakdown>(emptyBreakdown)
+  // The cash total must be entered by the PT (no silent zero): the button waits for a first tap.
+  const [cashTouched, setCashTouched] = useState(false)
   const [cardText, setCardText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -41,19 +47,22 @@ export function EndShift({ zones, qrToday, online, onBack, onSubmit, onResult, o
   const displayOf = (z: PtZone) => display[z.product_id] ?? String(z.par)
   const displayDone = zones.filter((z) => parseCount(displayOf(z)) !== null).length
   const backDone = zones.filter((z) => parseCount(back[z.product_id] ?? '') !== null).length
-  const cash = parseMoney(cashText)
+  // Cash counted is the breakdown's total, exact to the sen (never rounded).
+  const cashSen = breakdownSen(cash)
+  const cashCounted = fromSen(cashSen)
   const card = parseMoney(cardText)
   const countsDone = displayDone === zones.length && backDone === zones.length
-  const ready = countsDone && cash !== null && card !== null && zones.length > 0
+  const ready = countsDone && cashTouched && card !== null && zones.length > 0
 
   async function submit() {
-    if (busy || !ready || cash === null || card === null) return
+    if (busy || !ready || card === null) return
     setBusy(true)
     setError(null)
     const out = await onSubmit({
       display: zones.map((z) => ({ product_id: z.product_id, counted: parseCount(displayOf(z)) ?? 0 })),
       back: zones.map((z) => ({ product_id: z.product_id, counted: parseCount(back[z.product_id] ?? '') ?? 0 })),
-      cashCounted: cash,
+      cashCounted,
+      cashBreakdown: cash,
       cardTotal: card,
     })
     setBusy(false)
@@ -100,11 +109,10 @@ export function EndShift({ zones, qrToday, online, onBack, onSubmit, onResult, o
 
         <section className="rounded-xl bg-white border border-gray-200 p-4 space-y-4 mt-4">
           <h3 className="text-sm font-bold text-gray-900">Cash and card</h3>
-          <label className="block">
-            <span className="text-xs font-medium text-gray-500">Cash counted in the drawer (RM)</span>
-            <input inputMode="decimal" value={cashText} onChange={(e) => setCashText(e.target.value.replace(/[^\d.]/g, ''))} placeholder="0.00"
-              className="mt-1 w-full h-14 rounded-lg border border-gray-300 px-3 text-2xl font-semibold text-[16px] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#008060]" />
-          </label>
+          <div>
+            <p className="text-xs font-medium text-gray-500 mb-1">Cash counted in the drawer, by denomination</p>
+            <CashCount value={cash} onChange={(next) => { setCash(next); setCashTouched(true) }} />
+          </div>
           <label className="block">
             <span className="text-xs font-medium text-gray-500">Card terminal settlement total (RM)</span>
             <input inputMode="decimal" value={cardText} onChange={(e) => setCardText(e.target.value.replace(/[^\d.]/g, ''))} placeholder="0.00"
@@ -120,7 +128,7 @@ export function EndShift({ zones, qrToday, online, onBack, onSubmit, onResult, o
       <div className="fixed bottom-0 inset-x-0 z-40 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white border-t border-gray-200">
         <button onClick={submit} disabled={!ready || busy}
           className="w-full h-14 rounded-xl bg-[#008060] active:bg-[#006e52] text-white font-semibold text-base disabled:opacity-40">
-          {busy ? 'Sending…' : !countsDone ? 'Count every SKU to finish' : cash === null || card === null ? 'Enter cash and card totals' : 'Submit and close the day'}
+          {busy ? 'Sending…' : !countsDone ? 'Count every SKU to finish' : !cashTouched ? 'Count the cash to finish' : card === null ? 'Enter the card total' : 'Submit and close the day'}
         </button>
       </div>
     </FullScreen>
