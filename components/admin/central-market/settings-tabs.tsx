@@ -5,11 +5,12 @@
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { TillLinkCard } from '@/components/admin/central-market/till-link-card'
-import { Copy, KeyRound } from 'lucide-react'
+import { Copy, KeyRound, Pencil } from 'lucide-react'
 import {
   BTN, BTN_DARK, BTN_LINE, Badge, Card, CsvLink, Empty, ErrorBanner, INPUT, TABLE_WRAP, TD, TH, cmFetch, fmtTime, rm, useCmData,
 } from './ui'
 import { DISCOUNT_PARAM_FIELDS, DISCOUNT_TYPES, type CmDiscountType } from '@/lib/cm/discount-rules'
+import { buildPinMessage, whatsappDigits, whatsappPinUrl } from '@/lib/cm/pin-message'
 import { cn } from '@/lib/utils'
 
 // ─── Opening count ──────────────────────────────────────────────────────────
@@ -297,7 +298,20 @@ export function StaffTab() {
   const [name, setName] = useState('')
   const [phone, setPhone] = useState('')
   const [busy, setBusy] = useState(false)
-  const [shown, setShown] = useState<{ name: string; pin: string } | null>(null)
+  // The PIN lives only in this dialog's state: never stored, logged, or shown again.
+  const [shown, setShown] = useState<{ name: string; pin: string; phone: string | null; isTest: boolean } | null>(null)
+  const [phoneEdit, setPhoneEdit] = useState<{ id: string; value: string } | null>(null)
+
+  async function savePhone(r: StaffRow, value: string) {
+    try {
+      await cmFetch('/api/admin/cm/staff', { method: 'PATCH', body: JSON.stringify({ id: r.id, phone: value.trim() || null }) })
+      toast.success(`Phone saved for ${r.name}`)
+      setPhoneEdit(null)
+      reload()
+    } catch (err) {
+      toast.error((err as Error).message)
+    }
+  }
 
   async function add(e: FormEvent) {
     e.preventDefault()
@@ -342,7 +356,7 @@ export function StaffTab() {
     if (!window.confirm(`Reset the PIN for ${r.name}? Their current PIN stops working straight away.`)) return
     try {
       const res = await cmFetch<{ pin: string }>('/api/admin/cm/staff/pin', { method: 'PUT', body: JSON.stringify({ staff_id: r.id }) })
-      setShown({ name: r.name, pin: res.pin })
+      setShown({ name: r.name, pin: res.pin, phone: r.phone, isTest: r.is_test })
       reload()
     } catch (err) {
       toast.error((err as Error).message)
@@ -355,18 +369,26 @@ export function StaffTab() {
 
       <TillLinkCard />
 
-      {shown && (
-        <div className="rounded-xl border border-amber-300 bg-amber-50 p-5">
-          <p className="text-sm font-medium text-amber-900">New PIN for {shown.name}</p>
-          <p className="text-xs text-amber-800 mt-1">Shown once. Give it to them now, or write it down. It cannot be seen again; reset again if it is lost.</p>
-          <div className="mt-3 flex items-center gap-3">
-            <span className="font-mono text-3xl tracking-[0.3em] bg-white rounded-lg px-4 py-2 border border-amber-200">{shown.pin}</span>
-            <button onClick={() => { navigator.clipboard.writeText(shown.pin).then(() => toast.success('PIN copied'), () => toast.error('Could not copy. Write it down.')) }}
-              className={BTN_LINE}><Copy size={14} className="inline mr-1" />Copy</button>
-            <button onClick={() => setShown(null)} className={BTN_DARK}>Done</button>
+      {shown && (() => {
+        const message = buildPinMessage({ name: shown.name, pin: shown.pin, isTest: shown.isTest })
+        const hasPhone = whatsappDigits(shown.phone) !== null
+        return (
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-5">
+            <p className="text-sm font-medium text-amber-900">New PIN for {shown.name}</p>
+            <p className="text-xs text-amber-800 mt-1">Shown once. Send it to them now, or write it down. It cannot be seen again; reset again if it is lost.</p>
+            <div className="mt-3 flex items-center gap-3 flex-wrap">
+              <span className="font-mono text-3xl tracking-[0.3em] bg-white rounded-lg px-4 py-2 border border-amber-200">{shown.pin}</span>
+              <a href={whatsappPinUrl(shown.phone, message)} target="_blank" rel="noopener noreferrer" className={BTN_DARK}>Send on WhatsApp</a>
+              <button onClick={() => { navigator.clipboard.writeText(message).then(() => toast.success('Message copied'), () => toast.error('Could not copy. Write it down.')) }}
+                className={BTN_LINE}><Copy size={14} className="inline mr-1" />Copy message</button>
+              <button onClick={() => { navigator.clipboard.writeText(shown.pin).then(() => toast.success('PIN copied'), () => toast.error('Could not copy. Write it down.')) }}
+                className={BTN_LINE}>Copy PIN only</button>
+              <button onClick={() => setShown(null)} className={BTN_LINE}>Done</button>
+            </div>
+            {!hasPhone && <p className="text-xs text-amber-800 mt-2">Add their phone number to send it straight to them. WhatsApp will open with no one selected until then.</p>}
           </div>
-        </div>
-      )}
+        )
+      })()}
 
       <Card title="PTs" action={<CsvLink href="/api/admin/cm/staff?format=csv" />}>
         <p className="text-xs text-gray-500 mb-4">
@@ -383,7 +405,21 @@ export function StaffTab() {
                   {data.rows.map((r) => (
                     <tr key={r.id} className={cn(!r.active && 'text-gray-400')}>
                       <td className={TD + ' font-medium'}>{r.name}{r.is_test && <span className="ml-2 align-middle"><Badge tone="warn">Test</Badge></span>}</td>
-                      <td className={TD}>{r.phone || '—'}</td>
+                      <td className={TD}>
+                        {phoneEdit?.id === r.id ? (
+                          <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); savePhone(r, phoneEdit.value) }}>
+                            <input autoFocus value={phoneEdit.value} maxLength={30} onChange={(e) => setPhoneEdit({ id: r.id, value: e.target.value })}
+                              className={cn(INPUT, 'w-36')} />
+                            <button type="submit" className={BTN_DARK}>Save</button>
+                            <button type="button" onClick={() => setPhoneEdit(null)} className={BTN_LINE}>Cancel</button>
+                          </form>
+                        ) : (
+                          <span className="inline-flex items-center gap-2">
+                            {r.phone || '—'}
+                            <button onClick={() => setPhoneEdit({ id: r.id, value: r.phone ?? '' })} className={BTN_LINE}><Pencil size={12} className="inline mr-1" />Edit</button>
+                          </span>
+                        )}
+                      </td>
                       <td className={TD}>{r.has_pin ? <Badge tone="ok">Set</Badge> : <Badge tone="warn">No PIN</Badge>}</td>
                       <td className={TD}>
                         <button onClick={() => toggleActive(r)} className={cn(BTN, r.active ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-gray-100 text-gray-600 hover:bg-gray-200')}>

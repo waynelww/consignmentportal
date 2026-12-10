@@ -8,11 +8,12 @@ import { toast } from 'sonner'
 import {
   BTN_DARK, BTN_LINE, Card, CmNav, DateRange, Empty, ErrorBanner, Stat, cmFetch, qs, rm, useCmData,
 } from '@/components/admin/central-market/ui'
-import { PtVarianceTable, ShiftsTable, type PtRow, type ShiftRow } from '@/components/admin/central-market/shift-views'
+import { HandoverCard, PtVarianceTable, ShiftsTable, type PtRow, type ShiftRow } from '@/components/admin/central-market/shift-views'
 import { cmBusinessDay } from '@/lib/cm/day'
 
 const RESET_PHRASE = 'RESET TEST DATA'
 
+interface StaffLite { rows: { active: boolean; is_test: boolean }[] }
 interface SalesTotals { scope: 'test' | 'real'; totals: { sales_count: number; voided_count: number; total: number } }
 interface ResetResult { ok?: boolean; sandbox_zones?: number }
 
@@ -27,6 +28,9 @@ export default function CmTestActivityPage() {
   const shifts = useCmData<{ scope: string; shifts: ShiftRow[] }>(`/api/admin/cm/shifts${query}`)
   const sales = useCmData<SalesTotals>(`/api/admin/cm/sales${query}`)
   const variance = useCmData<{ scope: string; rows: PtRow[] }>(`/api/admin/cm/variance${qs({ from: range.from, to: range.to, by: 'pt', scope: 'test' })}`)
+  const staff = useCmData<StaffLite>('/api/admin/cm/staff')
+  // A handover needs two PTs: the one who hands over, and the one who receives.
+  const activeTestPts = staff.data?.rows.filter((r) => r.is_test && r.active).length ?? 0
 
   function reloadAll() {
     shifts.reload()
@@ -67,6 +71,15 @@ export default function CmTestActivityPage() {
       {result && (
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-sm px-4 py-3">{result}</div>
       )}
+
+      {staff.data && activeTestPts < 2 && (
+        <div className="rounded-lg border border-gray-200 bg-white px-5 py-3 text-sm text-gray-700">
+          Add a second Test PT to try handovers.
+        </div>
+      )}
+
+      <HandoverCard url="/api/admin/cm/handovers?scope=test" title="Test handovers"
+        empty="No test handovers yet. Hand over a test shift to see it here." />
 
       <Card title="Test shifts"
         action={

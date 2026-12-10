@@ -2,9 +2,12 @@
 // order they were made. Each carries its client_id, so a retry never records twice.
 //   - network error, 401 (sign in again) or 5xx/408/429: stop, keep everything, retry later
 //     (a 5xx that keeps failing for MAX_RETRIES attempts is moved to needs_attention)
+//   - 409 HANDOVER_PENDING: a handover is open on the shift. Stop and keep the item pending,
+//     with no attempt counted. It is never moved to needs_attention for this reason.
 //   - any other 4xx: the server refused it. Mark it needs_attention with the message and
 //     keep going. It is never silently dropped.
 import { cmCall } from './client-api'
+import { isHandoverPendingRefusal } from './errors'
 import { cachePut, queueAll, queueDelete, queuePut, salesAll, salesPut } from './offline-queue'
 import type { CmPayment, EndPayload, EndResponse, ExchangePayload, LastResult, QueueItem, QueueKind, QueuePayload, RefillPayload, SalePayload, VoidPayload, WriteoffPayload } from './client-types'
 
@@ -58,7 +61,15 @@ export async function enqueue(
 
 type SendOutcome =
   | { ok: true; data: Record<string, unknown> }
-  | { ok: false; reason: 'network' | 'signin' | 'retry' | 'refused'; message: string }
+  | { ok: false; reason: 'network' | 'signin' | 'retry' | 'paused' | 'refused'; message: string }
+
+/** How a server refusal (not a network failure) is handled. Pure, so it is tested. */
+export function refusalKind(status: number, message: string): 'signin' | 'paused' | 'retry' | 'refused' {
+  if (status === 401) return 'signin'
+  if (isHandoverPendingRefusal(status, message)) return 'paused'
+  if (status === 408 || status === 429 || status >= 500) return 'retry'
+  return 'refused'
+}
 
 function endpointFor(kind: QueueKind, payload: QueuePayload): { url: string; body: unknown } {
   switch (kind) {
@@ -85,8 +96,10 @@ export async function sendItem(kind: QueueKind, payload: QueuePayload, timeoutMs
   const r = await cmCall<Record<string, unknown>>(url, { method: 'POST', body, timeoutMs })
   if (r.ok) return { ok: true, data: r.data }
   if (r.network) return { ok: false, reason: 'network', message: r.error }
-  if (r.status === 401) return { ok: false, reason: 'signin', message: 'Sign in again to send this.' }
-  if (r.status === 408 || r.status === 429 || r.status >= 500) return { ok: false, reason: 'retry', message: r.error }
+  const why = refusalKind(r.status, r.error)
+  if (why === 'signin') return { ok: false, reason: 'signin', message: 'Sign in again to send this.' }
+  if (why === 'paused') return { ok: false, reason: 'paused', message: 'Waiting for the handover on this shift to finish. It sends after that.' }
+  if (why === 'retry') return { ok: false, reason: 'retry', message: r.error }
   return { ok: false, reason: 'refused', message: r.error }
 }
 
@@ -141,6 +154,12 @@ async function runFlush(): Promise<{ result: FlushResult; synced: number }> {
     }
     if (out.reason === 'network') return { result: 'network', synced }
     if (out.reason === 'signin') return { result: 'signin', synced }
+    if (out.reason === 'paused') {
+      // Not a failure: no attempt is counted, the item stays pending and goes first next time.
+      await queuePut({ ...item, message: out.message })
+      notifyQueue()
+      return { result: 'retry', synced }
+    }
     if (out.reason === 'retry') {
       const attempts = item.attempts + 1
       if (attempts < MAX_RETRIES) {

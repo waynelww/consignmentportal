@@ -5,7 +5,7 @@ import { useCallback, useState } from 'react'
 import type { CmStaff } from '@/lib/cm/client-types'
 import { Banner, PinKeypad } from './ui'
 
-export function Login({ staff, online, waiting, attention, needSignIn, onSignIn, onOpenQueue }: {
+export function Login({ staff, online, waiting, attention, needSignIn, onSignIn, onOpenQueue, onTakeOver }: {
   staff: CmStaff[]
   online: boolean
   waiting: number
@@ -13,6 +13,8 @@ export function Login({ staff, online, waiting, attention, needSignIn, onSignIn,
   needSignIn: boolean
   onSignIn: (staffId: string, pin: string) => Promise<string | null>
   onOpenQueue: () => void
+  /** Taking over a shift from another till: enter the code (or scan the QR). */
+  onTakeOver: () => void
 }) {
   const [picked, setPicked] = useState<CmStaff | null>(null)
   const pickedId = picked?.id ?? null
@@ -58,6 +60,10 @@ export function Login({ staff, online, waiting, attention, needSignIn, onSignIn,
           ))}
         </div>
       )}
+
+      <button onClick={onTakeOver} className="mt-6 w-full h-12 rounded-xl border border-gray-300 text-sm font-semibold text-gray-800 active:bg-gray-50">
+        Taking over a shift? Enter the code
+      </button>
     </div>
   )
 }

@@ -3,6 +3,14 @@
 
 type Mapper = { status: number; message: (detail: string[]) => string }
 
+/** Shown for a sale, refill, void, write-off or exchange refused while a handover is pending. */
+export const HANDOVER_PENDING_MESSAGE = 'A handover is in progress. Sales and stock changes are paused until it is finished or cancelled.'
+
+/** True for the refusal a queued item gets while a handover is pending: keep it, never park it. */
+export function isHandoverPendingRefusal(status: number, message: string): boolean {
+  return status === 409 && message === HANDOVER_PENDING_MESSAGE
+}
+
 const MAP: Record<string, Mapper> = {
   NOT_LIVE: { status: 409, message: () => 'Central Market is not live yet: the go-live opening count has not been confirmed.' },
   NO_OPEN_SHIFT: { status: 409, message: () => 'There is no open shift for you. Start or resume your shift first.' },
@@ -55,6 +63,20 @@ const MAP: Record<string, Mapper> = {
   EXCHANGE_UNEVEN: { status: 400, message: () => 'Pairs given must equal pairs returned.' },
   EXCHANGE_SAME_SKU: { status: 400, message: () => 'Give a different colour or length, not the same SKU.' },
   MODE_MISMATCH: { status: 409, message: () => 'That shift belongs to the other mode (real or test). Sign in as a PT in the same mode.' },
+  // QR + spot-check handover. PT-safe: no stock figures, and no hint of which SKU was picked.
+  HANDOVER_PENDING: { status: 409, message: () => HANDOVER_PENDING_MESSAGE },
+  HANDOVER_NOT_FOUND: { status: 404, message: () => 'That handover code was not found. Check the code, or ask the outgoing PT to show it again.' },
+  HANDOVER_USED: { status: 409, message: () => 'That handover code has already been used.' },
+  HANDOVER_CANCELLED: { status: 409, message: () => 'That handover was cancelled. Ask the outgoing PT for a new code.' },
+  HANDOVER_EXPIRED: { status: 409, message: () => 'That handover code has expired. Ask the outgoing PT for a new code.' },
+  HANDOVER_TAKEN: { status: 409, message: () => 'Another PT has already taken this handover.' },
+  ROUND_CHANGED: { status: 409, message: () => 'The count moved on. Your screen has been refreshed; count again.' },
+  ROUND_CLOSED: { status: 409, message: () => 'This count round is already closed.' },
+  ROUND_INCOMPLETE: { status: 400, message: () => 'Both PTs must finish their count first.' },
+  ALREADY_SUBMITTED: { status: 409, message: () => 'You have already sent your count for this round.' },
+  NOT_RECOUNT: { status: 400, message: () => 'This round is not a recount.' },
+  BAD_RECOUNT: { status: 400, message: () => 'Nothing needs a recount.' },
+  BAD_SIDE: { status: 400, message: () => 'Unknown handover side.' },
 }
 
 export function cmDbError(message: string): { status: number; error: string } {

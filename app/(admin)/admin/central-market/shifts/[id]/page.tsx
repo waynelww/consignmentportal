@@ -9,6 +9,7 @@ import {
   Badge, Card, CmNav, CsvLink, Empty, ErrorBanner, Stat, TABLE_WRAP, TD, TH, fmtDay, fmtTime, rm, signed, useCmData,
 } from '@/components/admin/central-market/ui'
 import { ShiftWriteoffsExchanges } from '@/components/admin/central-market/writeoff-views'
+import { HandoverCard } from '@/components/admin/central-market/shift-views'
 import { DENOMINATIONS, breakdownSen, buildCashMessage, cashTotalLabel, formatAmount } from '@/lib/cm/cash-count'
 import { whatsappUrl } from '@/lib/cm/share'
 
@@ -243,33 +244,7 @@ export default function CmShiftDetailPage() {
             </Card>
           )}
 
-          <Card title="Handover">
-            {data.shift.handover.agreed ? (
-              <p className="text-sm text-gray-600">Both PTs agreed on every SKU at handover. No recount.</p>
-            ) : data.start_checks.length === 0 ? (
-              <p className="text-sm text-red-600">Handover was disputed, but no recount rows were saved.</p>
-            ) : (
-              <div className={TABLE_WRAP}>
-                <table className="min-w-full divide-y divide-gray-100">
-                  <thead className="bg-gray-50">
-                    <tr><th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>Previous count</th><th className={TH}>Recount (PT)</th><th className={TH}>Recount (2nd PT)</th><th className={TH}>Second PT</th></tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100">
-                    {data.start_checks.map((c) => (
-                      <tr key={c.product_id}>
-                        <td className={TD + ' font-medium'}>{c.sku}</td>
-                        <td className={TD}>{c.name}</td>
-                        <td className={TD + ' tabular-nums'}>{c.previous_count}</td>
-                        <td className={TD + ' tabular-nums'}>{c.recount_by_a}</td>
-                        <td className={TD + ' tabular-nums'}>{c.recount_by_b}</td>
-                        <td className={TD}>{c.second_name}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
+          <HandoverCard url={`/api/admin/cm/handovers?shift_id=${id}`} title="Handover" empty="No handover on this shift." />
 
           <Card title={`Sales (${data.sales.length})`}>
             {data.sales.length === 0 ? <Empty>No sales in this shift.</Empty> : (

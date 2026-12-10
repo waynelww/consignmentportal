@@ -1019,11 +1019,12 @@ bonuses and products-sold never read CM data, and CM never reads event data.
 - **Routes (PT):** `login` (adds a PT to the device), `logout` (one PT; a helper
   leaves the shift with no count; the owner of the open shift is refused until
   the handover is done), `shift/open` (first shift of the day only),
-  `shift/handover` (the overlap handover), `sales`, `sales/[id]/void`, `refills`,
+  `shift/handover` (end of day only: no incoming PT), `handover/start|status|cancel|info|join|check|recount`
+  (QR + spot-check handover, see Shifts), `sales`, `sales/[id]/void`, `refills`,
   `state`, `catalog`, `writeoffs`, `exchanges`. `sales`, `void`, `refills`,
   `writeoffs` and `exchanges` require the acting `staff_id`.
   The old `shift/start` and `shift/end` routes are removed.
-- **Migration:** `supabase/migrations/20261208_central_market.sql` (**not applied**).
+- **Migration:** `supabase/migrations/20261208_central_market.sql` (applied on XCMS).
   Every write goes through the `cm_` SQL functions (`cm_open_shift`,
   `cm_handover`, `cm_leave_shift`, `cm_apply_counts`, `cm_record_sale`,
   `cm_void_sale`, `cm_refill`, `cm_admin_adjust`, `cm_confirm_opening`), each one
@@ -1068,22 +1069,50 @@ bonuses and products-sold never read CM data, and CM never reads event data.
 - **One open shift at a time** on the kiosk. A shift has one **owner** and any
   number of **helpers** (`cm_shift_staff`, role `owner` or `helper`). Every sale,
   void, refill and count is stamped with the PT who did it.
-- **Weekend overlap (about 2 hours):** the outgoing and incoming PT are both on
-  the device. The handover runs when the incoming PT arrives: the outgoing PT
-  does the blind DISPLAY count and the cash count; the incoming PT agrees or flags
-  SKUs. Flagged SKUs are recounted by **both** PTs (incoming = `count_a`, outgoing
-  = `count_b`; they must match, and the agreed count is stored). This closes the
-  outgoing shift and opens the new one, with the float = counted cash.
-  - The outgoing PT may stay on as a **helper** (`keep_helper`). They keep
-    working on the new shift under their own PIN.
-  - A helper leaves with **Log out** and no count (`cm_leave_shift`). The owner
-    cannot log out while they own the open shift.
-- **Weekday, no overlap:** the same handover, with a single PT. Count → agree
-  → start. The outgoing PT must sign in on the device to count.
-- **First shift of the day:** `shift/open` with the opening float (no previous
-  handover). Refused if a shift is already open.
-- **Last shift of the day:** the handover with no incoming PT (`incoming_staff_id`
-  null). BACK is counted too.
+- **Handover (QR + spot check).** Only the **owner** of the open shift can hand over.
+  The outgoing PT counts on their own till: DISPLAY (each row pre-filled with its PAR,
+  edited to the real count), cash by note and coin, and the card terminal total. They
+  choose **Stay as helper** or **Log out**, then tap **Hand over**. Nothing closes yet.
+  - The till shows a **QR code** (`/cm/handover/<token>`) and a **6-character short code**.
+    The code is single use and expires after `cm_handover_token_minutes` (default 10). Only
+    the token's hash is stored. Tapping Hand over again replaces an open code; **Cancel
+    handover** voids it.
+  - The incoming PT opens the QR on their own phone (or types the short code on the sign-in
+    screen, "Taking over a shift? Enter the code"), picks their name and signs in with their
+    **own PIN**, then counts a spot-check set of SKUs **blind**: names and photos only, no
+    quantities and no expected figure. The set is `cm_handover_spot_skus` SKUs (default 5):
+    the SKUs where the outgoing count differs most from the system's expected DISPLAY are always
+    included, the rest are random, and the order is shuffled. The incoming PT also enters cash: by total (default) or
+    by denomination, per `cm_handover_cash_mode`.
+  - **Match** on every SKU and on the cash: the existing `cm_handover_cash()` runs unchanged.
+    The shift closes, the incoming PT owns the new shift, and the float is the counted cash.
+  - **Mismatch:** both PTs run **Recount together** for the mismatched SKUs (and the cash, if
+    it differed), each counting separately from blank fields. They must agree. If they still
+    differ, the same lines are recounted again. Agreement is re-checked in SQL, so the app
+    cannot complete a mismatch.
+  - While a handover is pending on a shift, sales, refills, voids, write-offs and exchanges
+    on that shift are refused (`CM:HANDOVER_PENDING`, shown as "A handover is in progress").
+    The code can be cancelled, expires, or completes. Once a PT has joined, each step
+    extends the expiry by the same minutes (sliding).
+  - **Sync:** Hand over first flushes the Sync list. It does not start while anything is still
+    waiting or needs attention ("X sales are still waiting to sync", with a button to the Sync
+    list). After a handover completes, is cancelled or expires, both phones run a full sync:
+    the Sync list, the shift state and the stock figures are refreshed at once. A queued item
+    refused with `HANDOVER_PENDING` stays pending (no attempt counted, never "needs attention")
+    and is sent by the next sync after the handover.
+  - The outgoing PT sees the closing result (variance and cash) after it completes, as they
+    always have. If they chose **Log out**, they are signed out after that result screen.
+  - A **helper** leaves with **Log out** and no count (`cm_leave_shift`). The owner cannot log
+    out while they own the open shift.
+- **First shift of the day:** `shift/open` with the opening float (no previous handover).
+  Refused if a shift is already open.
+- **End of day (no incoming PT):** the closing count through `shift/handover` as before.
+  No QR, no spot check. BACK is counted too. The route refuses `incoming_staff_id`,
+  flags and recounts and points the till to the QR handover.
+- **Admin view:** the shift detail "Handover" card and Test activity's "Test handovers" list
+  show who handed over and who received, the picked SKUs for each round with both PTs'
+  counts (differences shaded), the cash rounds, and whether a recount together happened
+  (`GET /api/admin/cm/handovers`).
 - **Variance** belongs to the shift that closed. The admin shift detail and the
   variance report list **every PT on the shift** (owner + helpers), and each of
   them carries that shift's variance. Summing rows across PTs double-counts a
@@ -1150,7 +1179,11 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   re-copies `cm_stock_zones` into the sandbox. Real data is not touched. The route
   is `POST /api/admin/cm/test/reset` with `{"confirm":"RESET TEST DATA"}`.
 - **Scenario tests (run on a fresh database after the migration):**
-  `supabase/tests/cm_handover_scenario.sql` (real handover path) and
+  `supabase/tests/cm_handover_qr_scenario.sql` (QR + spot-check handover: match, pending block,
+  one-time token, expiry, cancel, mismatch and two recounts, cash-only recount, write-off block,
+  test-mode isolation, mode mismatch, test reset; prints `CM HANDOVER QR SCENARIO PASSED`),
+  `supabase/tests/cm_handover_scenario.sql` (the earlier overlap handover, kept in the database;
+  not run for this change) and
   `supabase/tests/cm_test_mode_scenario.sql` (test mode isolation, mode guards,
   reset, go-live independence). Each prints a PASSED line on success.
 
@@ -1263,7 +1296,7 @@ Migration `20261209_cm_writeoffs_exchanges.sql` (**not applied**; apply after
   first tap on the counter, so an untouched count cannot send zero by accident.
 - **Saved:** the breakdown is sent with the count (`cash_breakdown`) to
   `/api/cm/shift/handover`, which calls `cm_handover_cash()` (migration
-  `20261214_cm_cash_breakdown.sql`, **not applied**). That function refuses the breakdown when
+  `20261214_cm_cash_breakdown.sql`, applied on XCMS). That function refuses the breakdown when
   its total is not `cash_counted` to the sen (`CM:CASH_MISMATCH`), or when a key is not one of
   the ten, or a count is not a whole number of 0 or more (`CM:CASH_BREAKDOWN_INVALID`). If it
   passes, it runs `cm_handover` unchanged and stores the breakdown on the closed shift
@@ -1290,32 +1323,26 @@ Migration `20261209_cm_writeoffs_exchanges.sql` (**not applied**; apply after
 
 ### Build status (read before relying on this)
 
-- **Done:** migration (not applied), SQL scenario test (`/home/pgtest/pg/test2.sql`
-  in the scratch Postgres, all checks pass), API routes above, shared transfer
-  check, admin shift members and variance attribution, `tsc` (no CM errors; 17
-  pre-existing errors remain), `next build` passes.
-- **Admin members:** the shifts list and the shift detail page show owner and
-  helpers with join and leave times, and the shifts CSV has a `members` column.
-- **PT screens:** the handover (`Handover.tsx`: sign-ins, blind outgoing count,
-  incoming agree/flag, blind recount, stay helper or log out, result), the
-  end-of-day count (queued offline), the refill list (below-par SKUs, top-up
-  target only), sell by in-stock flag, the first-shift start, and the home screen
-  are built. The handover needs a connection and is never queued.
-- **Open for the PR:** `lib/cm/pricing.ts` takes tiles typed with `left`; the POS
-  screens pass a placeholder. `lib/pos/catalog.ts` (event code, not edited here)
-  is the shared source of that type.
-- **Test mode:** built (see Test mode above). Its SQL scenario passes on a fresh
-  database; the PT and admin UI are not yet run in a browser.
-- **Cash by denomination, Sell barcode scanning, cash message:** built (draft PR). Migration
-  `20261214_cm_cash_breakdown.sql` is **not applied**. Pure rules pinned in
-  `scripts/test-cm-cash.ts`. `tsc` 17 pre-existing errors (none in CM files), `next build`
-  passes. The SQL wrapper is not run against a database yet, and no PT or admin screen has
-  been run in a browser.
-- **Not verified:** sign-in, sales, sync, handover and offline have not been run
-  against a live database or in a browser. Only the pure rules and the SQL
-  scenario have been checked.
-- **Known gaps:** No endpoint lists today's sales across phones, so the void list
-  shows only this phone's sales. `today.qr` is the day's total, not the shift's.
+- **Migrations on XCMS:** `20261208_central_market.sql`, `20261209_cm_writeoffs_exchanges.sql`
+  and `20261214_cm_cash_breakdown.sql` are applied (confirmed by the owner). Migration
+  **`20261215_cm_handover_qr.sql` is not applied**: it is reviewed and applied by the owner.
+  Its exact changes are listed in the pull request description.
+- **Verified here:** the QR handover SQL scenario (`supabase/tests/cm_handover_qr_scenario.sql`)
+  passes on a scratch Postgres 16 with the four migrations loaded; `scripts/test-cm.ts`,
+  `scripts/test-cm-handover.ts` and `scripts/test-cm-cash.ts` pass; `tsc` has the 17
+  pre-existing errors and none in CM files; `next build` passes.
+- **Not verified:** the till screens and the admin pages have not been run in a browser against
+  a live database. Sign-in, sales, sync and the handover have not been run on XCMS.
+- **Known gaps:** no endpoint lists today's sales across phones, so the void list shows only
+  this phone's sales. `today.qr` is the day's total, not the shift's. An outgoing PT whose
+  browser is closed mid-handover leaves the code pending until it expires (sales on that
+  shift stay paused until then); the admin cannot cancel a pending code from the admin
+  screens yet.
+- **Admin PIN hand-out:** after a PIN is set or reset, the "New PIN" box offers **Send on
+  WhatsApp** (`wa.me/<phone>?text=`, or the chat picker if the PT has no phone yet), **Copy
+  message** and **Copy PIN only**. The message is built on the admin's device from the PIN
+  just shown and is never stored, logged or sent to the server. The PT till-link message
+  (`till-link-card.tsx`) never contains a PIN. Phones are edited in the staff list.
 
 ### Money
 
@@ -1324,11 +1351,10 @@ Migration `20261209_cm_writeoffs_exchanges.sql` (**not applied**; apply after
 
 ### Go-live steps (once)
 
-1. Apply `20261208_central_market.sql` (apply only after review; it seeds CM's zones from
-   the current location total, all in BACK, with Display 0), then
-   `20261209_cm_writeoffs_exchanges.sql`, then `20261214_cm_cash_breakdown.sql` (adds
-   `cm_shifts.cash_breakdown` and `cm_handover_cash()`). Apply all three before the deploy
-   that has the cash count.
+1. Migrations `20261208`, `20261209` and `20261214` are already applied on XCMS. Before the
+   QR handover deploy, review and apply `20261215_cm_handover_qr.sql` (see the pull request for
+   its exact changes). It adds the handover tables and functions, the settings, and the test
+   reset step. Nothing in it touches products, `location_stock`, `stock_transfers` or Office stock.
 2. Settings → SKU list: confirm the list (add or remove SKUs).
 3. Settings → Par: default 6, adjust per SKU if needed.
 4. Settings → Default opening float.

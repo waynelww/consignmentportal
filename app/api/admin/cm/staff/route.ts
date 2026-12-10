@@ -61,6 +61,8 @@ const UpdateSchema = z.object({
   active: z.boolean().optional(),
   // Test PT: practises in the sandbox; their activity is kept out of every real report.
   is_test: z.boolean().optional(),
+  // Used for "Send on WhatsApp" on the PIN dialog. Empty clears it.
+  phone: z.string().trim().max(30).nullish(),
 })
 
 export async function PATCH(request: NextRequest) {
@@ -70,13 +72,14 @@ export async function PATCH(request: NextRequest) {
 
   const body = await readBody(request, UpdateSchema)
   if ('error' in body) return body.error
-  const { id, name, active, is_test } = body.data
-  if (name === undefined && active === undefined && is_test === undefined) return apiError('Nothing to change', 400)
+  const { id, name, active, is_test, phone } = body.data
+  if (name === undefined && active === undefined && is_test === undefined && phone === undefined) return apiError('Nothing to change', 400)
 
-  const patch: { name?: string; active?: boolean; is_test?: boolean } = {}
+  const patch: { name?: string; active?: boolean; is_test?: boolean; phone?: string | null } = {}
   if (name !== undefined) patch.name = name
   if (active !== undefined) patch.active = active
   if (is_test !== undefined) patch.is_test = is_test
+  if (phone !== undefined) patch.phone = phone || null
 
   const { data, error } = await db.from('cm_staff').update(patch).eq('id', id).select('id, name, phone, active, is_test').maybeSingle()
   if (error) return dbError(error)
