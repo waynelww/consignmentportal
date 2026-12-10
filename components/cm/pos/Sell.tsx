@@ -198,9 +198,9 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
         </div>
       </div>
 
-      <div className="p-3 grid grid-cols-2 gap-2.5">
+      <div className="p-3 grid grid-cols-3 sm:grid-cols-4 gap-2">
         {shown.length === 0 && (
-          <p className="col-span-2 text-center text-sm text-gray-400 py-10">
+          <p className="col-span-full text-center text-sm text-gray-400 py-10">
             {catalog.tiles.length ? 'Nothing matches' : 'Nothing on the Central Market list yet'}
           </p>
         )}
@@ -210,18 +210,17 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
           const n = splitName(t.name)
           return (
             <button key={t.id} disabled={greyed} onClick={() => add(t)}
-              className={cn('relative bg-white rounded-xl overflow-hidden text-left border border-gray-200 active:scale-[0.98] transition-transform', greyed && 'opacity-40 grayscale')}>
+              className={cn('relative min-h-11 bg-white rounded-xl overflow-hidden text-left border border-gray-200 active:scale-[0.98] transition-transform', greyed && 'opacity-40 grayscale')}>
               <TilePhoto url={t.image_url} className="aspect-square" />
               {inCart > 0 && (
-                <span className="absolute top-2 right-2 min-w-7 h-7 px-1.5 rounded-full bg-[#008060] text-white text-sm font-bold flex items-center justify-center shadow">{inCart}</span>
+                <span className="absolute top-1.5 right-1.5 min-w-6 h-6 px-1 rounded-full bg-[#008060] text-white text-xs font-bold flex items-center justify-center shadow ring-2 ring-white">{inCart}</span>
               )}
-              <div className="p-2.5">
-                <p className="text-[13px] font-semibold text-gray-900 leading-tight line-clamp-2">{n.title}</p>
-                {n.series && <p className="text-[11px] text-gray-400 truncate">{n.series}</p>}
-                <p className="text-[11px] text-gray-400 font-mono truncate">{t.sku}</p>
-                <div className="flex items-baseline justify-between mt-1 gap-1">
-                  <span className="text-sm font-bold text-gray-900 tabular-nums">{t.price === 0 ? 'FREE' : rm(t.price)}</span>
-                  {greyed && <span className="text-[11px] font-medium text-red-500">Not on display</span>}
+              <div className="p-1.5">
+                <p className="text-xs font-semibold text-gray-900 leading-tight line-clamp-2">{n.title}</p>
+                <p className="text-xs text-gray-400 font-mono truncate">{t.sku}</p>
+                <div className="flex items-baseline justify-between mt-0.5 gap-1 min-w-0">
+                  <span className="text-xs font-semibold text-gray-900 tabular-nums truncate">{t.price === 0 ? 'FREE' : rm(t.price)}</span>
+                  {greyed && <span className="text-[10px] font-medium text-red-500 truncate">Not on display</span>}
                 </div>
               </div>
             </button>
