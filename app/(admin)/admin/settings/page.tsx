@@ -140,13 +140,20 @@ export default function SettingsPage() {
       const res = await fetch('/api/admin/users', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: newUserEmail, full_name: newUserName, role: newUserRole }),
+        body: JSON.stringify({
+          email: newUserEmail,
+          full_name: newUserName,
+          role: newUserRole,
+          site_url: window.location.origin,
+        }),
       })
       if (!res.ok) {
         const err = await res.json()
         toast.error(err.error || 'Failed to add user')
       } else {
-        toast.success('Admin user created')
+        toast.success('Admin user created', {
+          description: 'Invite sent. They set their own password from the email.',
+        })
         setAddUserOpen(false)
         setNewUserEmail('')
         setNewUserName('')

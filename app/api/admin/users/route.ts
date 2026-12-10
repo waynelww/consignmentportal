@@ -6,6 +6,10 @@ const CreateUserSchema = z.object({
   email: z.string().trim().email(),
   full_name: z.string().trim().min(1).max(200),
   role: z.enum(['super_admin', 'ops_manager']),
+  // The browser's origin (window.location.origin), the same source the
+  // forgot-password flow uses. Only its origin is kept, so the invite
+  // always lands on this site's /reset-password page.
+  site_url: z.string().trim().url(),
 })
 
 // Creates a new admin account and emails them a Supabase-hosted invite
@@ -30,11 +34,14 @@ export async function POST(request: NextRequest) {
   if (!parsed.success) {
     return Response.json({ error: 'Validation error', details: parsed.error.flatten() }, { status: 400 })
   }
-  const { email, full_name, role } = parsed.data
+  const { email, full_name, role, site_url } = parsed.data
 
   const svc = await createServiceClient()
 
-  const { data: invited, error: inviteErr } = await svc.auth.admin.inviteUserByEmail(email)
+  // Send the invite to the set-password page (same page as the forgot-password
+  // flow), not the site root, so the invitee sets a password before signing in.
+  const redirectTo = `${new URL(site_url).origin}/reset-password`
+  const { data: invited, error: inviteErr } = await svc.auth.admin.inviteUserByEmail(email, { redirectTo })
   if (inviteErr || !invited.user) {
     return Response.json({ error: inviteErr?.message ?? 'Failed to invite user' }, { status: 500 })
   }
