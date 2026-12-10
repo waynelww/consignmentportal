@@ -1094,6 +1094,12 @@ bonuses and products-sold never read CM data, and CM never reads event data.
     on that shift are refused (`CM:HANDOVER_PENDING`, shown as "A handover is in progress").
     The code can be cancelled, expires, or completes. Once a PT has joined, each step
     extends the expiry by the same minutes (sliding).
+  - **Sync:** Hand over first flushes the Sync list. It does not start while anything is still
+    waiting or needs attention ("X sales are still waiting to sync", with a button to the Sync
+    list). After a handover completes, is cancelled or expires, both phones run a full sync:
+    the Sync list, the shift state and the stock figures are refreshed at once. A queued item
+    refused with `HANDOVER_PENDING` stays pending (no attempt counted, never "needs attention")
+    and is sent by the next sync after the handover.
   - The outgoing PT sees the closing result (variance and cash) after it completes, as they
     always have. If they chose **Log out**, they are signed out after that result screen.
   - A **helper** leaves with **Log out** and no count (`cm_leave_shift`). The owner cannot log

@@ -154,9 +154,11 @@ export function CmApp({ handoverToken }: { handoverToken?: string } = {}) {
             started={handover}
             onStarted={setHandover}
             onBack={home}
+            onSync={s.syncFull}
+            onOpenQueue={() => setQueueOpen(true)}
             onDone={async (res, logoutStaffId) => {
               setHandover(null)
-              await s.refreshState()
+              await s.syncFull()
               if (res) {
                 // The result shows first; a PT who chose to log out is signed out after it.
                 setLogoutAfterResult(logoutStaffId)
@@ -223,10 +225,11 @@ export function CmApp({ handoverToken }: { handoverToken?: string } = {}) {
               onSignIn={s.signIn}
               onDone={async () => {
                 setPending(null)
-                await s.refreshState()
+                await s.syncFull()
                 setScreen('home')
               }}
               onCancel={() => setPending(null)}
+              onSync={s.syncFull}
             />
           ) : !s.me && codeEntry ? (
             <HandoverCodeEntry

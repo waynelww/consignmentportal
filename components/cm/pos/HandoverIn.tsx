@@ -42,13 +42,15 @@ export function HandoverCodeEntry({ onBack, onContinue }: { onBack: () => void; 
   )
 }
 
-export function HandoverIn({ pending, staffList, onSignIn, onDone, onCancel }: {
+export function HandoverIn({ pending, staffList, onSignIn, onDone, onCancel, onSync }: {
   pending: PendingJoin
   staffList: CmStaff[]
   onSignIn: (staffId: string, pin: string) => Promise<string | null>
   /** The shift is yours now (or you chose to leave). */
   onDone: () => Promise<void>
   onCancel: () => void
+  /** Full sync: refreshes the stock figures and the Sync list. */
+  onSync: () => Promise<unknown>
 }) {
   const [picked, setPicked] = useState<CmStaff | null>(null)
   const [who, setWho] = useState<CmStaff | null>(null)
@@ -70,7 +72,7 @@ export function HandoverIn({ pending, staffList, onSignIn, onDone, onCancel }: {
     return null
   }
 
-  if (view && who) return <Counting view={view} who={who} onView={setView} onDone={onDone} onCancel={onCancel} />
+  if (view && who) return <Counting view={view} who={who} onView={setView} onDone={onDone} onCancel={onCancel} onSync={onSync} />
 
   if (joining) return <Centered><p className="text-sm text-gray-500">Joining the handover…</p></Centered>
 
@@ -114,12 +116,13 @@ export function HandoverIn({ pending, staffList, onSignIn, onDone, onCancel }: {
   )
 }
 
-function Counting({ view, who, onView, onDone, onCancel }: {
+function Counting({ view, who, onView, onDone, onCancel, onSync }: {
   view: IncomingView
   who: CmStaff
   onView: (v: IncomingView) => void
   onDone: () => Promise<void>
   onCancel: () => void
+  onSync: () => Promise<unknown>
 }) {
   const [counts, setCounts] = useState<Record<string, string>>({})
   const [cashBreakdown, setCashBreakdown] = useState<CashBreakdown>(() => emptyBreakdown())
@@ -135,6 +138,12 @@ function Counting({ view, who, onView, onDone, onCancel }: {
     setCashTotalText('')
     setError(null)
   }, [view.round])
+
+  // The handover ended without you (cancelled or expired): refresh the stock figures and the Sync list once.
+  const ended = view.state === 'cancelled' || view.state === 'expired'
+  useEffect(() => {
+    if (ended) void onSync()
+  }, [ended, onSync])
 
   // Once you have sent your count, wait for the outgoing PT. Their side decides the round.
   useEffect(() => {

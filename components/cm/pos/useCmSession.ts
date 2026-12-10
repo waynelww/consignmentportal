@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { NET_EVENT, cmCall } from '@/lib/cm/client-api'
 import { cachePut, cacheGet, photoAll, photoPut, queueAll, salesAll, salesDelete, salesPut, type CachedValues } from '@/lib/cm/offline-queue'
-import { applySuccess, enqueue, flushQueue, newId, requeue, sendItem, QUEUE_EVENT } from '@/lib/cm/sync'
+import { applySuccess, enqueue, flushQueue, newId, requeue, sendItem, QUEUE_EVENT, type FlushResult } from '@/lib/cm/sync'
 import { formatRm, fromSen, toSen } from '@/lib/cm/money'
 import type { CashBreakdown } from '@/lib/cm/cash-count'
 import type {
@@ -119,6 +119,29 @@ export function useCmSession() {
       setLastResult((await cacheGet<LastResult>('lastResult')) ?? null)
       await refreshState()
       await refreshCatalog()
+    }
+  }, [refreshQueue, refreshSales, refreshState, refreshCatalog, setNet])
+
+  /**
+   * Full sync, used around a handover: flush the Sync list, then refresh the shift state and
+   * the catalogue (the stock figures) whether or not anything was sent. Reports what is still
+   * waiting or needs attention, so a handover can refuse to start.
+   */
+  const syncFull = useCallback(async (): Promise<{ result: FlushResult; waiting: number; attention: number }> => {
+    const res = await flushQueue()
+    await refreshQueue()
+    await refreshSales()
+    setNeedSignIn(res.result === 'signin')
+    if (res.result === 'network') setNet(false)
+    if (res.result !== 'network' && res.result !== 'signin') {
+      await refreshState()
+      await refreshCatalog()
+    }
+    const items = await queueAll()
+    return {
+      result: res.result,
+      waiting: items.filter((i) => i.status === 'pending').length,
+      attention: items.filter((i) => i.status === 'needs_attention').length,
     }
   }, [refreshQueue, refreshSales, refreshState, refreshCatalog, setNet])
 
@@ -420,7 +443,7 @@ export function useCmSession() {
     booted, online: netUp, me, state, catalog, staffList, queue, sales, lastResult, photos, needSignIn,
     today, openShift: state?.open_shift ?? null, waiting, attention,
     signIn, signOut, logoutPt, refreshStaff, recordSale, submitRefill, submitVoid, submitWriteoff, submitExchange, submitEnd, startShift, refreshState,
-    retryItem, dismissLastResult, syncNow,
+    retryItem, dismissLastResult, syncNow, syncFull,
   }
 }
 

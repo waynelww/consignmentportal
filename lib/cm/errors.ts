@@ -3,6 +3,14 @@
 
 type Mapper = { status: number; message: (detail: string[]) => string }
 
+/** Shown for a sale, refill, void, write-off or exchange refused while a handover is pending. */
+export const HANDOVER_PENDING_MESSAGE = 'A handover is in progress. Sales and stock changes are paused until it is finished or cancelled.'
+
+/** True for the refusal a queued item gets while a handover is pending: keep it, never park it. */
+export function isHandoverPendingRefusal(status: number, message: string): boolean {
+  return status === 409 && message === HANDOVER_PENDING_MESSAGE
+}
+
 const MAP: Record<string, Mapper> = {
   NOT_LIVE: { status: 409, message: () => 'Central Market is not live yet: the go-live opening count has not been confirmed.' },
   NO_OPEN_SHIFT: { status: 409, message: () => 'There is no open shift for you. Start or resume your shift first.' },
@@ -56,7 +64,7 @@ const MAP: Record<string, Mapper> = {
   EXCHANGE_SAME_SKU: { status: 400, message: () => 'Give a different colour or length, not the same SKU.' },
   MODE_MISMATCH: { status: 409, message: () => 'That shift belongs to the other mode (real or test). Sign in as a PT in the same mode.' },
   // QR + spot-check handover. PT-safe: no stock figures, and no hint of which SKU was picked.
-  HANDOVER_PENDING: { status: 409, message: () => 'A handover is in progress. Sales and stock changes are paused until it is finished or cancelled.' },
+  HANDOVER_PENDING: { status: 409, message: () => HANDOVER_PENDING_MESSAGE },
   HANDOVER_NOT_FOUND: { status: 404, message: () => 'That handover code was not found. Check the code, or ask the outgoing PT to show it again.' },
   HANDOVER_USED: { status: 409, message: () => 'That handover code has already been used.' },
   HANDOVER_CANCELLED: { status: 409, message: () => 'That handover was cancelled. Ask the outgoing PT for a new code.' },

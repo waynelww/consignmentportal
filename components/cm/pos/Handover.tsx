@@ -16,6 +16,7 @@ import { toast } from 'sonner'
 import type { CmState, EndResponse, PtZone } from '@/lib/cm/client-types'
 import type { OutgoingStatus } from '@/lib/cm/handover-view'
 import { cancelHandover, handoverStatus, recountSubmit, startHandover, type StartedHandover } from '@/lib/cm/handover-client'
+import type { FlushResult } from '@/lib/cm/sync'
 import { breakdownSen, emptyBreakdown, type CashBreakdown } from '@/lib/cm/cash-count'
 import { fromSen } from '@/lib/cm/money'
 import { cn } from '@/lib/utils'
@@ -30,7 +31,7 @@ export type LocalHandover = StartedHandover & { keep_helper: boolean }
 
 const POLL_MS = 3000
 
-export function Handover({ state, shift, zones, online, started, onStarted, onBack, onDone }: {
+export function Handover({ state, shift, zones, online, started, onStarted, onBack, onDone, onSync, onOpenQueue }: {
   state: CmState
   shift: Shift
   zones: PtZone[]
@@ -38,6 +39,9 @@ export function Handover({ state, shift, zones, online, started, onStarted, onBa
   started: LocalHandover | null
   onStarted: (h: LocalHandover | null) => void
   onBack: () => void
+  /** Full sync (flush the Sync list, refresh state and stock). Used before, after and on expiry. */
+  onSync: () => Promise<{ result: FlushResult; waiting: number; attention: number }>
+  onOpenQueue: () => void
   /** Called once the handover completes. `logoutStaffId` is set when the outgoing PT chose to log out. */
   onDone: (res: EndResponse | null, logoutStaffId: string | null) => Promise<void>
 }) {
@@ -49,6 +53,8 @@ export function Handover({ state, shift, zones, online, started, onStarted, onBa
   const [keepHelper, setKeepHelper] = useState<boolean | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Set when the Sync list still has items: the handover does not start until it is empty.
+  const [blocked, setBlocked] = useState<number | null>(null)
   const [status, setStatus] = useState<OutgoingStatus | null>(null)
   const [recountCounts, setRecountCounts] = useState<Record<string, string>>({})
   const [recountCash, setRecountCash] = useState<CashBreakdown>(() => emptyBreakdown())
@@ -78,6 +84,19 @@ export function Handover({ state, shift, zones, online, started, onStarted, onBa
     if (busy || !countsReady || !online || card === null || keepHelper === null) return
     setBusy(true)
     setError(null)
+    setBlocked(null)
+    // Flush first: the handover must not close the shift with sales still on this phone.
+    const sync = await onSync()
+    if (sync.result === 'network' || sync.result === 'signin') {
+      setBusy(false)
+      setError('Handover needs a connection. Try again when online.')
+      return
+    }
+    if (sync.waiting + sync.attention > 0) {
+      setBusy(false)
+      setBlocked(sync.waiting + sync.attention)
+      return
+    }
     const r = await startHandover({
       shift_id: shift.id,
       outgoing_staff_id: shift.staff_id,
@@ -105,6 +124,7 @@ export function Handover({ state, shift, zones, online, started, onStarted, onBa
     setStatus(null)
     setStage('count')
     toast.success('Handover cancelled. Sales are open again.')
+    await onSync()
   }
 
   async function finish(s: OutgoingStatus) {
@@ -147,6 +167,7 @@ export function Handover({ state, shift, zones, online, started, onStarted, onBa
         setStatus(null)
         setStage('count')
         toast.error(s.state === 'expired' ? 'The handover code expired. Start a new handover.' : 'The handover was cancelled.')
+        void onSync()
         return
       }
       if (s.state === 'recount' && stage !== 'recount') setStage('recount')
@@ -178,6 +199,12 @@ export function Handover({ state, shift, zones, online, started, onStarted, onBa
         <div className="p-3 space-y-3 pb-40">
           {!online && <Banner tone="warn">Handover needs a connection. Try again when online.</Banner>}
           {error && <Banner tone="bad">{error}</Banner>}
+          {blocked !== null && (
+            <Banner tone="bad">
+              {blocked} sales are still waiting to sync. Connect and try again, or open the Sync list.{' '}
+              <button type="button" onClick={onOpenQueue} className="font-semibold underline">Open Sync list</button>
+            </Banner>
+          )}
           <Banner tone="info">{shift.staff_name} counts. DISPLAY starts at the par on each hanger; change it to the real count.</Banner>
           {zones.length === 0 && <Banner tone="warn">No SKUs on the Central Market list. Ask an admin.</Banner>}
 

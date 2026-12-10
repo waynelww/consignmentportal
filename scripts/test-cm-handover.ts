@@ -12,6 +12,9 @@ import {
 import { hashHandoverToken, isHandoverTokenShape, newHandoverToken, newShortCode } from '../lib/cm/handover-token'
 import { handoverLines, incomingView, outgoingStatus } from '../lib/cm/handover-view'
 import { buildPinMessage, whatsappDigits, whatsappPinUrl, TILL_URL } from '../lib/cm/pin-message'
+import { HANDOVER_PENDING_MESSAGE, cmDbError, isHandoverPendingRefusal } from '../lib/cm/errors'
+import { refusalKind, sendItem } from '../lib/cm/sync'
+import type { SalePayload } from '../lib/cm/client-types'
 
 const root = join(__dirname, '..')
 let passed = 0
@@ -237,4 +240,40 @@ const lcg = (seed: number) => {
   ok('handover-rules has no Node imports (safe in the till bundle)')
 }
 
-console.log(`\n${passed} CM handover checks passed`)
+// ── Sync: a pending handover pauses a queued item, it is never parked ────────
+// Runs the real sendItem path with fetch stubbed, so the classification is the one the queue uses.
+const sendChecks = async () => {
+  const realFetch = globalThis.fetch
+  const answer = (status: number, error: string) => {
+    globalThis.fetch = (async () => new Response(JSON.stringify({ error }), { status, headers: { 'Content-Type': 'application/json' } })) as typeof fetch
+  }
+  const sale = { client_id: 'c1', shift_id: 's1', staff_id: 'p1', payment: 'cash', lines: [], discount_id: null, offline: true } as unknown as SalePayload
+  try {
+    assert.deepEqual(cmDbError('CM:HANDOVER_PENDING:'), { status: 409, error: HANDOVER_PENDING_MESSAGE }, 'the server message is the shared constant')
+    assert.equal(isHandoverPendingRefusal(409, HANDOVER_PENDING_MESSAGE), true)
+    assert.equal(isHandoverPendingRefusal(409, 'Another PT has already taken this handover.'), false)
+    assert.equal(refusalKind(401, HANDOVER_PENDING_MESSAGE), 'signin', 'sign-in comes first')
+    assert.equal(refusalKind(503, 'x'), 'retry'); assert.equal(refusalKind(429, 'x'), 'retry'); assert.equal(refusalKind(408, 'x'), 'retry')
+    assert.equal(refusalKind(400, 'Counts must be 0 or more.'), 'refused')
+
+    answer(409, HANDOVER_PENDING_MESSAGE)
+    const paused = await sendItem('sale', sale)
+    assert.equal(paused.ok, false)
+    assert.equal(paused.ok ? '' : paused.reason, 'paused', 'a pending handover pauses the sale (not refused, not needs_attention)')
+
+    answer(409, 'That sale is already voided.')
+    const refused = await sendItem('sale', sale)
+    assert.equal(refused.ok ? '' : refused.reason, 'refused', 'other 409s are still refusals')
+
+    answer(503, 'Server error (503). Try again.')
+    const retry = await sendItem('sale', sale)
+    assert.equal(retry.ok ? '' : retry.reason, 'retry')
+    ok('sync: a 409 HANDOVER_PENDING pauses the item (never needs_attention); other refusals unchanged')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+}
+
+sendChecks()
+  .then(() => console.log(`\n${passed} CM handover checks passed`))
+  .catch((err) => { console.error(err); process.exit(1) })
