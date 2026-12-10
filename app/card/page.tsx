@@ -24,7 +24,7 @@ export default async function CardPage({ searchParams }: { searchParams: Promise
     .then(({ error }) => { if (error) console.error('[crm scan log]', error.message) }, (err) => console.error('[crm scan log]', err))
 
   const { data: stores } = await db
-    .from('crm_stores').select('id, name').eq('active', true).order('sort').order('name')
+    .from('crm_stores').select('id, name, type').eq('active', true).order('sort').order('name')
 
-  return <CardRegister stores={(stores ?? []) as { id: string; name: string }[]} src={src} />
+  return <CardRegister stores={(stores ?? []) as { id: string; name: string; type: 'official' | 'consignment' | 'pop_up' | 'gym' }[]} src={src} />
 }
