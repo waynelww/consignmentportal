@@ -3,7 +3,7 @@
 // Shift and variance tables shared by the real Shifts / Variance pages and the Test activity page.
 // Pure presentation: each caller loads its own rows (with or without ?scope=test).
 import Link from 'next/link'
-import { Badge, TABLE_WRAP, TD, TH, fmtDay, fmtTime, rm, signed } from './ui'
+import { Badge, Card, Empty, ErrorBanner, TABLE_WRAP, TD, TH, fmtDay, fmtTime, rm, signed, useCmData } from './ui'
 
 export interface ShiftRow {
   id: string; business_day: string; pt_name: string; started_at: string; ended_at: string | null; status: 'open' | 'closed'
@@ -126,6 +126,95 @@ export function SkuVarianceTable({ rows }: { rows: SkuRow[] }) {
           ))}
         </tbody>
       </table>
+    </div>
+  )
+}
+
+// ─── Handovers (QR + spot check) ─────────────────────────────────────────────
+
+export interface HandoverLineRow { product_id: string; sku: string; name: string; incoming: number | null; outgoing: number | null }
+export interface HandoverRound {
+  round: number; kind: 'spot' | 'recount'; result: 'open' | 'match' | 'mismatch'; cash_recount: boolean; decided_at: string | null
+  lines: HandoverLineRow[]; incoming_cash_sen: number | null; outgoing_cash_sen: number | null
+}
+export interface HandoverRow {
+  id: string; shift_id: string; new_shift_id: string | null; is_test: boolean
+  status: 'open' | 'completed' | 'cancelled' | 'expired'
+  outgoing_name: string; incoming_name: string | null; created_at: string; used_at: string | null
+  /** True when the spot check did not match and a recount together round was opened. */
+  recounted: boolean; rounds: HandoverRound[]
+}
+
+const HANDOVER_STATUS: Record<HandoverRow['status'], { label: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' }> = {
+  completed: { label: 'Completed', tone: 'ok' },
+  open: { label: 'Waiting', tone: 'warn' },
+  cancelled: { label: 'Cancelled', tone: 'neutral' },
+  expired: { label: 'Expired', tone: 'bad' },
+}
+
+const cashRm = (sen: number | null) => (sen === null ? '—' : rm(sen / 100))
+
+/** Every handover on a shift (or on the test scope): who handed over and who received, each round's SKUs and counts. */
+export function HandoverCard({ url, title, empty }: { url: string; title: string; empty: string }) {
+  const { data, error, loading } = useCmData<{ handovers: HandoverRow[] }>(url)
+  return (
+    <Card title={title}>
+      <ErrorBanner message={error} />
+      {loading && !data ? <div className="h-24 bg-gray-100 animate-pulse rounded-lg" /> :
+        !data || data.handovers.length === 0 ? <Empty>{empty}</Empty> : (
+          <div className="space-y-4">
+            {data.handovers.map((h) => <HandoverBlock key={h.id} h={h} />)}
+          </div>
+        )}
+    </Card>
+  )
+}
+
+function HandoverBlock({ h }: { h: HandoverRow }) {
+  const st = HANDOVER_STATUS[h.status]
+  return (
+    <div className="rounded-lg border border-gray-200 p-4 space-y-3">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="font-semibold text-gray-900">{h.outgoing_name}</span>
+        <span className="text-gray-500">handed over to</span>
+        <span className="font-semibold text-gray-900">{h.incoming_name ?? 'nobody yet'}</span>
+        <Badge tone={st.tone}>{st.label}</Badge>
+        {h.status === 'completed' && <Badge tone={h.recounted ? 'warn' : 'ok'}>{h.recounted ? 'Recount together' : 'Matched first time'}</Badge>}
+        {h.is_test && <Badge tone="warn">Test</Badge>}
+        <span className="text-xs text-gray-400 ml-auto">{fmtTime(h.created_at)}</span>
+      </div>
+      {h.rounds.length === 0 && <p className="text-sm text-gray-500">No count rounds were saved.</p>}
+      {h.rounds.map((r) => <HandoverRoundTable key={r.round} r={r} />)}
+    </div>
+  )
+}
+
+function HandoverRoundTable({ r }: { r: HandoverRound }) {
+  const title = r.kind === 'spot' ? `Spot check (round ${r.round})` : `Recount together (round ${r.round})`
+  const result = r.result === 'match' ? 'Counts matched' : r.result === 'mismatch' ? 'Counts differed' : 'Open'
+  return (
+    <div className="space-y-2">
+      <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">{title} · {result}</p>
+      {r.lines.length > 0 && (
+        <div className={TABLE_WRAP}>
+          <table className="min-w-full divide-y divide-gray-100">
+            <thead className="bg-gray-50"><tr><th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>Incoming PT</th><th className={TH}>Outgoing PT</th></tr></thead>
+            <tbody className="divide-y divide-gray-100">
+              {r.lines.map((l) => (
+                <tr key={l.product_id} className={l.incoming !== l.outgoing ? 'bg-red-50' : undefined}>
+                  <td className={TD + ' font-medium'}>{l.sku}</td>
+                  <td className={TD}>{l.name}</td>
+                  <td className={TD + ' tabular-nums'}>{l.incoming ?? '—'}</td>
+                  <td className={TD + ' tabular-nums'}>{l.outgoing ?? '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {(r.kind === 'spot' || r.cash_recount) && (
+        <p className="text-sm text-gray-700">Cash: incoming {cashRm(r.incoming_cash_sen)} · outgoing {cashRm(r.outgoing_cash_sen)}</p>
+      )}
     </div>
   )
 }

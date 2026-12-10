@@ -14,7 +14,6 @@ import type {
   CmCartLine, CmCatalog, CmPayment, CmStaff, CmState, EndPayload, LastResult, QueueItem, QueueKind,
   QueuePayload, RefillPayload, SalePayload, SaleRecord, VoidPayload, WriteoffPayload, ExchangePayload,
 } from '@/lib/cm/client-types'
-import type { HandoverArgs } from './Handover'
 
 export type Outcome =
   | { state: 'done'; data: Record<string, unknown> }
@@ -351,38 +350,6 @@ export function useCmSession() {
     return out
   }, [state, submit, refreshState])
 
-  /**
-   * The handover with an incoming PT. Online only and never queued: the outgoing count,
-   * the incoming PT's flags and the recounts are one request. Waits for queued items first
-   * so the shift does not close with sales still on this phone.
-   */
-  const submitHandover = useCallback(async (args: HandoverArgs): Promise<Outcome> => {
-    const shift = state?.open_shift
-    if (!shift) return { state: 'refused', message: 'There is no open shift.' }
-    if (!netRef.current) return { state: 'refused', message: 'Handover needs a connection. Try again when online.' }
-    await syncNow()
-    if ((await queueAll()).some((q) => q.status === 'pending')) {
-      return { state: 'refused', message: 'Items from this phone are still waiting to sync. Wait for them, then hand over.' }
-    }
-    const payload: EndPayload = {
-      client_id: args.clientId, shift_id: shift.id, outgoing_staff_id: shift.staff_id,
-      incoming_staff_id: args.incomingStaffId, display: args.display, back: null,
-      cash_counted: args.cashCounted, cash_breakdown: args.cashBreakdown, card_terminal_total: args.cardTotal,
-      flags: args.flags, recounts: args.recounts, keep_helper: args.keepHelper,
-    }
-    const r = await cmCall<Record<string, unknown>>('/api/cm/shift/handover', { method: 'POST', timeoutMs: 30000, body: payload })
-    if (!r.ok) {
-      if (r.network) {
-        setNet(false)
-        return { state: 'refused', message: 'Handover needs a connection. Try again when online.' }
-      }
-      return { state: 'refused', message: r.error }
-    }
-    await applySuccess('end_shift', payload, r.data).catch(() => undefined)
-    await refreshState()
-    return { state: 'done', data: r.data }
-  }, [state, syncNow, refreshState, setNet])
-
   /** Opens the FIRST shift of the day only. Later shifts start through the handover. */
   const startShift = useCallback(async (body: {
     client_id: string; opening_float: number
@@ -452,7 +419,7 @@ export function useCmSession() {
   return {
     booted, online: netUp, me, state, catalog, staffList, queue, sales, lastResult, photos, needSignIn,
     today, openShift: state?.open_shift ?? null, waiting, attention,
-    signIn, signOut, logoutPt, refreshStaff, recordSale, submitRefill, submitVoid, submitWriteoff, submitExchange, submitEnd, submitHandover, startShift,
+    signIn, signOut, logoutPt, refreshStaff, recordSale, submitRefill, submitVoid, submitWriteoff, submitExchange, submitEnd, startShift, refreshState,
     retryItem, dismissLastResult, syncNow,
   }
 }

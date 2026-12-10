@@ -14,6 +14,7 @@ import { ptTiles, ptZones, ptBelowPar, ptHandover } from '../lib/cm/pt-view'
 import type { CmZone } from '../lib/cm/catalog'
 import { exchangeProblem, flagByShift, isCmSock, totalsBy, cmPhotoPath, writeoffReasonLabel } from '../lib/cm/writeoffs'
 import { colourName, isSinglePairSock, pickReturnable, returnGroup } from '../lib/cm/returnable'
+import { handoverInfo, handoverLines, incomingView, outgoingStatus } from '../lib/cm/handover-view'
 
 let passed = 0
 const ok = (label: string) => { passed++; console.log(`ok  ${label}`) }
@@ -179,7 +180,31 @@ const tiles = buildPosProducts([
     'below par lists the SKU and its top-up target, not the stock on hand')
   assert.equal(leaks(ptBelowPar(zones).map(({ par: _p, ...r }) => r)).length, 0)
   assert.deepEqual(ptHandover({ shift_id: 's1', ended_at: 'e' }), { shift_id: 's1', ended_at: 'e' })
+  // QR + spot-check handover responses: every PT-facing shape, with a full sample, must be free of quantities.
+  const hLines = handoverLines(
+    [
+      { product_id: 'id-A19', sku: 'A19', name: 'Plain Series - Red', category: 'ankle', image_url: null },
+      { product_id: 'id-A18', sku: 'A18', name: 'Plain Series - Grey', category: 'ankle', image_url: 'https://x/a.jpg' },
+    ],
+    ['id-A19', 'id-A18'],
+  )
+  const hInfo = handoverInfo({ state: 'waiting', is_test: false, outgoing_name: 'Aina', expires_at: 'e' })
+  const hIncoming = incomingView({
+    handover_id: 'h1', state: 'checking', is_test: false, outgoing_name: 'Aina', expires_at: 'e', round: 1, kind: 'spot',
+    cash_mode: 'denominations', cash_required: true, lines: hLines, you_submitted: false,
+  })
+  const hOutgoing = outgoingStatus({
+    handover_id: 'h1', state: 'recount', is_test: false, expires_at: 'e', round: 2, kind: 'recount', incoming_name: 'Ben',
+    recount: { lines: hLines, cash_required: false, you_submitted: true, they_submitted: false },
+    handed_over_to: null, result: null,
+  })
+  const hShapes = { info: hInfo, incoming: hIncoming, outgoing: hOutgoing }
+  assert.deepEqual(leaks(hShapes), [], 'handover info, incoming and outgoing responses carry no quantity fields')
+  assert.deepEqual(hIncoming.lines.map((l) => l.sku), ['A18', 'A19'], 'picked lines are sorted by SKU for the PT')
+  assert.equal(Object.keys(hIncoming.lines[0]).some((k) => FORBIDDEN.has(k)), false, 'a line carries SKU, name and photo only')
+  assert.equal(JSON.stringify(hShapes).includes('"expected"'), false, 'no expected count anywhere in a handover response')
   ok('PT catalog, below-par list and handover carry no DISPLAY/BACK/expected quantities')
+  ok('handover info, incoming and outgoing responses carry no quantity fields')
 }
 
 // ── Damaged-sock write-offs and online exchanges (not sales) ──

@@ -12,20 +12,27 @@ import { Sell, EMPTY_CART, type CartState } from './Sell'
 import { Refill } from './Refill'
 import { EndShift } from './EndShift'
 import { StartShift } from './StartShift'
-import { Handover } from './Handover'
+import { Handover, type LocalHandover } from './Handover'
+import { HandoverIn, HandoverCodeEntry, type PendingJoin } from './HandoverIn'
 import { Void } from './Void'
 import { Writeoff } from './Writeoff'
 import { Exchange } from './Exchange'
 import { Result } from './Result'
 import { QueueSheet } from './QueueSheet'
-import { Centered, PhotoContext, TestBanner, TestModeContext } from './ui'
+import { Banner, Centered, PhotoContext, TestBanner, TestModeContext } from './ui'
 
-export function CmApp() {
+export function CmApp({ handoverToken }: { handoverToken?: string } = {}) {
   const s = useCmSession()
   const [screen, setScreen] = useState<CmScreen>('home')
   const [cart, setCart] = useState<CartState>(EMPTY_CART)
   const [result, setResult] = useState<EndResponse | null>(null)
+  const [logoutAfterResult, setLogoutAfterResult] = useState<string | null>(null)
   const [queueOpen, setQueueOpen] = useState(false)
+  // Taking over a shift from another till: the QR link (token) or the typed code.
+  const [pending, setPending] = useState<PendingJoin | null>(handoverToken ? { token: handoverToken } : null)
+  const [codeEntry, setCodeEntry] = useState(false)
+  // A handover this phone started. Kept here, so leaving the screen does not lose the code.
+  const [handover, setHandover] = useState<LocalHandover | null>(null)
 
   if (!s.booted) return <Centered><p className="text-sm text-gray-400">Loading…</p></Centered>
 
@@ -55,6 +62,10 @@ export function CmApp() {
             onSignOut={async () => {
               if (cart.order.some((k) => (cart.counts[k] ?? 0) > 0)) {
                 toast.error('Finish or clear the cart before logging out')
+                return
+              }
+              if (handover) {
+                toast.error('A handover is in progress. Finish or cancel it before logging out.')
                 return
               }
               const err = await s.signOut()
@@ -139,13 +150,26 @@ export function CmApp() {
             state={s.state}
             shift={shift}
             zones={catalog.zones}
-            staffList={s.staffList}
             online={s.online}
+            started={handover}
+            onStarted={setHandover}
             onBack={home}
-            onSignIn={s.signIn}
-            onSubmit={s.submitHandover}
-            onLogout={s.logoutPt}
-            onResult={(res) => { setResult(res); setScreen('result') }}
+            onDone={async (res, logoutStaffId) => {
+              setHandover(null)
+              await s.refreshState()
+              if (res) {
+                // The result shows first; a PT who chose to log out is signed out after it.
+                setLogoutAfterResult(logoutStaffId)
+                setResult(res)
+                setScreen('result')
+                return
+              }
+              if (logoutStaffId) {
+                const err = await s.logoutPt(logoutStaffId)
+                if (err) toast.error(`Could not log out: ${err} Log out from Home when online.`)
+              }
+              home()
+            }}
           />
         )
 
@@ -164,19 +188,64 @@ export function CmApp() {
 
       case 'result':
         if (!result) return null
-        return <Result response={result} onDone={() => { setResult(null); home() }} />
+        return (
+          <Result
+            response={result}
+            onDone={() => {
+              setResult(null)
+              home()
+              const out = logoutAfterResult
+              setLogoutAfterResult(null)
+              if (out) {
+                void s.logoutPt(out).then((err) => {
+                  if (err) toast.error(`Could not log out: ${err} Log out from Home when online.`)
+                })
+              }
+            }}
+          />
+        )
     }
   }
 
   // Test mode: one banner over every signed-in screen (the device's PTs are all test PTs).
   const testMode = Boolean(s.me && s.state?.test_mode)
+  const handoverBanner = handover && s.me && screen !== 'handover' && screen !== 'result'
 
   return (
     <PhotoContext.Provider value={s.photos}>
       <TestModeContext.Provider value={testMode}>
         {testMode && <TestBanner />}
         <div className={testMode ? 'pt-12' : undefined}>
-          {s.me ? renderScreen() : (
+          {pending ? (
+            <HandoverIn
+              pending={pending}
+              staffList={s.staffList}
+              onSignIn={s.signIn}
+              onDone={async () => {
+                setPending(null)
+                await s.refreshState()
+                setScreen('home')
+              }}
+              onCancel={() => setPending(null)}
+            />
+          ) : !s.me && codeEntry ? (
+            <HandoverCodeEntry
+              onBack={() => setCodeEntry(false)}
+              onContinue={(code) => { setPending({ shortCode: code }); setCodeEntry(false) }}
+            />
+          ) : s.me ? (
+            <>
+              {handoverBanner && (
+                <div className="px-3 pt-3">
+                  <Banner tone="warn">
+                    A handover is in progress. Sales are paused until it is finished or cancelled.{' '}
+                    <button onClick={() => setScreen('handover')} className="font-semibold underline">Show the code</button>
+                  </Banner>
+                </div>
+              )}
+              {renderScreen()}
+            </>
+          ) : (
             <Login
               staff={s.staffList}
               online={s.online}
@@ -189,6 +258,7 @@ export function CmApp() {
                 return err
               }}
               onOpenQueue={() => setQueueOpen(true)}
+              onTakeOver={() => setCodeEntry(true)}
             />
           )}
         </div>
