@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { api, input, btn, btnLine, Banner, useAction } from './shared'
 
 export interface Point { id: string; name: string; type: 'official' | 'consignment' | 'pop_up' | 'gym'; active: boolean; sort: number }
@@ -12,11 +12,19 @@ export function PointsTab({ points, onChanged }: { points: Point[]; onChanged: (
   const [type, setType] = useState<Point['type']>('consignment')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
-  const { busy, error, notice, run, setError } = useAction()
+  const { busy, error, notice, run, setError, setNotice } = useAction()
+  const nameRef = useRef<HTMLInputElement>(null)
+
+  /** Empty name: say so in the banner and put the cursor in the name box. */
+  function needName() {
+    setNotice(null)
+    setError('Type a location name first.')
+    nameRef.current?.focus()
+  }
 
   async function add(e: React.FormEvent) {
     e.preventDefault()
-    if (!name.trim()) return
+    if (!name.trim()) { needName(); return }
     const ok = await run('add', () => api('/api/admin/crm/stores', { method: 'POST', body: { name: name.trim(), type } }), 'Location added.')
     if (ok !== undefined) { setName(''); onChanged() }
   }
@@ -42,15 +50,15 @@ export function PointsTab({ points, onChanged }: { points: Point[]; onChanged: (
 
   return (
     <div className="space-y-4 max-w-2xl">
-      {/* While a rename is open, its error shows beside that row instead of at the top. */}
-      <Banner error={editingId ? null : error} notice={notice} />
       <p className="text-sm text-gray-500">The locations where a customer can say they got the card. Only active ones are offered on /card. Retired ones keep their history. Renaming keeps the same location, so its members and history stay linked. The first seed copies active consignment stores from XCMS; later XCMS edits do not change this list.</p>
+      {/* Sits directly above the add form so the result is visible without scrolling. While a rename is open, its error shows beside that row instead. */}
+      <Banner error={editingId ? null : error} notice={notice} />
       <form onSubmit={add} className="flex flex-wrap gap-2">
-        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} placeholder="New location, e.g. Pasar Malam Jalan Ipoh" className={`${input} flex-1 min-w-[200px]`} />
+        <input ref={nameRef} value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !name.trim()) { e.preventDefault(); needName() } }} maxLength={60} placeholder="New location, e.g. Pasar Malam Jalan Ipoh" className={`${input} flex-1 min-w-[200px]`} />
         <select value={type} onChange={(e) => setType(e.target.value as Point['type'])} className={`${input} max-w-[160px]`}>
           {(Object.keys(TYPE_LABEL) as Point['type'][]).map((t) => <option key={t} value={t}>{TYPE_LABEL[t]}</option>)}
         </select>
-        <button disabled={busy === 'add'} className={btn}>Add</button>
+        <button disabled={busy === 'add' || !name.trim()} title={name.trim() ? undefined : 'Type a location name first'} className={btn}>Add</button>
       </form>
       <ul className="divide-y divide-gray-200 rounded-xl border border-gray-200 bg-white">
         {points.map((p) => (
