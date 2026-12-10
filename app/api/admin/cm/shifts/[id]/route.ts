@@ -179,6 +179,8 @@ export async function GET(
       first_of_day: shift.first_of_day,
       opening_float: shift.opening_float,
       handover: { agreed: shift.handover_flags.length === 0, flags: shift.handover_flags.length },
+      // The cash count by denomination (null before the breakdown existed, or on an open shift).
+      cash_breakdown: (s.cash_breakdown as Record<string, number> | null) ?? null,
     },
     summary: {
       sales_count: summary.sales_count,

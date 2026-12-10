@@ -4,9 +4,11 @@
 // the SKUs that are off, with likely-rung-wrong kept apart from missing and over.
 // Cash: expected against counted, with the difference to the sen. Each part has its own
 // WhatsApp share (no phone number: WhatsApp opens the chat picker).
+import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { buildShareText, whatsappUrl } from '@/lib/cm/share'
 import { fromSen, toSen } from '@/lib/cm/money'
+import { buildCashMessage } from '@/lib/cm/cash-count'
 import type { EndResponse } from '@/lib/cm/client-types'
 import { FullScreen, rm } from './ui'
 
@@ -42,6 +44,14 @@ export function Result({ response, onDone }: { response: EndResponse; onDone: ()
     cash: { expected: cashExpected, counted: cashCounted },
   })
   const cardDiff = fromSen(toSen(r.card_terminal_total) - toSen(r.card_expected))
+  // Built from the breakdown the server stored. Shown only when the server returned one.
+  const cashMessage = r.cash_breakdown && r.business_day
+    ? buildCashMessage({
+      kind: r.closed_day ? 'closing' : 'handover',
+      businessDay: r.business_day,
+      breakdown: r.cash_breakdown,
+    })
+    : null
 
   return (
     <FullScreen title="Shift result" onBack={onDone}>
@@ -87,6 +97,20 @@ export function Result({ response, onDone }: { response: EndResponse; onDone: ()
           </div>
           <ShareButton text={cashText} label="Share cash result to WhatsApp" />
         </section>
+
+        {cashMessage && (
+          <section className="bg-white rounded-xl border border-gray-200 p-4 space-y-3">
+            <h3 className="text-xs font-bold uppercase tracking-wide text-gray-500">Cash message</h3>
+            <pre className="whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 text-[13px] leading-relaxed font-sans text-gray-900">{cashMessage}</pre>
+            <div className="grid grid-cols-2 gap-2">
+              <CopyButton text={cashMessage} />
+              <a href={whatsappUrl(cashMessage)} target="_blank" rel="noopener noreferrer"
+                className="flex items-center justify-center h-12 rounded-xl bg-[#25D366] active:bg-[#1ebe5a] text-white font-semibold text-sm">
+                Send on WhatsApp
+              </a>
+            </div>
+          </section>
+        )}
       </div>
 
       <div className="fixed bottom-0 inset-x-0 z-40 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white border-t border-gray-200">
@@ -123,6 +147,20 @@ function Row({ label, value }: { label: string; value: string }) {
       <span className="text-gray-600">{label}</span>
       <span className="font-semibold tabular-nums">{value}</span>
     </div>
+  )
+}
+
+function CopyButton({ text }: { text: string }) {
+  return (
+    <button type="button"
+      onClick={() => {
+        navigator.clipboard.writeText(text)
+          .then(() => toast.success('Cash message copied'))
+          .catch(() => toast.error('Could not copy. Select the text and copy it.'))
+      }}
+      className="flex items-center justify-center h-12 rounded-xl bg-gray-900 active:bg-black text-white font-semibold text-sm">
+      Copy
+    </button>
   )
 }
 

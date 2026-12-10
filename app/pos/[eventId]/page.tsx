@@ -254,8 +254,8 @@ export default function EventPosPage() {
             onPick={(id) => { setDiscountId(id === discountId ? null : id); setDroppedNote(null) }} />
         </div>
       ) : (
-        <div className="p-3 grid grid-cols-2 gap-2.5">
-          {shown.length === 0 && <p className="col-span-2 text-center text-sm text-gray-400 py-10">{products.length ? 'Nothing matches' : 'No stock at this event yet'}</p>}
+        <div className="p-3 grid grid-cols-3 sm:grid-cols-4 gap-2">
+          {shown.length === 0 && <p className="col-span-full text-center text-sm text-gray-400 py-10">{products.length ? 'Nothing matches' : 'No stock at this event yet'}</p>}
           {shown.map((p) => {
             const left = remainingFor(p, cart, products)
             // Patches have no stock at events: never sold out, no "N left".
