@@ -24,7 +24,7 @@ interface Overview {
 type Tab = 'overview' | 'funnel' | 'members' | 'vouchers' | 'draw' | 'points' | 'settings' | 'attention'
 const TABS: { key: Tab; label: string }[] = [
   { key: 'overview', label: 'Overview' }, { key: 'funnel', label: 'Funnel' }, { key: 'members', label: 'Members' },
-  { key: 'vouchers', label: 'Vouchers' }, { key: 'draw', label: 'Lucky draw' }, { key: 'points', label: 'Card points' },
+  { key: 'vouchers', label: 'Vouchers' }, { key: 'draw', label: 'Lucky draw' }, { key: 'points', label: 'Locations' },
   { key: 'settings', label: 'Settings' }, { key: 'attention', label: 'Needs attention' },
 ]
 

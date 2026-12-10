@@ -34,9 +34,32 @@ export async function PATCH(req: NextRequest) {
   if ('error' in auth) return auth.error
   const parsed = Update.safeParse(await req.json().catch(() => null))
   if (!parsed.success) return json({ error: 'Check the store details.' }, 400)
-  const { id, ...patch } = parsed.data
-  const { data, error } = await auth.db.from('crm_stores').update(patch).eq('id', id).select('id, name, type, active, sort').single()
-  if (error) return json({ error: error.message }, 400)
-  await logAdmin(auth.db, auth.user.id, 'store.update', 'store', id, `fields: ${Object.keys(patch).join(', ')}`)
-  return json({ store: data })
+  const { id, name: nextName, ...rest } = parsed.data
+
+  // Read the row first: a rename logs old → new, and an unchanged name is not a change.
+  const { data: before, error: readError } = await auth.db.from('crm_stores').select('id, name, type, active, sort').eq('id', id).maybeSingle()
+  if (readError) return json({ error: readError.message }, 500)
+  if (!before) return json({ error: 'That location was not found.' }, 404)
+
+  const renamed = nextName !== undefined && nextName !== before.name
+  if (renamed) {
+    // Exact match, same rule as the table's unique name. The unique index still has the final say on a race.
+    const { data: clash, error: clashError } = await auth.db.from('crm_stores').select('id').eq('name', nextName).neq('id', id).maybeSingle()
+    if (clashError) return json({ error: clashError.message }, 500)
+    if (clash) return json({ error: 'Another location already has that name.' }, 400)
+  }
+
+  const update = { ...rest, ...(renamed ? { name: nextName } : {}) }
+  let store = before
+  if (Object.keys(update).length > 0) {
+    const { data, error } = await auth.db.from('crm_stores').update(update).eq('id', id).select('id, name, type, active, sort').single()
+    if (error) return json({ error: error.code === '23505' ? 'Another location already has that name.' : error.message }, 400)
+    store = data
+  }
+
+  // The same row keeps its id, so members, vouchers and history stay linked to it after a rename.
+  if (renamed) await logAdmin(auth.db, auth.user.id, 'store.rename', 'store', id, `name: "${before.name}" → "${nextName}"`)
+  const otherFields = Object.keys(rest)
+  if (otherFields.length > 0) await logAdmin(auth.db, auth.user.id, 'store.update', 'store', id, `fields: ${otherFields.join(', ')}`)
+  return json({ store })
 }
