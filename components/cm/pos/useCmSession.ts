@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { NET_EVENT, cmCall } from '@/lib/cm/client-api'
 import { cachePut, cacheGet, photoAll, photoPut, queueAll, salesAll, salesDelete, salesPut, type CachedValues } from '@/lib/cm/offline-queue'
-import { applySuccess, enqueue, flushQueue, newId, requeue, sendItem, QUEUE_EVENT, type FlushResult } from '@/lib/cm/sync'
+import { applySuccess, enqueue, flushQueue, newId, removeQueued, requeue, sendItem, QUEUE_EVENT, type FlushResult } from '@/lib/cm/sync'
 import { formatRm, fromSen, toSen } from '@/lib/cm/money'
 import type { CashBreakdown } from '@/lib/cm/cash-count'
 import type {
@@ -410,6 +410,12 @@ export function useCmSession() {
     await syncNow()
   }, [syncNow])
 
+  const removeItem = useCallback(async (id: string) => {
+    await removeQueued(id)
+    await refreshQueue()
+    await refreshSales()
+  }, [refreshQueue, refreshSales])
+
   const dismissLastResult = useCallback(async () => {
     setLastResult(null)
     await cachePut('lastResult', null)
@@ -443,7 +449,7 @@ export function useCmSession() {
     booted, online: netUp, me, state, catalog, staffList, queue, sales, lastResult, photos, needSignIn,
     today, openShift: state?.open_shift ?? null, waiting, attention,
     signIn, signOut, logoutPt, refreshStaff, recordSale, submitRefill, submitVoid, submitWriteoff, submitExchange, submitEnd, startShift, refreshState,
-    retryItem, dismissLastResult, syncNow, syncFull,
+    retryItem, removeItem, dismissLastResult, syncNow, syncFull,
   }
 }
 
