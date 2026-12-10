@@ -75,11 +75,9 @@ function ResetPasswordPage() {
     }
 
     toast.success('Password updated. Redirecting…')
-    // Send them to dashboard — they're already signed in via the recovery session
+    // They're already signed in via the recovery or invite session
     setTimeout(() => {
-      const { data: { user } } = supabase.auth.getUser() as unknown as { data: { user: { id: string } | null } }
-      // We don't know their role yet — push to a router-side decision
-      router.push('/login')
+      router.push('/admin/dashboard')
     }, 1500)
   }
 
@@ -103,8 +101,8 @@ function ResetPasswordPage() {
             <AlertCircle size={32} className="mx-auto text-amber-500 mb-3" />
             <p className="text-sm font-semibold text-gray-800">Reset link expired or invalid</p>
             <p className="text-xs text-gray-500 mt-1.5 mb-5">
-              Password reset links expire after 1 hour and can only be used once.
-              Request a new link from this browser, then open the reset link on this same device and browser.
+              Reset and invite links can only be used once and expire. Request a new password reset from the login page,
+              or ask an admin to send a new invite, then open the link on this same device and browser.
             </p>
             <Link
               href="/login"
