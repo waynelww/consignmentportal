@@ -5,7 +5,8 @@ import assert from 'node:assert/strict'
 import { classifyVariances, tallySummary } from '../lib/cm/variance'
 import { priceCart } from '../lib/cm/pricing'
 import { buildPosProducts, type RawProduct } from '../lib/pos/catalog'
-import { cmDbError } from '../lib/cm/errors'
+import { cmDbError, isNotOnShiftRefusal } from '../lib/cm/errors'
+import { shiftRole, queuedStaffId, notOnShiftNotice } from '../lib/cm/shift-role'
 import { isCmEligible } from '../lib/cm/eligibility'
 import { toCsv } from '../lib/cm/csv'
 import { buildShareText, whatsappUrl } from '../lib/cm/share'
@@ -319,6 +320,25 @@ const tiles = buildPosProducts([
   assert.equal(picked.find((p) => p.sku === 'A52')?.id, 'off2', 'the product CM sells wins')
   assert.equal(picked.find((p) => p.sku === 'A51')?.id, 'plain', 'Plain Series wins when CM does not sell the other')
   ok('online exchange: whitelist of single-pair socks, one tile per colour code, grouped by type')
+}
+
+// ── Not on the shift (e.g. back after a handover) ─────────────────────────────
+{
+  const shift = { id: 's', staff_id: 'owner', staff_name: 'Test 2', opening_float: 200, started_at: '', mine: true, helpers: [{ staff_id: 'help', staff_name: 'Helper' }] }
+  assert.equal(shiftRole(null, 'x'), 'no_shift')
+  assert.equal(shiftRole(shift, 'owner'), 'owner')
+  assert.equal(shiftRole(shift, 'help'), 'helper')
+  assert.equal(shiftRole(shift, 'left'), 'not_on_shift', 'the outgoing PT signing back in is not on the shift')
+  assert.equal(shiftRole(shift, null), 'not_on_shift')
+  const refused = cmDbError('CM:NOT_ON_SHIFT:')
+  assert.equal(refused.status, 409)
+  assert.ok(isNotOnShiftRefusal(refused.error), 'the server message is recognised in the Sync list')
+  assert.ok(!isNotOnShiftRefusal(cmDbError('CM:HANDOVER_PENDING:').error))
+  assert.ok(!isNotOnShiftRefusal(undefined))
+  assert.equal(queuedStaffId({ kind: 'sale', payload: { staff_id: 'left' } as never }), 'left')
+  assert.equal(queuedStaffId({ kind: 'end_shift', payload: { outgoing_staff_id: 'owner' } as never }), 'owner')
+  assert.equal(notOnShiftNotice('Test PT'), 'Rung up by Test PT after they left the shift. Remove it, or ask the shift owner to hand over to them and retry.')
+  ok('not on shift: role, Sync list recognition and notice')
 }
 
 console.log(`\n${passed} CM checks passed`)

@@ -11,6 +11,14 @@ export function isHandoverPendingRefusal(status: number, message: string): boole
   return status === 409 && message === HANDOVER_PENDING_MESSAGE
 }
 
+/** Shown when a PT who is not the owner or a helper of the open shift tries to record on it. */
+export const NOT_ON_SHIFT_MESSAGE = 'You are not on this shift. Sign in as the PT who is on it.'
+
+/** True for an item refused because its PT is not on the shift (e.g. rung up after leaving at a handover). */
+export function isNotOnShiftRefusal(message: string | undefined): boolean {
+  return message === NOT_ON_SHIFT_MESSAGE
+}
+
 const MAP: Record<string, Mapper> = {
   NOT_LIVE: { status: 409, message: () => 'Central Market is not live yet: the go-live opening count has not been confirmed.' },
   NO_OPEN_SHIFT: { status: 409, message: () => 'There is no open shift for you. Start or resume your shift first.' },
@@ -44,7 +52,7 @@ const MAP: Record<string, Mapper> = {
   NOT_ELIGIBLE: { status: 400, message: () => 'That product cannot be sold at Central Market.' },
   BAD_ZONE: { status: 400, message: () => 'Zone must be display or back.' },
   ADJUST_NEGATIVE: { status: 409, message: ([zone, have]) => `That adjustment would take ${zone} below 0 (it has ${have}).` },
-  NOT_ON_SHIFT: { status: 409, message: () => 'You are not on this shift. Sign in as the PT who is on it.' },
+  NOT_ON_SHIFT: { status: 409, message: () => NOT_ON_SHIFT_MESSAGE },
   OWNER_ON_SHIFT: { status: 409, message: () => 'You own the open shift. Do the handover before logging out.' },
   SAME_PT: { status: 400, message: () => 'The outgoing and incoming PT must be different people.' },
   INCOMING_UNKNOWN: { status: 400, message: () => 'The incoming PT is not an active Central Market PT.' },

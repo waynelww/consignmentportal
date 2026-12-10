@@ -8,7 +8,7 @@
 //     keep going. It is never silently dropped.
 import { cmCall } from './client-api'
 import { isHandoverPendingRefusal } from './errors'
-import { cachePut, queueAll, queueDelete, queuePut, salesAll, salesPut } from './offline-queue'
+import { cachePut, queueAll, queueDelete, queuePut, salesAll, salesDelete, salesPut } from './offline-queue'
 import type { CmPayment, EndPayload, EndResponse, ExchangePayload, LastResult, QueueItem, QueueKind, QueuePayload, RefillPayload, SalePayload, VoidPayload, WriteoffPayload } from './client-types'
 
 export const QUEUE_EVENT = 'cm:queue'
@@ -183,4 +183,18 @@ export async function requeue(id: string) {
   if (!item) return
   await queuePut({ ...item, status: 'pending', message: undefined, attempts: 0 })
   notifyQueue()
+}
+
+/**
+ * Remove one item the server refused, on the PT's say-so (e.g. a sale rung up after the PT
+ * left the shift). Only items that need attention can be removed; a removed sale is also
+ * dropped from this phone's sale list. Nothing is ever removed automatically.
+ */
+export async function removeQueued(id: string): Promise<boolean> {
+  const item = (await queueAll()).find((i) => i.id === id)
+  if (!item || item.status !== 'needs_attention') return false
+  await queueDelete(id)
+  if (item.kind === 'sale') await salesDelete(item.payload.client_id)
+  notifyQueue()
+  return true
 }

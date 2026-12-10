@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import type { CmScreen, CmState, LastResult } from '@/lib/cm/client-types'
 import { Banner, rm, timeLabel } from './ui'
 import { OnlineBadge } from './OnlineBadge'
+import { shiftRole } from '@/lib/cm/shift-role'
 
 interface TodayFigures { sales_count: number; total: number; cash: number; card: number; qr: number; voided_count: number }
 
@@ -28,8 +29,13 @@ export function Home({ name, state, today, online, waiting, attention, needSignI
 }) {
   const shift = state?.open_shift ?? null
   const me = state?.staff.id ?? null
-  const iAmHelper = Boolean(shift && me && shift.helpers.some((h) => h.staff_id === me))
-  const iAmOwner = Boolean(shift && me && shift.staff_id === me)
+  const role = shiftRole(shift, me)
+  const iAmHelper = role === 'helper'
+  const iAmOwner = role === 'owner'
+  // Signed in, but not the owner or a helper (e.g. back after handing over): nothing can be recorded.
+  const notOnShift = role === 'not_on_shift'
+  const blocked = !shift || notOnShift
+  const hint = (onShift: string | undefined, noShift: string) => (notOnShift ? 'Not on this shift' : shift ? onShift : noShift)
   const helperNames = shift?.helpers.map((h) => h.staff_name) ?? []
 
   return (
@@ -60,6 +66,9 @@ export function Home({ name, state, today, online, waiting, attention, needSignI
         {needSignIn && <Banner tone="warn">Sign in again to send the items waiting on this phone.</Banner>}
         {!online && <Banner tone="info">Offline. Sales, refills, write-offs, exchanges and end of day are saved on this phone and sent when you are back online. A handover needs a connection.</Banner>}
         {!state && <Banner tone="warn">Connect once to load the shift.</Banner>}
+        {notOnShift && shift && (
+          <Banner tone="warn">This is {shift.staff_name}&apos;s shift. You are not on it. Ask {shift.staff_name} to hand over to you, or log out.</Banner>
+        )}
         {iAmHelper && <Banner tone="info">You are a helper on this shift. You have no count duties. Log out to leave the device.</Banner>}
 
         <section className="bg-white rounded-xl border border-gray-200 p-4">
@@ -98,14 +107,14 @@ export function Home({ name, state, today, online, waiting, attention, needSignI
         )}
 
         <div className="grid grid-cols-2 gap-2.5">
-          <BigButton disabled={!shift} onClick={() => onGo('sell')} icon={<ShoppingBag className="w-7 h-7" />} label="Sell" hint={shift ? undefined : 'Start a shift first'} primary />
-          <BigButton disabled={!shift} onClick={() => onGo('refill')} icon={<RefreshCw className="w-7 h-7" />} label="Refill" hint={shift ? 'Below par' : 'Needs an open shift'} />
-          <BigButton disabled={!shift} onClick={() => onGo('void')} icon={<Trash2 className="w-7 h-7" />} label="Void" hint={shift ? undefined : 'Needs an open shift'} />
-          <BigButton disabled={!shift} onClick={() => onGo('writeoff')} icon={<AlertTriangle className="w-7 h-7" />} label="Damaged sock" hint={shift ? 'Failed patch or defect' : 'Needs an open shift'} />
-          <BigButton disabled={!shift} onClick={() => onGo('exchange')} icon={<Repeat className="w-7 h-7" />} label="Online exchange" hint={shift ? 'Swap arranged by CS' : 'Needs an open shift'} />
-          <BigButton disabled={!shift} onClick={() => onGo('handover')} icon={<ArrowLeftRight className="w-7 h-7" />} label="Handover" hint={shift ? 'Hand the shift to the next PT' : 'Needs an open shift'} tone="go" />
+          <BigButton disabled={blocked} onClick={() => onGo('sell')} icon={<ShoppingBag className="w-7 h-7" />} label="Sell" hint={hint(undefined, 'Start a shift first')} primary />
+          <BigButton disabled={blocked} onClick={() => onGo('refill')} icon={<RefreshCw className="w-7 h-7" />} label="Refill" hint={hint('Below par', 'Needs an open shift')} />
+          <BigButton disabled={blocked} onClick={() => onGo('void')} icon={<Trash2 className="w-7 h-7" />} label="Void" hint={hint(undefined, 'Needs an open shift')} />
+          <BigButton disabled={blocked} onClick={() => onGo('writeoff')} icon={<AlertTriangle className="w-7 h-7" />} label="Damaged sock" hint={hint('Failed patch or defect', 'Needs an open shift')} />
+          <BigButton disabled={blocked} onClick={() => onGo('exchange')} icon={<Repeat className="w-7 h-7" />} label="Online exchange" hint={hint('Swap arranged by CS', 'Needs an open shift')} />
+          <BigButton disabled={blocked} onClick={() => onGo('handover')} icon={<ArrowLeftRight className="w-7 h-7" />} label="Handover" hint={hint('Hand the shift to the next PT', 'Needs an open shift')} tone="go" />
           {shift ? (
-            <BigButton onClick={() => onGo('end')} icon={<StopCircle className="w-7 h-7" />} label="End of day" hint="Last shift: count and close" tone="danger" />
+            <BigButton disabled={notOnShift} onClick={() => onGo('end')} icon={<StopCircle className="w-7 h-7" />} label="End of day" hint={notOnShift ? 'Not on this shift' : 'Last shift: count and close'} tone="danger" />
           ) : (
             <BigButton disabled={!state?.first_of_day} onClick={() => onGo('start')} icon={<PlayCircle className="w-7 h-7" />}
               label="Start shift" hint={state?.first_of_day ? (online ? 'First shift of the day' : 'Needs internet') : 'Today\'s shifts are closed'} tone="go" />

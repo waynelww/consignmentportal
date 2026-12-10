@@ -3,19 +3,27 @@
 // Everything this phone has not yet got onto the server. Nothing is dropped: an item the
 // server refuses stays here as "needs attention" with the reason, until it is retried.
 import { cn } from '@/lib/utils'
-import type { QueueItem } from '@/lib/cm/client-types'
+import type { CmStaff, QueueItem } from '@/lib/cm/client-types'
+import { isNotOnShiftRefusal } from '@/lib/cm/errors'
+import { notOnShiftNotice, queuedStaffId } from '@/lib/cm/shift-role'
 import { Banner, Sheet, timeLabel } from './ui'
 
-export function QueueSheet({ queue, online, needSignIn, onRetry, onSyncNow, onClose }: {
+export function QueueSheet({ queue, staff, online, needSignIn, onRetry, onRemove, onSyncNow, onClose }: {
   queue: QueueItem[]
+  staff: CmStaff[]
   online: boolean
   needSignIn: boolean
   onRetry: (id: string) => void
+  onRemove: (id: string) => void
   onSyncNow: () => void
   onClose: () => void
 }) {
   const waiting = queue.filter((q) => q.status === 'pending').length
   const attention = queue.length - waiting
+  const ptName = (q: QueueItem) => {
+    const id = queuedStaffId(q)
+    return staff.find((s) => s.id === id)?.name ?? 'a PT'
+  }
   return (
     <Sheet title="Waiting to sync" onClose={onClose}>
       <div className="space-y-3">
@@ -39,9 +47,17 @@ export function QueueSheet({ queue, online, needSignIn, onRetry, onSyncNow, onCl
             <p className="text-sm text-gray-700">{q.summary}</p>
             {q.status === 'needs_attention' ? (
               <>
-                <p className="text-sm font-semibold text-red-700 mt-1">Needs attention: {q.message ?? 'The server refused this.'}</p>
-                <button onClick={() => onRetry(q.id)} disabled={!online}
-                  className="mt-2 h-10 px-4 rounded-lg border border-gray-300 text-sm font-semibold disabled:opacity-40">Retry</button>
+                <p className="text-sm font-semibold text-red-700 mt-1">
+                  Needs attention: {isNotOnShiftRefusal(q.message) ? notOnShiftNotice(ptName(q)) : (q.message ?? 'The server refused this.')}
+                </p>
+                <div className="mt-2 flex gap-2">
+                  <button onClick={() => onRetry(q.id)} disabled={!online}
+                    className="h-10 px-4 rounded-lg border border-gray-300 text-sm font-semibold disabled:opacity-40">Retry</button>
+                  {isNotOnShiftRefusal(q.message) && (
+                    <button onClick={() => onRemove(q.id)}
+                      className="h-10 px-4 rounded-lg border border-red-300 text-red-700 text-sm font-semibold">Remove</button>
+                  )}
+                </div>
               </>
             ) : (
               <p className="text-xs text-amber-700 mt-1">{q.message ? `Waiting: ${q.message}` : 'Waiting to send'}</p>

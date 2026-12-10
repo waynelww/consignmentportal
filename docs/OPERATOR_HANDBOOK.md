@@ -1100,6 +1100,13 @@ bonuses and products-sold never read CM data, and CM never reads event data.
     the Sync list, the shift state and the stock figures are refreshed at once. A queued item
     refused with `HANDOVER_PENDING` stays pending (no attempt counted, never "needs attention")
     and is sent by the next sync after the handover.
+  - **Not on the shift:** after a handover the outgoing PT (unless kept as a helper) is no
+    longer on the shift. Signing back in works, but Home says "This is <owner>'s shift. You
+    are not on it…" and greys out Sell, Refill, Void, Damaged sock, Online exchange, Handover
+    and End of day ("Not on this shift"); Sync list and Log out stay. A queued item refused
+    with `NOT_ON_SHIFT` shows "Rung up by <PT> after they left the shift…" with Retry and
+    Remove (removing a sale also drops it from that phone's sale list). Never resent
+    automatically. To work again the PT takes the shift back through a handover.
   - The outgoing PT sees the closing result (variance and cash) after it completes, as they
     always have. If they chose **Log out**, they are signed out after that result screen.
   - A **helper** leaves with **Log out** and no count (`cm_leave_shift`). The owner cannot log
