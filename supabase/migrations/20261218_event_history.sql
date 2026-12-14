@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS public.event_history (
   shopify_to date,
   shopify_sales numeric(12,2),
   shopify_synced_at timestamptz,
+  shopify_import_attempts integer NOT NULL DEFAULT 0,
+  shopify_import_error text,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -67,7 +69,8 @@ CREATE TABLE IF NOT EXISTS public.event_history_log (
 ALTER TABLE public.event_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.event_history_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.event_history_log ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.event_history, public.event_history_items, public.event_history_log FROM anon, authenticated;
+REVOKE ALL ON public.event_history, public.event_history_items, public.event_history_log FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.event_history, public.event_history_items, public.event_history_log TO service_role;
 
 -- sheet seed
 INSERT INTO public.event_history (name, start_date, end_date, days, category, sales, rental, pt_cost, pt_days, ft_cost, delivery, ankle, half, crew, no_show, designed, kids, patches, totebags, source) VALUES

@@ -80,6 +80,7 @@ export default async function EventHistoryDetail({ params }: { params: Promise<{
               <div className="flex justify-between"><dt className="text-gray-600">Shopify sales</dt><dd className="tabular-nums">{fmt2(shopify)}</dd></div>
               <div className="flex justify-between"><dt className="text-gray-600">Sheet sales</dt><dd className="tabular-nums">{fmt2(sales)}</dd></div>
               <div className={`flex justify-between font-semibold ${diff != null && Math.abs(diff) > 1 ? 'text-amber-700' : ''}`}><dt>Difference</dt><dd className="tabular-nums">{diff! > 0 ? '+' : ''}{fmt2(diff!)}</dd></div>
+              {row.shopify_import_attempts > 0 && <div className="text-xs text-amber-700">{row.shopify_import_attempts} failed {row.shopify_import_attempts === 1 ? 'try' : 'tries'}{row.shopify_import_attempts >= 3 ? ' — skipped by the daily job; use Re-sync' : ''}. Last error: {row.shopify_import_error}</div>}
               <div className="text-xs text-gray-500">Location {row.shopify_location_id?.split('/').pop()} · {row.shopify_from} – {row.shopify_to} · {row.shopify_synced_at ? `synced ${new Date(row.shopify_synced_at).toLocaleString('en-MY', { timeZone: 'Asia/Kuala_Lumpur' })}` : 'not synced yet'}</div>
             </dl>
           )}

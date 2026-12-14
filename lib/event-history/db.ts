@@ -4,7 +4,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { todayMYT } from '@/lib/sales/last-sale'
 import { fetchNetSalesAtLocation } from '@/lib/shopify/event-sales'
 import { buildSnapshot, type SnapshotItem } from './snapshot'
-import { buildImportItems } from './import'
+import { buildImportItems, isQueued, importSuccessPatch, importFailurePatch, resyncResetPatch } from './import'
 import { normalizeCategory, type SockType } from './rules'
 
 export const TEST_EVENT_NAMES = ['office', 'cm']
@@ -132,9 +132,22 @@ async function loadProducts(svc: Svc) {
 }
 
 // Read-only Shopify import for one history row. Writes only when the read finished.
+type ImportRow = {
+  id: string
+  shopify_location_id: string
+  shopify_from: string
+  shopify_to: string
+  shopify_sales: number | null
+  shopify_import_attempts: number
+}
+
+async function recordFailure(svc: Svc, row: ImportRow, error: string) {
+  await svc.from('event_history').update(importFailurePatch(row.shopify_import_attempts, error)).eq('id', row.id)
+}
+
 async function importOne(
   svc: Svc,
-  row: { id: string; shopify_location_id: string; shopify_from: string; shopify_to: string },
+  row: ImportRow,
   products: { id: string; sku: string }[],
   budgetMs: number,
 ): Promise<ImportOutcome> {
@@ -147,13 +160,20 @@ async function importOne(
       budgetMs,
     })
   } catch (e) {
+    await recordFailure(svc, row, (e as Error).message)
     return { id: row.id, status: 'error', error: (e as Error).message }
   }
-  if (!fetched.complete) return { id: row.id, status: 'partial', reason: 'time budget reached; will retry' }
+  if (!fetched.complete) {
+    await recordFailure(svc, row, 'Shopify read did not finish in the time budget')
+    return { id: row.id, status: 'partial', reason: 'time budget reached; will retry' }
+  }
 
   const built = buildImportItems(fetched.lines, products)
   const { error: delErr } = await svc.from('event_history_items').delete().eq('history_id', row.id)
-  if (delErr) return { id: row.id, status: 'error', error: delErr.message }
+  if (delErr) {
+    await recordFailure(svc, row, delErr.message)
+    return { id: row.id, status: 'error', error: delErr.message }
+  }
   if (built.items.length > 0) {
     const { error: insErr } = await svc.from('event_history_items').insert(
       built.items.map((i) => ({
@@ -165,28 +185,38 @@ async function importOne(
         is_pair: i.is_pair,
       })),
     )
-    if (insErr) return { id: row.id, status: 'error', error: insErr.message }
+    if (insErr) {
+      await recordFailure(svc, row, insErr.message)
+      return { id: row.id, status: 'error', error: insErr.message }
+    }
   }
+  // Seeded shopify_sales is never overwritten (see importSuccessPatch).
   const { error: upErr } = await svc
     .from('event_history')
-    .update({ shopify_sales: built.totalSales, shopify_synced_at: new Date().toISOString() })
+    .update(importSuccessPatch(row.shopify_sales, built.totalSales, new Date().toISOString()))
     .eq('id', row.id)
-  if (upErr) return { id: row.id, status: 'error', error: upErr.message }
+  if (upErr) {
+    await recordFailure(svc, row, upErr.message)
+    return { id: row.id, status: 'error', error: upErr.message }
+  }
   return { id: row.id, status: 'synced', sales: built.totalSales, items: built.items.length, unmatched: built.unmatched.length }
 }
 
 // Daily: a few un-synced mapped rows per run, within a time budget.
 export async function importShopifyRows(svc: Svc, budgetMs: number, maxRows = 3) {
   const started = Date.now()
-  const { data: rows, error } = await svc
+  let { data: rows, error } = await svc
     .from('event_history')
-    .select('id, shopify_location_id, shopify_from, shopify_to')
+    .select('id, shopify_location_id, shopify_from, shopify_to, shopify_sales, shopify_import_attempts')
     .not('shopify_location_id', 'is', null)
     .is('shopify_synced_at', null)
+    .lt('shopify_import_attempts', 3)
     .order('start_date', { ascending: true })
     .limit(maxRows)
   if (error) throw new Error(error.message)
-  if (!rows || rows.length === 0) return { pending: 0, outcomes: [] as ImportOutcome[] }
+  const queued = (rows ?? []).filter(isQueued)
+  if (queued.length === 0) return { pending: 0, outcomes: [] as ImportOutcome[] }
+  rows = queued
   const products = await loadProducts(svc)
   const outcomes: ImportOutcome[] = []
   for (const r of rows) {
@@ -201,14 +231,15 @@ export async function importShopifyRows(svc: Svc, budgetMs: number, maxRows = 3)
 export async function resyncHistoryRow(svc: Svc, id: string, budgetMs = 25000): Promise<ImportOutcome> {
   const { data: row, error } = await svc
     .from('event_history')
-    .select('id, shopify_location_id, shopify_from, shopify_to')
+    .select('id, shopify_location_id, shopify_from, shopify_to, shopify_sales, shopify_import_attempts')
     .eq('id', id)
     .maybeSingle()
   if (error) return { id, status: 'error', error: error.message }
   if (!row || !row.shopify_location_id || !row.shopify_from || !row.shopify_to) {
     return { id, status: 'error', error: 'This row has no Shopify mapping' }
   }
-  await svc.from('event_history').update({ shopify_synced_at: null }).eq('id', id)
+  await svc.from('event_history').update(resyncResetPatch()).eq('id', id)
+  row.shopify_import_attempts = 0
   const products = await loadProducts(svc)
   return importOne(svc, row as never, products, budgetMs)
 }

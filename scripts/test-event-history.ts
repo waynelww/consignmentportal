@@ -222,7 +222,7 @@ test('hooks: never exceed rack capacity, every colour gets at least one', () => 
 
 import { summarise } from '../lib/event-history/summary';
 import { buildSimilarView } from '../lib/event-history/card';
-import { buildImportItems } from '../lib/event-history/import';
+import { buildImportItems, importSuccessPatch, importFailurePatch, isQueued, resyncResetPatch, MAX_IMPORT_TRIES } from '../lib/event-history/import';
 import { parseEdit, editableFields } from '../lib/event-history/edit';
 import { readdirSync, statSync } from 'node:fs';
 
@@ -301,6 +301,45 @@ test('guard: no part-timer route, page or component reads event history', () => 
     const src = readFileSync(f, 'utf8');
     assert.ok(!/event_history|similar-events|event-history|SimilarEvents/.test(src), `part-timer code must not reference event history: ${f}`);
   }
+});
+
+
+test('import: a seeded shopify_sales is never overwritten; only a null one is filled', () => {
+  const now = '2026-12-14T00:00:00.000Z';
+  const seeded = importSuccessPatch(41656.69, 41000, now);
+  assert.equal('shopify_sales' in seeded, false);
+  assert.equal(seeded.shopify_synced_at, now);
+  const empty = importSuccessPatch(null, 1234.5, now);
+  assert.equal(empty.shopify_sales, 1234.5);
+});
+
+test('import: a failed try counts up and keeps the last error; 3 tries leaves the queue', () => {
+  const f1 = importFailurePatch(0, 'boom');
+  assert.equal(f1.shopify_import_attempts, 1);
+  assert.equal(f1.shopify_import_error, 'boom');
+  assert.equal(isQueued({ shopify_import_attempts: 2 }), true);
+  assert.equal(isQueued({ shopify_import_attempts: MAX_IMPORT_TRIES }), false);
+  assert.equal(MAX_IMPORT_TRIES, 3);
+});
+
+test('import: a success clears the try count and error', () => {
+  const ok = importSuccessPatch(null, 10, '2026-12-14T00:00:00.000Z');
+  assert.equal(ok.shopify_import_attempts, 0);
+  assert.equal(ok.shopify_import_error, null);
+});
+
+test('re-sync button resets the queue: synced mark, tries and error cleared', () => {
+  const r = resyncResetPatch();
+  assert.equal(r.shopify_synced_at, null);
+  assert.equal(r.shopify_import_attempts, 0);
+  assert.equal(r.shopify_import_error, null);
+});
+
+test('migration: grants for service_role and REVOKE from PUBLIC on all three tables', () => {
+  const sql = readFileSync(join(root, 'supabase/migrations/20261218_event_history.sql'), 'utf8');
+  assert.ok(sql.includes('REVOKE ALL ON public.event_history, public.event_history_items, public.event_history_log FROM PUBLIC, anon, authenticated;'));
+  assert.ok(sql.includes('GRANT SELECT, INSERT, UPDATE, DELETE ON public.event_history, public.event_history_items, public.event_history_log TO service_role;'));
+  assert.ok(sql.includes('shopify_import_attempts integer NOT NULL DEFAULT 0'));
 });
 
 console.log(`test-event-history: ${passed} tests passed`);
