@@ -465,6 +465,8 @@ message again. Admins only (super admin or ops manager).
 
 ## Automation inventory (GitHub Actions + webhooks)
 
+- Vercel cron `/api/cron/event-history-import` — daily 04:30 MYT (20:30 UTC): read-only Shopify import for event history (see Event history).
+
 - Supabase pg_cron `xcms-shopify-sync-hourly` — hourly Shopify inventory sync (see "Hourly Shopify inventory sync"). Lives in the database, not GitHub.
 - `monthly-invoices.yml` — 1st + 2nd of month, generates commission invoices.
 - `monthly-report.yml` — 1st of month 09:30 MYT, emails last month's report
@@ -1580,6 +1582,51 @@ nothing.
   upload were not checked against live data before the migration is applied.
   The 3D view is described above.
 
+### Auto and Manual colours (pegboard racks)
+
+- **Mode per rack:** every pegboard rack is **Auto** or **Manual**, shown in the rack inspector header.
+  It is stored as `colour_mode` inside the layout content (no table, no migration). **New racks start
+  Auto.** A rack saved before this change is **Manual if it already has colours** and Auto if it has
+  none, so nothing existing changes by surprise.
+- **When Auto fills colours and hooks:** when the layout page opens (saved layout, not Final); when a
+  product type is given to an Auto rack (into the unsaved draft, so it shows as unsaved changes); and
+  when **Back to auto** is pressed on a Manual rack (also into the draft).
+- **Ranking, best first** (`rankTypeColours` in `lib/event-history/ranking.ts`, per product type):
+  1. Past events, pairs per event day. Sheet and Shopify rows use `event_history_items` (`is_pair`
+     true). XCMS events use their POS lines (`pos_sale_items`, voided sales excluded). Events that
+     ended in the last six months count **double**. An event counts only if it has colour data for
+     the type.
+  2. If at least **3** such events share the laid-out event's category, only those are used;
+     otherwise all of them.
+  3. Fewer than **5** colours with history: topped up from consignment sales (pairs in the last
+     90 days, test stores left out) to 5.
+  4. Then every other active, non-collab colour of the type, in SKU order, so the rack is never empty.
+  Collabs and patches are never offered (`isLayoutColour`). Office (HQ) stock is never read.
+- **Hooks:** the rack's hooks are shared by score. Every colour gets at least one hook, better sellers
+  get more, and the rack's limit and any pinned board are respected. Pairs per hook are unchanged.
+  On a rack with several types, the types take turns so each one is shown.
+- **Labels:** each Auto colour has an **Auto** tag. Tap it for the reason, e.g. "Sold 42 pairs over 6
+  past event days". Reasons are worked out on each refresh and are not stored.
+- **Manual switch:** a change to a rack's colours, hooks or board makes it **Manual**. Auto then never
+  touches it until someone presses **Back to auto** on that rack. The save route enforces this too.
+  Changing a rack's product type on an Auto rack refills it and does not make it Manual.
+- **Final:** Auto does nothing on a Final layout (no refresh, no Back to auto, no reasons). Marking
+  the layout Final freezes everything.
+- **Versions:** when a refresh changes any Auto rack, it saves a normal new version with one history
+  line per rack, e.g. "Auto colours: Regular rack 1 (Half) refreshed from latest sales". If nothing
+  changed, no version is created. A ranking can move each day because the 90-day sales window moves,
+  so a day with new sales can create a version.
+- **Unsaved changes:** Auto never saves over someone's unsaved edits. Its result is merged into the
+  unsaved draft instead, and **Save** keeps it.
+- **API:** `POST /api/events/<id>/layout/auto` (super_admin and ops_manager). `{ mode: "save", base_version }`
+  refreshes the saved layout (409 if the version is stale). `{ mode: "draft", content, rack_ids? }`
+  returns the result for unsaved edits and saves nothing. The layout save also takes `auto_rack_ids`.
+- **Code:** `lib/layout/colour-mode.ts` (modes, server guard), `lib/layout/auto-colours.ts` (pure planner
+  and apply), `lib/layout/auto-server.ts` (loads history and sales, saves), `components/layout/RackHookEditor.tsx`
+  (tags, Back to auto). **Tests:** `npx tsx scripts/test-layout-auto.ts` and `npx tsx scripts/test-event-history.ts`.
+- **Not checked here:** the on-screen tags and the unsaved-changes merge were not exercised in a browser
+  against live data. Check them on the deployed site before relying on them at an event.
+
 ### Parts library (`/admin/parts`, admin + ops)
 
 Parts are display equipment: stands, pegboard panels, base boards, light rails,
@@ -2091,16 +2138,16 @@ final", with no reason needed.
 
 ## Event history (past events)
 
-- Table `event_history` holds past events: 42 sheet rows (`source = 'sheet'`, seeded from `supabase/seed/event_history_sheet.csv`) plus XCMS snapshots (`source = 'xcms'`, planned). `event_history_items` holds Shopify SKU lines per event, `event_history_log` holds edits with a reason. Migration: `supabase/migrations/20261218_event_history.sql`. **Not applied.** Needs operator approval before it runs.
+- Table `event_history` holds past events: 42 sheet rows (`source = 'sheet'`, seeded from `supabase/seed/event_history_sheet.csv`) plus XCMS snapshots (`source = 'xcms'`, planned). `event_history_items` holds Shopify SKU lines per event, `event_history_log` holds edits with a reason. Migration: `supabase/migrations/20261218_event_history.sql`. **Applied** (XCMS migration list, 14 Dec 2026).
 - Money: profit = sales − (rental + part-timer pay + full-timer fixed + delivery). Sock cost is never included. `pt_days` = `pt_cost / 120`, rounded.
 - Pairs = the six sock types (ankle, half, crew, no_show, designed, kids). Patches, free patches, tote bags and boxes are never pairs.
 - Shopify mappings (31 rows) are seeded on the sheet rows. Shopify figures are read-only; this system never writes to Shopify.
 - Pure rules live in `lib/event-history/` (rules, similar events, crew check, snapshot builder, SKU matching, colour ranking). Tests: `npx tsx scripts/test-event-history.ts`.
 - Part-timers never see history, costs, profit or suggestions. Admin/ops only.
 - **XCMS snapshot.** Runs when an event is closed (`app/api/events/[eventId]/close`) and in the daily `sync-shopify-inventory` route as an extra step. It writes the row by `event_id` only (never name or dates). It skips test events named "Office" or "cm". Each run refreshes events ended in the last 7 days, plus any ended event with no history row yet. Pesta Kita Baik Baik (27–29 Nov 2026) gets its row on the first daily run after deploy. The sheet row "PestaKita" (26–28 Jun 2026) is a different event and is never touched.
-- **Shopify import (read-only).** Also an extra step in the daily sync: up to 3 un-synced mapped rows per run, within a 12 s budget. A failed or unfinished read is recorded on the row (`shopify_import_attempts`, `shopify_import_error`). After 3 failed tries the row is skipped so it cannot block the queue; the per-row Re-sync button resets it. The import never overwrites a seeded `shopify_sales`; it only fills it when it is empty. Admins can re-sync one row from `/admin/events/history/[id]`.
+- **Shopify import (read-only).** Its own daily cron, `/api/cron/event-history-import`, runs at 04:30 MYT (20:30 UTC, `vercel.json`) and imports as many un-synced mapped rows as fit in about 50 s (up to 200 rows per run, `IMPORT_BUDGET_MS`). It uses the same CRON_SECRET check. The inventory sync still runs a small fallback step (up to 3 rows, within 12 s). A failed or unfinished read is recorded on the row (`shopify_import_attempts`, `shopify_import_error`). After 3 failed tries the row is skipped so it cannot block the queue; the per-row Re-sync button resets it. The import never overwrites a seeded `shopify_sales`; it only fills it when it is empty. Admins can re-sync one row from `/admin/events/history/[id]`.
 - **Daily extras are skipped** if the inventory sync has already used most of its 60 s limit. They run the next day.
 - **Pages (admin/ops only):** `/admin/events/history` (totals, medians, pair mix, sort, year and category filters, sheet vs Shopify with a RM1 flag) and `/admin/events/history/[id]` (edit with a reason, logged to `event_history_log`; top colours; unmatched SKUs; change log).
 - **Edits:** sheet rows take figure edits; snapshot rows take category and notes only. Changing a category also changes the event.
 - **Event page:** category select, and the "Similar past events" card (expected range, cover and unlock counts, crew check, tier counts, closest events).
-- **Not built:** auto colours on layouts (items 9–12 and 17). Separate follow-up PR.
+- **Auto colours on layouts** use this history: see "Auto and Manual colours" under Event layout builder. The ranking rules are in `lib/event-history/ranking.ts`.

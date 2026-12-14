@@ -37,6 +37,7 @@ const PlacedSchema = z.object({
   hooks_per_board: z.union([z.literal(6), z.literal(7)]).nullable().optional(),
   hook_type: z.enum(HOOK_TYPES).nullable().optional(),
   bring_patch_machines: z.boolean().optional(),
+  colour_mode: z.enum(['auto', 'manual']).optional(),
   // Board per colour (1 = top). Missing = Any board. A board above the rack's panel count is kept and treated as Any board.
   boards: z.record(z.string().max(64), z.number().int().min(1).max(20)).optional(),
 })

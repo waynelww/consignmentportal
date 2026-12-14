@@ -19,6 +19,8 @@ import { formatMeasure } from '@/lib/layout/format'
 import { itemHooks, layoutHooks, pairsPerHook, type HookPairs } from '@/lib/layout/hooks'
 import { materialiseHooks, rackHooks, seatsOf, startingHooks } from '@/lib/layout/rack-hooks'
 import { RackHookEditor } from './RackHookEditor'
+import { colourModeOf, withManualSwitch } from '@/lib/layout/colour-mode'
+import type { AutoResponse } from '@/lib/layout/auto-colours'
 import { PART_VARIANT_LABELS } from '@/lib/layout/parts'
 import {
   CELL_UNITS, DEFAULT_HOOKS_PER_BOARD, DEFAULT_HOOK_TYPE, HOOK_TYPES, HOOK_TYPE_LABELS, HOOKS_PER_BOARD_OPTIONS, LAYOUT_UNITS, LAYOUT_UNIT_LABELS, MAX_GRID_CELLS, PRODUCT_TYPES, PRODUCT_TYPE_LABELS,
@@ -70,7 +72,22 @@ function colourName(c: ColourOption | undefined): string {
 }
 
 function newItem(fixtureId: string, x: number, y: number): PlacedFixture {
-  return { id: uid(), fixture_id: fixtureId, x, y, rotation: 0, types: [], product_ids: [], auto_pairs: true, pairs: {}, patches: false, hooks_per_board: null, hook_type: null }
+  return { id: uid(), fixture_id: fixtureId, x, y, rotation: 0, types: [], product_ids: [], auto_pairs: true, pairs: {}, patches: false, hooks_per_board: null, hook_type: null, colour_mode: 'auto' }
+}
+
+/** Writes the server's fill into the draft, for racks that are still Auto. Other racks are left alone. */
+function applyAutoFill(content: LayoutContent, racks: AutoResponse['racks']): LayoutContent {
+  return {
+    ...content,
+    items: content.items.map((i) => {
+      const fill = racks[i.id]
+      if (!fill || colourModeOf(i) !== 'auto') return i
+      const { pairs: _p, auto_pairs: _a, boards: _b, ...rest } = i
+      const out: PlacedFixture = { ...rest, product_ids: fill.product_ids, hooks: fill.hooks, colour_mode: 'auto' }
+      if (Object.keys(fill.boards).length > 0) out.boards = fill.boards
+      return out
+    }),
+  }
 }
 
 /** Keeps only colours whose type is still chosen; drops their pairs too. */
@@ -112,6 +129,8 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
   useEffect(() => {
     setDraft(savedContent)
     setSelectedId(null)
+    setAutoFilled(new Set())
+    setAutoNote(null)
     // savedVersion changes exactly when the server copy changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedVersion])
@@ -144,6 +163,81 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(savedContent), [draft, savedContent])
   // The page's 3D view says when the Plan has unsaved changes.
   useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
+
+  // Auto colours (Auto/Manual per rack). Final layouts are never refreshed. See lib/layout/auto-colours.ts.
+  const isFinal = view.status === 'final'
+  const dirtyRef = useRef(false)
+  useEffect(() => { dirtyRef.current = dirty }, [dirty])
+  const [autoFilled, setAutoFilled] = useState<Set<string>>(new Set())
+  const [autoReasons, setAutoReasons] = useState<Record<string, Record<string, string>>>({})
+  const [autoNote, setAutoNote] = useState<string | null>(null)
+  const openedRef = useRef(false)
+
+  // Auto result for the draft: merged into the unsaved changes, nothing saved.
+  async function fillDraft(content: LayoutContent, rackIds: string[] | null) {
+    try {
+      const res = await fetch(`/api/events/${eventId}/layout/auto`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'draft', content, rack_ids: rackIds ?? undefined }),
+      })
+      const body = (await res.json().catch(() => null)) as AutoResponse | { error?: string } | null
+      if (!res.ok || !body || !('changed' in body)) {
+        toast.error((body as { error?: string } | null)?.error ?? 'Could not refresh auto colours')
+        return
+      }
+      setAutoReasons((r) => ({ ...r, ...body.reasons }))
+      // Every rack the refill covered is marked auto-filled (see responseOf), so a save keeps it Auto.
+      setDraft((prev) => applyAutoFill(prev, body.racks))
+      setAutoFilled((s) => new Set([...s, ...Object.keys(body.racks)]))
+    } catch {
+      toast.error('Could not reach the server to refresh auto colours. Your changes are still here.')
+    }
+  }
+
+  // When the page opens: refresh the Auto racks of the saved layout. A new version only if a rack changed.
+  // If the editor has unsaved changes, the result goes into those instead of being saved.
+  useEffect(() => {
+    if (isFinal || openedRef.current) return
+    openedRef.current = true
+    void (async () => {
+      if (dirtyRef.current) { await fillDraft(draft, null); return }
+      try {
+        const res = await fetch(`/api/events/${eventId}/layout/auto`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'save', base_version: savedVersion }),
+        })
+        const body = (await res.json().catch(() => null)) as AutoResponse | null
+        if (!res.ok || !body || !('changed' in body)) return
+        setAutoReasons(body.reasons)
+        if (body.changed.length === 0) return
+        const n = body.changed.length
+        toast.success(`Auto colours refreshed: ${n} rack${n === 1 ? '' : 's'} (version ${body.version})`)
+        if (dirtyRef.current) {
+          setAutoNote(`Auto colours were saved as version ${body.version}. Your unsaved changes are kept. Reload the page to see the new colours before you save.`)
+        } else {
+          onSaved()
+        }
+      } catch {
+        // Auto colours are a convenience: the editor works without them.
+      }
+    })()
+    // Runs once per page open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  /** A hand change to a rack's colours, hooks or boards: the rack becomes Manual (see withManualSwitch). */
+  function updateRack(id: string, fn: (it: PlacedFixture) => PlacedFixture) {
+    setDraft((prev) => ({ ...prev, items: prev.items.map((i) => (i.id === id ? withManualSwitch(i, fn(i)) : i)) }))
+  }
+
+  /** Back to auto: the rack is Auto again and its colours and hooks are refilled from the latest sales. */
+  function backToAuto(id: string) {
+    const next: LayoutContent = { ...draft, items: draft.items.map((i) => (i.id === id ? { ...i, colour_mode: 'auto' as const } : i)) }
+    setDraft(next)
+    void fillDraft(next, [id])
+  }
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange])
   useEffect(() => {
     if (!dirty) return
@@ -424,7 +518,7 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
       const res = await fetch(`/api/events/${eventId}/layout`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ base_version: savedVersion, content: draft, reason: withReason }),
+        body: JSON.stringify({ base_version: savedVersion, content: draft, reason: withReason, auto_rack_ids: [...autoFilled] }),
       })
       const body = await res.json().catch(() => ({}))
       if (!res.ok) {
@@ -484,6 +578,12 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
 
   return (
     <div className="space-y-4">
+      {autoNote && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 flex items-start justify-between gap-3">
+          <span>{autoNote}</span>
+          <button type="button" onClick={() => setAutoNote(null)} className="font-semibold underline shrink-0">Dismiss</button>
+        </div>
+      )}
       {/* Booth and grid settings */}
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4 grid gap-3 md:grid-cols-[repeat(3,minmax(0,1fr))_auto] items-end">
         <div>
@@ -699,7 +799,12 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
                     const on = sel.types.includes(t)
                     return (
                       <button key={t} type="button"
-                        onClick={() => updateItem(sel.id, (it) => withTypes(it, on ? it.types.filter((x) => x !== t) : [...it.types, t], colourById))}
+                        onClick={() => {
+                          const replaced = withTypes(sel, on ? sel.types.filter((x) => x !== t) : [...sel.types, t], colourById)
+                          const next: LayoutContent = { ...draft, items: draft.items.map((i) => (i.id === sel.id ? replaced : i)) }
+                          setDraft(next)
+                          if (!isFinal && pegboardPanels(selDef) > 0 && colourModeOf(replaced) === 'auto') void fillDraft(next, [sel.id])
+                        }}
                         className={cn('rounded-full border px-2.5 py-1 text-[11px] font-semibold', on ? 'border-[#0A0A0A] bg-[#0A0A0A] text-[#FFD700]' : 'border-gray-200 text-gray-600 hover:bg-gray-50')}>
                         {PRODUCT_TYPE_LABELS[t]}
                       </button>
@@ -724,9 +829,9 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
                         const on = sel.product_ids.includes(c.id)
                         return (
                           <button key={c.id} type="button"
-                            onClick={() => updateItem(sel.id, (it) => pegboardPanels(selDef) > 0
-                              ? toggleRackColour(it, c.id, selDef, layoutHooks(draft), view.hook_pairs, rackCategoryOf)
-                              : toggleColour(it, c.id, selDef.display_capacity))}
+                            onClick={() => (pegboardPanels(selDef) > 0
+                              ? updateRack(sel.id, (it) => toggleRackColour(it, c.id, selDef, layoutHooks(draft), view.hook_pairs, rackCategoryOf))
+                              : updateItem(sel.id, (it) => toggleColour(it, c.id, selDef.display_capacity)))}
                             className={cn('rounded-lg border p-1 text-left', on ? 'border-[#B45309] ring-2 ring-[#FFD700]' : 'border-gray-200 hover:bg-gray-50')}
                             data-colour={c.sku}>
                             <div className="aspect-square w-full overflow-hidden rounded-md bg-gray-100">
@@ -750,7 +855,8 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
                 <RackHookEditor item={sel} def={selDef} layout={layoutHooks(draft)} hookPairs={view.hook_pairs}
                   colourLabel={(pid) => `${colourById.get(pid)?.sku ?? '?'} ${colourName(colourById.get(pid))}`}
                   categoryOf={rackCategoryOf} converted={savedTypedIds.has(sel.id)}
-                  onChange={(next) => updateItem(sel.id, () => next)} />
+                  auto={{ mode: colourModeOf(sel), final: isFinal, reasons: autoReasons[sel.id], onBackToAuto: () => backToAuto(sel.id) }}
+                  onChange={(next) => updateRack(sel.id, () => next)} />
               )}
               {pegboardPanels(selDef) === 0 && sel.product_ids.length > 0 && (() => {
                 const hookLayout = layoutHooks(draft)

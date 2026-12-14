@@ -30,6 +30,8 @@ const SaveBody = z.object({
   base_version: z.number().int().min(0),
   content: z.unknown(),
   reason: z.string().max(300).nullable().optional(),
+  // Racks the editor filled automatically in this draft (Auto colours). They may change without turning Manual.
+  auto_rack_ids: z.array(z.string().min(1).max(64)).max(500).optional(),
 })
 
 export async function PUT(request: NextRequest, { params }: Ctx) {
@@ -51,6 +53,7 @@ export async function PUT(request: NextRequest, { params }: Ctx) {
       content: content.content,
       userId: auth.user.id,
       reason: body.data.reason ?? null,
+      autoRackIds: new Set(body.data.auto_rack_ids ?? []),
     })
     return NextResponse.json(result)
   } catch (e) {
