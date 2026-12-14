@@ -89,3 +89,68 @@ export async function fetchUnitsSoldAtLocation(params: {
 
   return skuToQty
 }
+
+/**
+ * Read-only: net sales and units per SKU at one Shopify location, for event history.
+ * Pages until every order in the window is read, or stops at `budgetMs` and returns
+ * complete=false. Callers must not mark a partial read as synced.
+ * Net sales = line-item discounted total (after line discounts, before order-level refunds).
+ */
+export async function fetchNetSalesAtLocation(params: {
+  locationId: string
+  startDate: string
+  endDate: string
+  budgetMs: number
+}): Promise<{ lines: Map<string, { qty: number; netSales: number }>; complete: boolean; orders: number }> {
+  const domain = process.env.SHOPIFY_STORE_DOMAIN
+  const token = process.env.SHOPIFY_ADMIN_TOKEN
+  if (!domain || !token) throw new Error('Missing SHOPIFY_STORE_DOMAIN or SHOPIFY_ADMIN_TOKEN env vars')
+
+  const started = Date.now()
+  const lines = new Map<string, { qty: number; netSales: number }>()
+  let orders = 0
+  let after: string | null = null
+  const searchQuery = `created_at:>='${params.startDate}' AND created_at:<='${params.endDate}T23:59:59Z'`
+
+  for (;;) {
+    if (Date.now() - started > params.budgetMs) return { lines, complete: false, orders }
+    const query = `
+      query EventOrdersNet($first: Int!, $after: String, $query: String!) {
+        orders(first: $first, after: $after, query: $query) {
+          edges { cursor node {
+            id
+            physicalLocation { id }
+            lineItems(first: 100) { edges { node { sku quantity discountedTotalSet { shopMoney { amount } } } } }
+          } }
+          pageInfo { hasNextPage endCursor }
+        }
+      }`
+    const res = await fetch(`https://${domain}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`, {
+      method: 'POST',
+      headers: { 'X-Shopify-Access-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, variables: { first: 50, after, query: searchQuery } }),
+    })
+    if (!res.ok) throw new Error(`Shopify API ${res.status}`)
+    const json = await res.json() as {
+      data?: { orders: { edges: { node: { physicalLocation: { id: string } | null; lineItems: { edges: { node: { sku: string | null; quantity: number; discountedTotalSet: { shopMoney: { amount: string } } } }[] } } }[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } } }
+      errors?: { message: string }[]
+    }
+    if (json.errors?.length) throw new Error(`Shopify GraphQL: ${json.errors.map((e) => e.message).join('; ')}`)
+    const conn = json.data?.orders
+    if (!conn) return { lines, complete: true, orders }
+    for (const edge of conn.edges) {
+      if (edge.node.physicalLocation?.id !== params.locationId) continue
+      orders++
+      for (const li of edge.node.lineItems.edges) {
+        const sku = (li.node.sku ?? '').trim().toUpperCase()
+        if (!sku) continue
+        const cur = lines.get(sku) ?? { qty: 0, netSales: 0 }
+        cur.qty += li.node.quantity
+        cur.netSales += Number(li.node.discountedTotalSet.shopMoney.amount)
+        lines.set(sku, cur)
+      }
+    }
+    if (!conn.pageInfo.hasNextPage) return { lines, complete: true, orders }
+    after = conn.pageInfo.endCursor
+  }
+}

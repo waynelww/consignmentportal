@@ -17,6 +17,9 @@ import { eventStockPrefillKey, parsePrefill } from '@/lib/layout/prefill'
 import { StockListToggle, StockListPanel, type StockListLineIn } from '@/components/stock/StockListReader'
 import { isExcludedFromPos, isPatchSku } from '@/lib/pos/catalog'
 import { EventSizeSelector } from '@/components/events/EventSizeSelector'
+import { EventCategorySelect } from '@/components/events/event-category-select'
+import { SimilarEventsCard } from '@/components/events/similar-events-card'
+import { normalizeCategory } from '@/lib/event-history/rules'
 import type { EventSize } from '@/lib/layout/event-size'
 import type { PatchSummary } from '@/lib/pos/patches'
 
@@ -352,6 +355,7 @@ export default function EventDetailPage() {
               size={event.event_size ?? 'medium'}
               onChanged={(s) => setEvent((prev) => (prev ? { ...prev, event_size: s } : prev))}
             />
+            <EventCategorySelect eventId={event.id} initial={normalizeCategory((event as { category?: string }).category)} />
           </div>
           <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
             {isActive && (
@@ -379,6 +383,7 @@ export default function EventDetailPage() {
       <PartTimersSection eventId={event.id} isActive={isActive} />
       <TargetCalculator eventId={event.id} eventName={event.name} startDate={event.start_date} endDate={event.end_date}
         onSaved={() => setSalesKey((k) => k + 1)} />
+      <SimilarEventsCard eventId={event.id} />
 
       {/* Layout: plan the booth, and the fixtures and stock to bring. */}
       <LayoutSummaryCard eventId={event.id} />

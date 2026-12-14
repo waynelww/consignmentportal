@@ -5,6 +5,7 @@ import { transferStock } from '@/lib/inventory/transfer-stock'
 import { posSoldByProduct } from '@/lib/pos/sold'
 import { reasons, summariseEventLedger } from '@/lib/events/stock-ledger'
 import { loadPatchProductIds } from '@/lib/pos/server'
+import { snapshotEvent } from '@/lib/event-history/db'
 
 const CloseSchema = z.object({
   items: z.array(z.object({
@@ -176,6 +177,14 @@ export async function POST(
   }))
 
   await svc.from('events').update({ status: 'closed', closed_at: closedAt }).eq('id', eventId)
+
+  // Event history snapshot. Never blocks the close: a failure is logged and the daily job retries.
+  try {
+    const snap = await snapshotEvent(svc, eventId)
+    if (snap.status === 'error') console.error('[close] event history snapshot failed:', snap.error)
+  } catch (e) {
+    console.error('[close] event history snapshot threw:', (e as Error).message)
+  }
 
   return Response.json({ success: true, results, tallies: results.every((r) => r.variance === 0) })
 }
