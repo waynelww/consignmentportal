@@ -12,6 +12,7 @@
 import { type NextRequest } from 'next/server'
 import { syncShopifyInventory, type SyncSource } from '@/lib/shopify/sync-inventory'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { runHistoryExtras } from '@/lib/event-history/cron'
 
 export const maxDuration = 60
 
@@ -67,7 +68,10 @@ async function runSync(request: NextRequest) {
   // Same lines the admin Refresh shows: SKU renames, photos, conflicts, not linked.
   for (const line of result.summary) console.log(`[cron sync-shopify-inventory] ${line}`)
 
-  return Response.json({ ok: true, duration_ms, ...result })
+  // Extra steps after the inventory sync: XCMS event history snapshot and read-only Shopify import.
+  // Each has its own try/catch and time budget (lib/event-history/cron.ts).
+  const history = await runHistoryExtras(start)
+  return Response.json({ ok: true, duration_ms, ...result, history })
 }
 
 export async function GET(request: NextRequest) {

@@ -2097,4 +2097,10 @@ final", with no reason needed.
 - Shopify mappings (31 rows) are seeded on the sheet rows. Shopify figures are read-only; this system never writes to Shopify.
 - Pure rules live in `lib/event-history/` (rules, similar events, crew check, snapshot builder, SKU matching, colour ranking). Tests: `npx tsx scripts/test-event-history.ts`.
 - Part-timers never see history, costs, profit or suggestions. Admin/ops only.
-- Not yet built (see PR description): XCMS snapshot on close and daily cron, `/admin/events/history` page, category select, similar-events card, auto colours on layouts, Shopify import job.
+- **XCMS snapshot.** Runs when an event is closed (`app/api/events/[eventId]/close`) and in the daily `sync-shopify-inventory` route as an extra step. It writes the row by `event_id` only (never name or dates). It skips test events named "Office" or "cm". Each run refreshes events ended in the last 7 days, plus any ended event with no history row yet. Pesta Kita Baik Baik (27–29 Nov 2026) gets its row on the first daily run after deploy. The sheet row "PestaKita" (26–28 Jun 2026) is a different event and is never touched.
+- **Shopify import (read-only).** Also an extra step in the daily sync: up to 3 un-synced mapped rows per run, within a 12 s budget. A read that does not finish is not marked synced, so the next run retries it. Admins can re-sync one row from `/admin/events/history/[id]`.
+- **Daily extras are skipped** if the inventory sync has already used most of its 60 s limit. They run the next day.
+- **Pages (admin/ops only):** `/admin/events/history` (totals, medians, pair mix, sort, year and category filters, sheet vs Shopify with a RM1 flag) and `/admin/events/history/[id]` (edit with a reason, logged to `event_history_log`; top colours; unmatched SKUs; change log).
+- **Edits:** sheet rows take figure edits; snapshot rows take category and notes only. Changing a category also changes the event.
+- **Event page:** category select, and the "Similar past events" card (expected range, cover and unlock counts, crew check, tier counts, closest events).
+- **Not built:** auto colours on layouts (items 9–12 and 17). Separate follow-up PR.

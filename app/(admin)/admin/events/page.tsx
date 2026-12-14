@@ -111,6 +111,10 @@ export default function EventsPage() {
       <div className="flex items-center justify-between">
         <p className="text-sm text-gray-500">Track stock checked out to pop-ups, roadshows, and one-off events — separate from the consignment store network.</p>
         <div className="flex items-center gap-2 shrink-0">
+          <a href="/admin/events/history"
+            className="flex items-center gap-2 px-3 py-2 border border-gray-200 rounded-lg text-sm hover:bg-gray-50 transition-colors">
+            Event history
+          </a>
           <button onClick={() => setSettingsOpen(true)}
             className="flex items-center gap-2 px-3 py-2 border border-gray-200 rounded-lg text-sm hover:bg-gray-50 transition-colors">
             <Settings2 size={16} /> Target settings

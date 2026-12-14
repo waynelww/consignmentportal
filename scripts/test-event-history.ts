@@ -219,4 +219,88 @@ test('hooks: never exceed rack capacity, every colour gets at least one', () => 
   assert.ok((big.get('A') ?? 0) > (big.get('C') ?? 0));
 });
 
+
+import { summarise } from '../lib/event-history/summary';
+import { buildSimilarView } from '../lib/event-history/card';
+import { buildImportItems } from '../lib/event-history/import';
+import { parseEdit, editableFields } from '../lib/event-history/edit';
+import { readdirSync, statSync } from 'node:fs';
+
+test('summary: totals, medians, profit split and pair mix from the seed', () => {
+  const rows = sheet.map((r) => ({
+    sales: Number(r.sales), days: Number(r.days), rental: Number(r.rental), pt_cost: Number(r.pt_cost),
+    pt_days: Math.round(Number(r.pt_cost) / 120), ft_cost: Number(r.ft_cost), delivery: Number(r.delivery),
+    ankle: Number(r.ankle), half: Number(r.half), crew: Number(r.crew), no_show: Number(r.no_show),
+    designed: Number(r.designed), kids: Number(r.kids),
+  }));
+  const s = summarise(rows);
+  assert.equal(s.events, 42);
+  assert.equal(s.totalSales, 255961.74);
+  assert.equal(s.inProfit + s.inLoss <= 42, true);
+  assert.ok(s.medianSalesPerDay > 0);
+  assert.equal(s.pairMix.reduce((t, m) => t + m.pairs, 0), s.pairs);
+});
+
+test('similar card: range, reached counts, tiers, crew amber and closest', () => {
+  const v = buildSimilarView({
+    history: hist, category: 'bazaar', days: 3, plannedPtDays: 2,
+    coverLine: 5000, unlockLine: 6000,
+    tiers: [{ label: 'Tier 1', amount: 2000 }, { label: 'Tier 2', amount: 9000 }],
+  });
+  assert.equal(v.empty, false);
+  assert.equal(v.tier, 'category_days');
+  assert.deepEqual(v.cover, { reached: 2, of: 3, line: 5000 });
+  assert.deepEqual(v.tiers[1], { label: 'Tier 2', amount: 9000, reached: 0, of: 3 });
+  assert.equal(v.crew.amber, false); // 2 PT days x RM2,000 = RM4,000, within expected range
+  const big = buildSimilarView({ history: hist, category: 'bazaar', days: 3, plannedPtDays: 14, coverLine: 1, unlockLine: 2, tiers: [] });
+  assert.ok(!big.empty && big.crew.amber); // 14 x RM2,000 = RM28,000, above expected range
+  assert.equal(v.closest[0].name, 'A');
+});
+
+test('similar card: empty history gives an empty view, not a crash', () => {
+  const v = buildSimilarView({ history: [], category: 'sport', days: 2, plannedPtDays: 3, coverLine: 1, unlockLine: 2, tiers: [] });
+  assert.equal(v.empty, true);
+});
+
+test('import: rows are the same on every run (idempotent), unmatched kept, non-pairs flagged', () => {
+  const lines = new Map([['ABC-1', { qty: 4, netSales: 100 }], ['PATCHES', { qty: 3, netSales: 12 }], ['ZZZ', { qty: 1, netSales: 9 }]]);
+  const products = [{ id: 'p1', sku: 'abc-1' }];
+  const a = buildImportItems(lines, products);
+  const b = buildImportItems(lines, products);
+  assert.deepEqual(a, b);
+  assert.equal(a.totalSales, 121);
+  assert.deepEqual(a.unmatched.sort(), ['PATCHES', 'ZZZ']);
+  assert.equal(a.items.find((i) => i.sku === 'PATCHES')!.is_pair, false);
+});
+
+test('edit rules: sheet figures editable, snapshot rows only category and notes', () => {
+  assert.ok(editableFields('sheet').includes('sales'));
+  assert.deepEqual([...editableFields('xcms')].sort(), ['category', 'notes']);
+  assert.equal(parseEdit('xcms', 'sales', 100).ok, false);
+  assert.equal(parseEdit('sheet', 'category', 'festival').ok, true);
+  assert.equal(parseEdit('sheet', 'category', 'nope').ok, false);
+  assert.equal(parseEdit('sheet', 'days', 0).ok, false);
+  const pt = parseEdit('sheet', 'pt_cost', 1149);
+  assert.ok(pt.ok && pt.extra?.pt_days === 10);
+  assert.equal(parseEdit('sheet', 'sales', -5).ok, false);
+});
+
+test('guard: no part-timer route, page or component reads event history', () => {
+  const dirs = ['app/api/pos', 'app/pos', 'lib/pos', 'components/pos'];
+  const walk = (d: string): string[] => {
+    try {
+      return readdirSync(join(root, d)).flatMap((f) => {
+        const p = join(root, d, f);
+        return statSync(p).isDirectory() ? walk(join(d, f)) : [p];
+      });
+    } catch { return []; }
+  };
+  const files = dirs.flatMap(walk).filter((f) => /\.(ts|tsx)$/.test(f));
+  assert.ok(files.length > 0);
+  for (const f of files) {
+    const src = readFileSync(f, 'utf8');
+    assert.ok(!/event_history|similar-events|event-history|SimilarEvents/.test(src), `part-timer code must not reference event history: ${f}`);
+  }
+});
+
 console.log(`test-event-history: ${passed} tests passed`);
