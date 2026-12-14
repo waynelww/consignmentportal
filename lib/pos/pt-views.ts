@@ -7,7 +7,7 @@
 // below return only the allowed fields; assertNoForbiddenKeys (used by the
 // test) checks a whole response for the banned names.
 
-import { tierHit, tiersForDay, nextTier, type BonusAmounts, type TargetDay } from './bonus'
+import { tierHit, tiersForDay, type BonusAmounts, type TargetDay } from './bonus'
 
 const r2 = (n: number) => Math.round(n * 100) / 100
 
@@ -30,13 +30,14 @@ export function assertNoForbiddenKeys(value: unknown, path = '$'): void {
 
 export interface MeDayInput { day: string; total: number; eligible: number }
 export interface MeDay {
-  day: string; label: string; sales: number; tiers: [number, number, number] | null
-  progress: number; tier: 0 | 1 | 2 | 3; bonus: number; next: { tier: number; more: number } | null
+  day: string; sales: number; eligible: number; tiers: [number, number, number] | null
+  tier: 0 | 1 | 2 | 3; bonus: number
 }
 
 /**
- * One row per event day from the start up to and including today, with that day's
- * sales, tiers (from the Event Target), progress (bonus-counted sales), tier and bonus.
+ * One row per event day from the start up to and including today: total sales, the
+ * bonus-counted amount (eligible), the day's tiers (from the Event Target), the tier
+ * reached (from eligible only) and the bonus.
  */
 export function buildMeDays(args: {
   startDate: string; endDate: string | null; today: string; targetDays: TargetDay[]; bonus: BonusAmounts; rows: MeDayInput[]
@@ -51,17 +52,15 @@ export function buildMeDays(args: {
   return days.filter((d) => d <= args.today).map((day) => {
     const r = byDay.get(day)
     const tiers = tiersForDay(args.startDate, day, args.targetDays)
-    const progress = r2(r?.eligible ?? 0)
-    const hit = tierHit(progress, tiers, args.bonus)
+    const eligible = r2(r?.eligible ?? 0)
+    const hit = tierHit(eligible, tiers, args.bonus)
     return {
       day,
-      label: tiers?.label ?? day,
       sales: r2(r?.total ?? 0),
+      eligible,
       tiers: tiers?.tiers ?? null,
-      progress,
       tier: hit.tier,
       bonus: hit.bonus,
-      next: nextTier(progress, tiers),
     }
   })
 }

@@ -6,11 +6,11 @@
 // are re-checked on the server for every sale.
 //
 // What a part-timer sees: their own sales and daily bonus tiers (RM20 / RM50 /
-// RM100 per person per day), the team leaderboard (names and sales), and the
-// team goal AMOUNT with whether it is reached (and RM still to go). Bonuses show
-// "Pending" until the team goal is hit, then "Unlocked". A part-timer never sees
-// event profit, fixed cost, the unlock amount, costs or anything about the MVP:
-// the APIs don't return those fields (see lib/pos/pt-views.ts).
+// RM100 per person per day), a tier bar per day (total sales fill it; a tier lights
+// up only from bonus-counted sales, lib/pos/bar.ts), the team leaderboard (names and
+// sales), and the team goal AMOUNT with whether it is reached (and RM still to go).
+// A part-timer never sees event profit, fixed cost, the unlock amount, costs or
+// anything about the MVP: the APIs don't return those fields (see lib/pos/pt-views.ts).
 //
 // Before the event's start date sign-in and browsing work, but selling is locked
 // (banner + the sale API refuses).
@@ -26,7 +26,8 @@ import { findByBarcode } from '@/lib/barcode/normalize'
 import { POS_CHIPS, chipMatches, remainingFor, type PosChip, type PosProduct } from '@/lib/pos/catalog'
 import { cartTotals, evaluateDiscount, type DiscountLine, type PosDiscount } from '@/lib/pos/discounts'
 import { WriteoffScreen } from '@/components/pos/WriteoffScreen'
-import { bonusStatusLabel, tierProgressLine, rmText } from '@/lib/pos/bonus'
+import { rmText } from '@/lib/pos/bonus'
+import { barState } from '@/lib/pos/bar'
 import { sellingOpensText } from '@/lib/pos/selling'
 
 type Staff = { id: string; name: string }
@@ -35,8 +36,8 @@ type Pay = 'cash' | 'card' | 'qr'
 
 interface TeamGoalView { amount: number; reached: boolean; to_go: number }
 interface MeDay {
-  day: string; label: string; sales: number; tiers: [number, number, number] | null
-  progress: number; tier: 0 | 1 | 2 | 3; bonus: number; next: { tier: number; more: number } | null
+  day: string; sales: number; eligible: number; tiers: [number, number, number] | null
+  tier: 0 | 1 | 2 | 3; bonus: number
 }
 interface MeData {
   today: string
@@ -709,55 +710,34 @@ function TeamGoalLine({ goal }: { goal: TeamGoalView | null }) {
   )
 }
 
-/** One day's bar: all three tiers, a "You" marker that slides, fill colour per tier. */
+/** The day's one bar: total sales fill it; tiers light up from bonus-counted sales only. No text. */
 function TierBar({ row, bonuses, goalReached }: { row: MeDay; bonuses: readonly number[]; goalReached: boolean }) {
   const marks = row.tiers ?? [0, 0, 0]
-  // 12% headroom so the top marker's labels stay on screen.
-  const top = Math.max(...marks, row.progress, 1) * 1.12
-  const target = Math.min(100, (row.progress / top) * 100)
+  const bar = barState(row.sales, row.eligible, marks, goalReached)
   const [pos, setPos] = useState(0)
-  // Start at 0 and move to the real figure on the next frame, so the marker
-  // slides on first show and again on every change (CSS transition below).
+  // Start at 0 and move to the real figure on the next frame, so the fill and the
+  // "You" marker slide on first show and again on every change (CSS transition).
   useEffect(() => {
-    const id = requestAnimationFrame(() => setPos(target))
+    const id = requestAnimationFrame(() => setPos(bar.fillPct))
     return () => cancelAnimationFrame(id)
-  }, [target])
+  }, [bar.fillPct])
 
   return (
-    <div className="space-y-2">
-      <div className="flex items-baseline justify-between gap-3 flex-wrap">
-        <p className="text-xs text-gray-500">Sales that count toward bonus</p>
-        <p className="text-3xl font-extrabold text-gray-900 tabular-nums">{fmtRM(row.progress)}</p>
-      </div>
-      <div className="relative mt-10 mb-10">
-        <div className="relative h-7 rounded-full bg-gray-200">
-          <div className="absolute inset-y-0 left-0 rounded-full transition-[width] duration-700 ease-out" style={{ width: `${pos}%`, background: TIER_FILL[row.tier] }} />
-          {marks.map((m, i) => m > 0 && (
-            <div key={i} className="absolute top-0 h-7" style={{ left: `${(m / top) * 100}%` }}>
-              <div className="w-[3px] h-7 bg-gray-800 -translate-x-1/2" />
-              <div className={cn('absolute -top-7 -translate-x-1/2 text-sm font-extrabold whitespace-nowrap', row.tier >= i + 1 ? 'text-[#008060]' : 'text-gray-800')}>
-                {row.tier >= i + 1 ? '✓ ' : ''}RM{bonuses[i]}
-              </div>
-              <div className="absolute top-8 -translate-x-1/2 text-xs text-gray-600 whitespace-nowrap">{fmtRM(m)}</div>
+    <div className="relative mt-9 mb-2">
+      <div className="relative h-7 rounded-full bg-gray-200">
+        <div className="absolute inset-y-0 left-0 rounded-full transition-[width] duration-700 ease-out" style={{ width: `${pos}%`, background: TIER_FILL[bar.tier] }} />
+        {marks.map((m, i) => m > 0 && (
+          <div key={i} className="absolute top-0 h-7" style={{ left: `${(m / bar.top) * 100}%` }}>
+            <div className="w-[3px] h-7 bg-gray-800 -translate-x-1/2" />
+            <div className={cn('absolute -top-6 -translate-x-1/2 text-xs font-extrabold whitespace-nowrap', bar.tier >= i + 1 ? 'text-[#008060]' : 'text-gray-800')}>
+              RM{bonuses[i]}
             </div>
-          ))}
-          <div className="absolute top-1/2 transition-[left] duration-700 ease-out" style={{ left: `${pos}%` }}>
-            <span className="absolute -translate-x-1/2 -translate-y-1/2 px-2.5 py-1 rounded-full bg-gray-900 text-white text-xs font-bold whitespace-nowrap shadow ring-2 ring-white">You</span>
           </div>
+        ))}
+        <div className="absolute top-1/2 transition-[left] duration-700 ease-out" style={{ left: `${pos}%` }}>
+          <span className="absolute -translate-x-1/2 -translate-y-1/2 px-2.5 py-1 rounded-full bg-gray-900 text-white text-xs font-bold whitespace-nowrap shadow ring-2 ring-white">You</span>
         </div>
       </div>
-      <p className="text-base font-semibold text-gray-900 text-center">
-        {tierProgressLine(row.progress, { label: row.label, tiers: [marks[0], marks[1], marks[2]] }, bonuses)}
-      </p>
-      {row.tier > 0 && (
-        <div className="rounded-lg bg-yellow-50 px-4 py-3 flex justify-between items-center gap-3">
-          <div className="min-w-0">
-            <p className="text-sm font-medium text-gray-800">Bonus earned · {TIER_NAME[row.tier]}</p>
-            <p className="text-[11px] text-gray-600">{bonusStatusLabel(goalReached)}</p>
-          </div>
-          <span className="text-xl font-extrabold text-gray-900 tabular-nums shrink-0">RM{row.bonus}</span>
-        </div>
-      )}
     </div>
   )
 }
@@ -822,9 +802,7 @@ function MeScreen({ base, refreshKey, onBack }: { base: string; refreshKey: numb
             </div>
             {row && row.tiers ? (
               <TierBar row={row} bonuses={me.bonus_amounts} goalReached={goalReached} />
-            ) : (
-              <p className="text-sm text-gray-500 text-center py-4">No bonus target for this day.</p>
-            )}
+            ) : null}
           </div>
 
           <div className="bg-white rounded-xl overflow-hidden">
@@ -836,18 +814,11 @@ function MeScreen({ base, refreshKey, onBack }: { base: string; refreshKey: numb
                 return (
                   <button key={d.day} onClick={() => pick(d.day)}
                     className={cn('w-full grid grid-cols-[1fr_auto_auto] gap-x-3 items-center px-4 py-3 text-left', active ? 'bg-green-50' : 'active:bg-gray-50')}>
-                    <span className="min-w-0">
-                      <span className="block text-sm font-semibold text-gray-900">{dayLabel(d.day)}{d.day === today ? ' · today' : ''}</span>
-                      <span className="block text-xs text-gray-500 tabular-nums">{d.tiers ? `Tier ${d.tier} reached` : 'No target'}</span>
-                    </span>
+                    <span className="min-w-0 text-sm font-semibold text-gray-900">{dayLabel(d.day)}</span>
                     <span className="text-right text-sm font-bold text-gray-900 tabular-nums whitespace-nowrap">{fmtRM(d.sales)}</span>
                     <span className="text-right text-sm tabular-nums whitespace-nowrap min-w-[4.5rem]">
-                      {d.bonus > 0 ? (
-                        <>
-                          <span className="block font-bold text-gray-900">RM{d.bonus}</span>
-                          <span className={cn('block text-[10px] font-semibold', goalReached ? 'text-[#008060]' : 'text-amber-700')}>{goalReached ? 'Unlocked' : 'Pending'}</span>
-                        </>
-                      ) : <span className="text-gray-400">—</span>}
+                      <span className="block text-xs font-bold text-gray-700">{d.tier > 0 ? `T${d.tier}` : '—'}</span>
+                      <span className="block font-bold text-gray-900">{d.bonus > 0 ? `RM${d.bonus}` : '—'}</span>
                     </span>
                   </button>
                 )

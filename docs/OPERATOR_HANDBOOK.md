@@ -955,25 +955,31 @@ never from Shopify stock. Migration: `supabase/migrations/20261127_event_pos.sql
   **Team goal** = `fixed_cost + profit_unlock_amount` (`lib/pos/goal.ts`, the same
   threshold `eligibleAmounts` uses). It is the only money figure a part-timer sees
   besides their own sales and bonus tiers: the amount and whether it is reached
-  (`team_goal` in `/me` and `/team`). Earned bonuses show **Pending, unlocks when
-  the team goal is hit** until then, and **Unlocked** after.
+  (`team_goal` in `/me` and `/team`). Bonus tiers and pay are unchanged: only
+  `bonus_eligible_amount` counts toward tiers and bonus, so before the goal is hit
+  nothing counts and no tier is earned.
   **Part-timers never see event profit, fixed cost, the unlock amount, costs or
-  anything about the MVP** — the APIs return no such field, and
+  anything about the MVP** — the APIs return no such field (the day rows carry only
+  the part-timer's own sales, bonus-counted amount, tier and bonus), and
   `scripts/test-pos.ts` fails if a PT route names one (`FORBIDDEN_PT_KEYS`,
   `lib/pos/pt-views.ts`).
 - **Part-timer screens** (header: ⚠️ Damaged, 🧾 Me, 🏆 Team; `/me` and `/team`
   APIs, `lib/pos/pt-views.ts`):
   - **Me** (one tab, phone-first): today's total (tap for Cash / Card / QR),
-    pairs and discounts; then the **tier bar** for the chosen day: one thick bar
-    covering all three tiers, markers at that day's per-person amounts labelled
-    with the bonus, a **You** marker at the day's bonus-counted sales that slides
-    on each saved sale, fill colour by tier reached, and the line "RM X more to
-    reach the RM50 bonus" / "Top bonus reached". Then **Days so far** (date, sales,
-    tier, bonus; tap a day to see its bar), then today's sales list.
+    pairs and discounts; then **one bar** for the chosen day (default today). The
+    bar's fill is the part-timer's **total sales that day**, so it moves with every
+    sale. Before the team goal is hit the fill stops at the first tier line. After
+    the goal it follows total sales. The **You** marker sits at the end of the fill.
+    Tier markers (RM20 / RM50 / RM100) light up, and the fill takes that tier's
+    colour, only when that day's `bonus_eligible_amount` reaches the tier, never
+    from total sales. The bar has no text. Then **Days so far**: date, sales, tier
+    (from bonus-counted sales), bonus; tap a day to show its bar. Then today's
+    sales list.
   - **Team**: the leaderboard with names and sales, switch **Today / Whole event**.
     Columns: rank, name, sales, days worked, average per day; team total on top.
   - **Team goal line** (Me and Team): "Team goal RM4,260 · RM … to go", or
-    "Reached ✓". Amount only, never the fixed cost or profit.
+    "Reached ✓". Amount only, never the fixed cost or profit. It is the only line
+    of text about the goal; bonus status is not labelled on the till.
   - **Preview before the start date**: sign-in and browsing work; selling is locked
     with the banner "Selling opens on Fri 18 Dec". The sale API refuses too
     (`SELLING_NOT_OPEN`, `lib/pos/selling.ts`).

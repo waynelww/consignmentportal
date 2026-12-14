@@ -1,7 +1,8 @@
 // npx tsx scripts/test-pos.ts — pins the Event POS discount and bonus rules.
 import assert from 'node:assert/strict'
 import { evaluateDiscount, cartTotals, type DiscountLine, type DiscountType } from '../lib/pos/discounts'
-import { eligibleAmounts, tierHit, tiersForDay, nextTier, tierProgressLine, bonusStatusLabel, rmText, PENDING_LABEL, UNLOCKED_LABEL } from '../lib/pos/bonus'
+import { eligibleAmounts, tierHit, tiersForDay, nextTier, rmText } from '../lib/pos/bonus'
+import { barState, tierFromEligible, firstTierLine } from '../lib/pos/bar'
 import { teamGoalAmount, teamGoalStatus, costLines } from '../lib/pos/goal'
 import { sellingOpen, sellingOpensText, dayShort } from '../lib/pos/selling'
 import { pickMvp, MVP_REWARD, MVP_MIN_DAYS } from '../lib/pos/mvp'
@@ -273,22 +274,50 @@ assert.equal(evaluateDiscount(d('per_pair_off', { amount: 2, unit_price: 13.99 }
 
 // ── Event POS: part-timer Me/Team, team goal, MVP, selling lock, sign-in log ──
 
-// Tier progress line (the text under the day's bar). KL Bike tiers: day 1 = 700 / 900 / 780 (per person).
-const bonusAmts = [20, 50, 100]
-const day1 = { label: 'Fri 18 Dec', tiers: [70, 150, 300] as [number, number, number] }
-assert.equal(tierProgressLine(0, day1, bonusAmts), 'RM70 more to reach the RM20 bonus', 'before tier 1: the first bonus')
-assert.equal(tierProgressLine(40, day1, bonusAmts), 'RM30 more to reach the RM20 bonus', 'progress shows the gap to the next tier')
-assert.equal(tierProgressLine(70, day1, bonusAmts), 'RM80 more to reach the RM50 bonus', 'tier 1 hit: next bonus is RM50')
-assert.equal(tierProgressLine(150, day1, bonusAmts), 'RM150 more to reach the RM100 bonus', 'tier 2 hit: next bonus is RM100')
-assert.equal(tierProgressLine(300, day1, bonusAmts), 'Top bonus reached', 'tier 3 hit: top bonus')
-assert.equal(tierProgressLine(9999, day1, bonusAmts), 'Top bonus reached', 'well past tier 3 still top')
-assert.equal(tierProgressLine(10, null, bonusAmts), 'No bonus target for this day', 'no Event Target day')
-assert.equal(tierProgressLine(1234.5, { label: 'x', tiers: [1500, 0, 0] }, bonusAmts), 'RM265.50 more to reach the RM20 bonus', 'cents shown only when there are cents')
+// The Me tab's bar. Fill = total sales of the day; tiers light up from bonus_eligible_amount only.
+// Tier lines for KL Bike day 1 (per person): 70 / 150 / 300.
+const marks = [70, 150, 300]
 assert.equal(rmText(4260), 'RM4,260', 'thousands separator, no decimals for whole ringgit')
-assert.equal(bonusStatusLabel(false), 'Pending, unlocks when the team goal is hit', 'earned bonus before the goal is pending')
-assert.equal(bonusStatusLabel(true), 'Unlocked', 'earned bonus after the goal is unlocked')
-assert.equal(PENDING_LABEL, 'Pending, unlocks when the team goal is hit')
-assert.equal(UNLOCKED_LABEL, 'Unlocked')
+assert.equal(rmText(265.5), 'RM265.50', 'cents shown when there are cents')
+
+// Before the team goal: the fill stops at the first tier line, however much is sold.
+assert.equal(firstTierLine(marks), 70)
+const beforeSmall = barState(40, 0, marks, false)
+assert.equal(beforeSmall.fill, 40, 'before the goal, sales under the first line fill normally')
+assert.equal(beforeSmall.tier, 0)
+const beforeAtLine = barState(70, 0, marks, false)
+assert.equal(beforeAtLine.fill, 70, 'before the goal, the fill can sit right up against the first line')
+const beforeOver = barState(900, 0, marks, false)
+assert.equal(beforeOver.fill, 70, 'before the goal, the fill never passes the first tier line')
+assert.equal(beforeOver.tier, 0, 'no bonus-counted sales before the goal: no tier lit')
+assert.ok(beforeOver.fillPct < 100, 'the fill stays inside the bar')
+
+// After the team goal: the fill follows total sales, from the first sale.
+const afterSome = barState(200, 0, marks, true)
+assert.equal(afterSome.fill, 200, 'after the goal the fill follows total sales')
+assert.equal(barState(500, 0, marks, true).fill, 500, 'and goes past the first line')
+assert.equal(barState(0, 0, marks, true).fill, 0, 'nothing sold: empty bar')
+
+// Goal hit mid-day: total 500, bonus-counted 230 (only the part above the goal line counts).
+const midDay = barState(500, 230, marks, true)
+assert.equal(midDay.fill, 500, 'total sales drive the fill once the goal is hit')
+assert.equal(midDay.tier, 2, 'tier 2 lights from the bonus-counted 230, not from the 500 sold')
+
+// Tiers come only from bonus_eligible_amount, never from total sales.
+assert.equal(barState(400, 0, marks, true).tier, 0, 'total 400 with nothing eligible: no tier')
+assert.equal(tierFromEligible(70, marks), 1, 'tier 1 at its line')
+assert.equal(tierFromEligible(149.99, marks), 1, 'just under tier 2')
+assert.equal(tierFromEligible(150, marks), 2)
+assert.equal(tierFromEligible(300, marks), 3)
+assert.equal(tierFromEligible(9999, marks), 3, 'top tier')
+assert.equal(tierFromEligible(0, [0, 0, 0]), 0, 'no tiers set')
+// Fill colour follows the tier reached: the same total can show different tiers depending on eligible.
+assert.equal(barState(310, 300, marks, true).tier, 3)
+assert.equal(barState(310, 100, marks, true).tier, 1)
+
+// Scale: the bar always has room past the last line (for its label).
+assert.ok(barState(0, 0, marks, false).top > 300, 'top leaves headroom past tier 3')
+assert.ok(barState(900, 900, marks, true).top >= 900, 'after the goal the scale grows to total sales')
 
 // Team goal: fixed_cost + profit_unlock_amount (KL Bike: 3,260 + 1,000).
 assert.equal(teamGoalAmount(3260, 1000), 4260, 'team goal = fixed cost + unlock amount')
@@ -364,6 +393,15 @@ assert.equal(me.length, 1, 'only days up to today')
 assert.equal(me[0].tier, 2, 'RM200 counted: tier 2 (RM150) hit')
 assert.equal(me[0].bonus, 50)
 assert.equal(me[0].sales, 300)
+const meSalesOnly = buildMeDays({
+  startDate: '2026-12-18', endDate: '2026-12-20', today: '2026-12-18', targetDays,
+  bonus: { bonus_tier1: 20, bonus_tier2: 50, bonus_tier3: 100 },
+  rows: [{ day: '2026-12-18', total: 400, eligible: 0 }],
+})
+assert.equal(meSalesOnly[0].tier, 0, 'RM400 sold but nothing bonus-counted: no tier')
+assert.equal(meSalesOnly[0].bonus, 0, 'and no bonus')
+assert.equal(meSalesOnly[0].eligible, 0)
+assert.equal(meSalesOnly[0].sales, 400)
 const board = buildLeaderboard([
   { staff_id: 'a', name: 'Ann', day: '2026-12-18', total: 300 },
   { staff_id: 'b', name: 'Ben', day: '2026-12-18', total: 300 },
