@@ -2088,3 +2088,13 @@ final", with no reason needed.
 - Migration `supabase/migrations/20261212_event_size_backup.sql` adds the column,
   the log, the settings rows and the two service-role functions. Apply it before
   the layout pages are deployed: they read `events.event_size`.
+
+## Event history (past events)
+
+- Table `event_history` holds past events: 42 sheet rows (`source = 'sheet'`, seeded from `supabase/seed/event_history_sheet.csv`) plus XCMS snapshots (`source = 'xcms'`, planned). `event_history_items` holds Shopify SKU lines per event, `event_history_log` holds edits with a reason. Migration: `supabase/migrations/20261218_event_history.sql`. **Not applied.** Needs operator approval before it runs.
+- Money: profit = sales − (rental + part-timer pay + full-timer fixed + delivery). Sock cost is never included. `pt_days` = `pt_cost / 120`, rounded.
+- Pairs = the six sock types (ankle, half, crew, no_show, designed, kids). Patches, free patches, tote bags and boxes are never pairs.
+- Shopify mappings (31 rows) are seeded on the sheet rows. Shopify figures are read-only; this system never writes to Shopify.
+- Pure rules live in `lib/event-history/` (rules, similar events, crew check, snapshot builder, SKU matching, colour ranking). Tests: `npx tsx scripts/test-event-history.ts`.
+- Part-timers never see history, costs, profit or suggestions. Admin/ops only.
+- Not yet built (see PR description): XCMS snapshot on close and daily cron, `/admin/events/history` page, category select, similar-events card, auto colours on layouts, Shopify import job.
