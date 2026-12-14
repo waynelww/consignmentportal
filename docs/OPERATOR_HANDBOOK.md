@@ -24,6 +24,7 @@ Live at **https://consignmentportal.vercel.app**. One Next.js app serving:
 |---|---|---|
 | Code | GitHub `waynelww/consignmentportal` | repo collaborator |
 | Hosting | Vercel (Hobby) — auto-deploys every push to `main` | push access = deploy ability |
+| Function region | `syd1` (Sydney), set by `"regions"` in `vercel.json` (14 Dec 2026) so server code runs next to Supabase (ap-southeast-2). Hobby allows one region at no cost; the default was `iad1` (US East) | changing it = a code change |
 | Database | Supabase project `mhdyurnrmpjxsjbhbxrp` | dashboard invite |
 | Shop | Shopify store `3127c9.myshopify.com` (xocks.co) | staff account if dashboard work needed |
 | Email marketing | Klaviyo | account invite if flows/templates needed |
