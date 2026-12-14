@@ -7,6 +7,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { buildOutputs, type LayoutOutputs, type OutputProduct, type PosHistory } from './outputs'
 import { diffLayout } from './diff'
 import { materialiseHooks } from './rack-hooks'
+import { enforceManualSwitch } from './colour-mode'
 import { checkLayoutGeometry, isLayoutColour } from './validate'
 import { eventDays, layoutStatus, finalReminder, changesSinceFinal, mytToday } from './status'
 import { DEFAULT_LAYOUT_CONTENT, type Accessory, type FixtureDef, type LayoutContent, type LayoutUnit } from './types'
@@ -301,6 +302,10 @@ export interface SaveInput {
   reason: string | null
   /** Restores keep their own wording in the log. */
   restoredFrom?: number
+  /** Racks this save filled automatically (auto-server.ts). Any other change to an Auto rack makes it Manual. */
+  autoRackIds?: Set<string>
+  /** The auto refresh writes its own lines (one per rack) instead of the diff. */
+  linesOverride?: string[]
 }
 
 export interface SaveResult {
@@ -328,6 +333,9 @@ export async function saveLayout(svc: Svc, input: SaveInput): Promise<SaveResult
   const fixtureById = new Map(fixtures.map((f) => [f.id, f]))
   const colourById = new Map(colours.map((c) => [c.id, c]))
   const categoryOf = (pid: string) => colourById.get(pid)?.category ?? 'other'
+  // A hand change to an Auto rack makes it Manual here too, so the server never trusts the browser's mode alone.
+  const prevMaterial = row && row.version > 0 ? materialiseHooks(row.content, fixtureById, hookPairs, categoryOf).content : null
+  input = { ...input, content: enforceManualSwitch(prevMaterial, input.content, input.autoRackIds ?? new Set()) }
 
   const badColour = input.content.items
     .flatMap((i) => i.product_ids)
@@ -353,10 +361,10 @@ export async function saveLayout(svc: Svc, input: SaveInput): Promise<SaveResult
   }
 
   // Both sides count pegboard racks in hooks, so an older layout converted on read is not a change.
-  const prev = row && row.version > 0 ? materialiseHooks(row.content, fixtureById, hookPairs, categoryOf).content : null
+  const prev = prevMaterial
   const next = materialiseHooks(input.content, fixtureById, hookPairs, categoryOf).content
   const layoutHookDefaults = layoutHooks(next)
-  const lines = diffLayout(prev, next, {
+  const lines = input.linesOverride ?? diffLayout(prev, next, {
     fixtureName: (id) => fixtureById.get(id)?.name ?? 'A fixture',
     colourLabel: (id) => colourById.get(id)?.sku ?? 'a colour',
     partName: (id) => partById.get(id)?.name ?? 'A removed part',

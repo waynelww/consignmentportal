@@ -8,6 +8,7 @@ import { itemHooks, pairsPerHook, type HookPairs } from '@/lib/layout/hooks'
 import { autoSplitHooks, hookUsage, maxHooksFor, pegboardPanels, rackHooks, seatsOf, validBoard } from '@/lib/layout/rack-hooks'
 import { pruneBoards, setBoard } from '@/lib/layout/boards'
 import { HOOK_TYPE_LABELS, type FixtureDef, type HookType, type HooksPerBoard, type PlacedFixture } from '@/lib/layout/types'
+import type { ColourMode } from '@/lib/layout/colour-mode'
 
 interface Props {
   item: PlacedFixture
@@ -21,9 +22,11 @@ interface Props {
   /** The saved layout had this rack's pairs typed by hand; they were converted to hooks. Shown until saved. */
   converted: boolean
   onChange: (next: PlacedFixture) => void
+  /** Auto or Manual colours (lib/layout/colour-mode.ts), the reasons for Auto colours, and Back to auto. */
+  auto?: { mode: ColourMode; final: boolean; reasons?: Record<string, string>; onBackToAuto: () => void }
 }
 
-export function RackHookEditor({ item, def, layout, hookPairs, colourLabel, categoryOf, converted, onChange }: Props) {
+export function RackHookEditor({ item, def, layout, hookPairs, colourLabel, categoryOf, converted, onChange, auto }: Props) {
   const panels = pegboardPanels(def)
   const eff = itemHooks(item, layout)
   const r = rackHooks(item, def, layout, hookPairs, categoryOf)
@@ -59,7 +62,26 @@ export function RackHookEditor({ item, def, layout, hookPairs, colourLabel, cate
 
   return (
     <div>
-      <p className="text-xs font-semibold text-gray-700 mb-1.5">Hooks per colour</p>
+      <div className="flex items-center justify-between gap-2 mb-1.5">
+        <p className="text-xs font-semibold text-gray-700">Hooks per colour</p>
+        {auto && (
+          <span className={auto.mode === 'auto' ? 'rounded-full bg-[#FFD700] px-2 py-0.5 text-[10px] font-bold text-[#0A0A0A]' : 'rounded-full bg-gray-200 px-2 py-0.5 text-[10px] font-bold text-gray-700'}>
+            {auto.mode === 'auto' ? 'Auto' : 'Manual'}
+          </span>
+        )}
+      </div>
+      {auto && !auto.final && auto.mode === 'auto' && (
+        <p className="mb-1.5 text-[11px] text-gray-600">Colours and hooks follow the latest sales. Change a colour, hook or board to make this rack Manual.</p>
+      )}
+      {auto && !auto.final && auto.mode === 'manual' && (
+        <div className="mb-1.5 flex items-center gap-2 text-[11px]">
+          <span className="text-gray-600">Manual: auto leaves this rack alone.</span>
+          <button type="button" onClick={auto.onBackToAuto} className="font-semibold text-[#B45309] hover:underline">Back to auto</button>
+        </div>
+      )}
+      {auto && auto.final && (
+        <p className="mb-1.5 text-[11px] text-gray-600">Layout is Final: colours are frozen.</p>
+      )}
 
       <p className="text-xs font-semibold text-gray-900 tabular-nums">
         Hooks used {usage.used} / {usage.total} · {totalPairs} pairs
@@ -100,7 +122,15 @@ export function RackHookEditor({ item, def, layout, hookPairs, colourLabel, cate
           return (
             <div key={pid} className="space-y-1">
               <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-mono min-w-0 truncate">{colourLabel(pid)}</span>
+                <span className="font-mono min-w-0 truncate flex items-center gap-1.5">
+                  {colourLabel(pid)}
+                  {auto && !auto.final && auto.mode === 'auto' && (
+                    <details className="font-sans">
+                      <summary className="cursor-pointer list-none rounded bg-[#FFD700] px-1.5 py-0.5 text-[10px] font-bold text-[#0A0A0A]">Auto</summary>
+                      <p className="mt-1 text-[11px] font-normal text-gray-700">{auto.reasons?.[pid] ?? 'Picked from the latest sales.'}</p>
+                    </details>
+                  )}
+                </span>
                 <div className="flex items-center gap-1 shrink-0">
                   <button type="button" aria-label="Fewer hooks" disabled={h <= 0} onClick={() => setHooks(pid, h - 1)}
                     className="w-7 h-7 rounded-lg border border-gray-200 bg-white disabled:opacity-40">−</button>

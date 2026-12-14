@@ -132,6 +132,11 @@ export interface PlacedFixture {
    * Used by the 3D view and the hook warnings; it never changes the stock totals.
    */
   boards?: Record<string, number>
+  /**
+   * Pegboard racks only: Auto = colours and hooks are filled from the latest sales (lib/layout/auto-colours.ts);
+   * Manual = left alone until "Back to auto". Missing = Manual when the rack has colours, else Auto (colour-mode.ts).
+   */
+  colour_mode?: 'auto' | 'manual'
 }
 
 /** Free-text label / zone on the grid. Zones never block fixtures. */

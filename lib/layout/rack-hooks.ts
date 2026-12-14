@@ -10,6 +10,7 @@
 //   hooks = ceil(pairs ÷ pairs per hook), capped to what fits.
 // Nothing is saved until the layout is saved; the conversion is only a change once it is saved.
 import { itemHooks, layoutHooks, pairsPerHook, type HookPairs } from './hooks'
+import { normaliseColourModes } from './colour-mode'
 import type { FixtureDef, HookType, HooksPerBoard, LayoutContent, PlacedFixture } from './types'
 
 /** Pegboard panels in a fixture's recipe (0 when it has no recipe or no pegboard line). */
@@ -182,11 +183,13 @@ export function rackHooks(
  * `typed` lists the racks whose pairs were typed by hand, for the one-time note.
  */
 export function materialiseHooks(
-  content: LayoutContent,
+  rawContent: LayoutContent,
   defs: Map<string, FixtureDef>,
   pairs: HookPairs,
   categoryOf: (pid: string) => string,
 ): { content: LayoutContent; typed: string[] } {
+  // Every item gets an explicit Auto/Manual mode (colour-mode.ts); older racks with colours are Manual.
+  const content = normaliseColourModes(rawContent)
   const layout = layoutHooks(content)
   const typed: string[] = []
   const items = content.items.map((item) => {
