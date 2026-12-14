@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
+import { todayMYT } from '@/lib/sales/last-sale'
 import {
   POS_PIN_PATTERN, getPosPinHash, loadPosEvent, pinLockedSeconds, posCookieName, posCookieOptions, posToken, recordPinAttempt, verifySecret,
 } from '@/lib/pos/session'
@@ -40,6 +41,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     )
   }
   await recordPinAttempt(db, request, staff_id, true)
+  // Sign-in log for "Joined" on the admin page: first sign-in of the Malaysia day kept, last_at moved on.
+  // A failure here is logged, never blocks the till.
+  const { error: signinError } = await db.rpc('pos_record_signin', { p_event_id: eventId, p_staff_id: staff_id, p_day: todayMYT() })
+  if (signinError) console.error('pos_record_signin failed:', signinError.message)
 
   const res = NextResponse.json({ me: person.pos_staff })
   res.cookies.set(posCookieName(eventId), posToken(eventId, staff_id, pinHash), posCookieOptions())

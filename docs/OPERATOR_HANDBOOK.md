@@ -909,17 +909,31 @@ never from Shopify stock. Migration: `supabase/migrations/20261127_event_pos.sql
   (voided excluded), to plan how many to bring next time (`lib/pos/patches.ts`).
 - **POS sales section, day filter** (event page, admin and ops manager only: the
   `/api/events/[id]/pos-sales` API is gated by `requireEventsAccess`). Chips at the top:
-  **All days** (default) plus one per `pos_sales.event_day` that has non-voided sales.
-  The chip drives the summary card (total, number of sales, pairs (`is_pair` only),
-  RM4 patches sold / FREE 6 / 10 patches given, QR / Card / **Cash to count** (= cash total),
-  discounts, last sale time), the per part-timer table (sales, pairs, total, top seller
-  first, plus bonus-eligible / tier / bonus from that day's per-person rows; under All
-  days the tiers show per day and bonuses are summed), a "By day" row (All days only)
-  and the sales list. The list keeps its person filter; CSV exports exactly what the
-  list shows (voided rows marked). All worked out in the browser from the API's sales
-  list, voided excluded, money summed in cents so it matches `pos_sales.total`
-  (`lib/pos/sales-summary.ts`, pinned in `scripts/test-pos.ts`). The Event summary
-  card above (profit, bonuses unlocked) stays whole-event.
+  **All days** (= whole event, default) plus one per `pos_sales.event_day` that has non-voided
+  sales (so Today and Yesterday are their own chips). The chip drives the summary card
+  (total, sales, pairs, patches, QR / Card / **Cash to count**, discounts, last sale), the
+  part-timer table and the sales list. Table columns: **Joined** (first sign-in that day
+  from `pos_event_signins`; whole event = earliest – latest join; with no sign-in record
+  it is the first sale of the day, marked "(first sale)"), **Hours on** (today only: now −
+  first join), **Days**, Sales, Pairs, Total, **Avg / day**, **Best day**, Bonus-eligible,
+  Tier, **Bonus earned**. A **MVP** badge marks the MVP. The sales list is collapsed:
+  "Sales (N)" opens it, showing the latest 20 with "Show more" adding 20 at a time.
+  Filters apply to all of it. CSV exports exactly what the list shows (voided rows marked).
+  All worked out in the browser (`lib/pos/sales-summary.ts`, `lib/pos/event-people.ts`,
+  pinned in `scripts/test-pos.ts`). The Event summary card (profit, bonuses unlocked,
+  MVP line) stays whole-event.
+- **MVP** (admin only, `lib/pos/mvp.ts`): one per event, **RM100** award. The part-timer
+  with the highest average sales per day, among those who worked at least 2 days (days
+  worked = days with a live sale). Ties: higher total, then name. Shown on the Event
+  summary and as a badge. The RM100 is not added to "Bonus earned" (it is a separate award).
+- **Sign-in log** (migration `20261217_pos_event_signins.sql` — **not applied yet**; apply
+  after the operator's OK, before deploying the code that reads it). `pos_event_signins`
+  (event, part-timer, Malaysia day, `first_at`, `last_at`), written by `pos_record_signin`
+  on every successful till sign-in (first sign-in kept, last moved on). Service role only.
+  If the table is missing, the admin page shows first sales instead and says so.
+- **Costs check** (admin target calculator, `lib/pos/goal.ts` → `costLines`): "Sales needed
+  to cover costs" = `fixed_cost` (includes part-timer pay); "Sales needed to unlock bonuses"
+  = `fixed_cost + profit_unlock_amount`. KL Bike: RM3,260 and RM4,260.
 - **Discounts** (`pos_discounts`, `lib/pos/discounts.ts`): rules, not RM amounts;
   one per sale; cheapest pairs go free; % applies after free pairs; a discount
   that stops qualifying is dropped with a note. `event_id` NULL = global (seeded
@@ -936,15 +950,41 @@ never from Shopify stock. Migration: `supabase/migrations/20261127_event_pos.sql
   part above the line. Stored per sale in `bonus_eligible_amount` (in sale
   order); recalculated by `pos_recalc_bonus` after a void, a target save/delete
   or a settings change. Tiers: that day's per-person tier 1/2/3, highest hit
-  only, bonus from settings. No target saved = bonuses off. **Part-timers never
-  see event profit or unlock status** — the POS API doesn't return them.
-- **Part-timer screens** (🧾 My sales, 📊 My shift): the total is a full-width
-  "Total sales" card (big, never cut off); Sales / Pairs / Discounts sit
-  under it. On My sales, tapping the card shows Cash / Card / QR for the
-  selected day filter, worked out in the browser from the sales list
-  (voided excluded), so no extra API. My shift has no Cash / Card / QR
-  boxes (the `my-shift` API still returns `split`; UI only). Amounts on these screens wrap or
-  shrink, never "…". Only the signed-in part-timer's own sales.
+  only, bonus from settings (RM20 / RM50 / RM100 per person per day — unchanged).
+  No target saved = bonuses off.
+  **Team goal** = `fixed_cost + profit_unlock_amount` (`lib/pos/goal.ts`, the same
+  threshold `eligibleAmounts` uses). It is the only money figure a part-timer sees
+  besides their own sales and bonus tiers: the amount and whether it is reached
+  (`team_goal` in `/me` and `/team`). Bonus tiers and pay are unchanged: only
+  `bonus_eligible_amount` counts toward tiers and bonus, so before the goal is hit
+  nothing counts and no tier is earned.
+  **Part-timers never see event profit, fixed cost, the unlock amount, costs or
+  anything about the MVP** — the APIs return no such field (the day rows carry only
+  the part-timer's own sales, bonus-counted amount, tier and bonus), and
+  `scripts/test-pos.ts` fails if a PT route names one (`FORBIDDEN_PT_KEYS`,
+  `lib/pos/pt-views.ts`).
+- **Part-timer screens** (header: ⚠️ Damaged, 🧾 Me, 🏆 Team; `/me` and `/team`
+  APIs, `lib/pos/pt-views.ts`):
+  - **Me** (one tab, phone-first): today's total (tap for Cash / Card / QR),
+    pairs and discounts; then **one bar** for the chosen day (default today). The
+    bar's fill is the part-timer's **total sales that day**, so it moves with every
+    sale. Before the team goal is hit the fill stops at the first tier line. After
+    the goal it follows total sales. The **You** marker sits at the end of the fill.
+    Tier markers (RM20 / RM50 / RM100) light up, and the fill takes that tier's
+    colour, only when that day's `bonus_eligible_amount` reaches the tier, never
+    from total sales. The bar has no text. Then **Days so far**: date, sales, tier
+    (from bonus-counted sales), bonus; tap a day to show its bar. Then today's
+    sales list.
+  - **Team**: the leaderboard with names and sales, switch **Today / Whole event**.
+    Columns: rank, name, sales, days worked, average per day; team total on top.
+  - **Team goal line** (Me and Team): "Team goal RM4,260 · RM … to go", or
+    "Reached ✓". Amount only, never the fixed cost or profit. It is the only line
+    of text about the goal; bonus status is not labelled on the till.
+  - **Preview before the start date**: sign-in and browsing work; selling is locked
+    with the banner "Selling opens on Fri 18 Dec". The sale API refuses too
+    (`SELLING_NOT_OPEN`, `lib/pos/selling.ts`).
+  - Only the signed-in part-timer's own sales are in `/my-sales` (filter by the
+    session's staff id, never a request parameter). Amounts wrap, never "…".
 - **Products sold** (admin event page, super_admin / ops_manager only — data
   from the admin `pos-sales` API): non-voided `pos_sale_items` grouped by type,
   rule only in `lib/pos/products-sold.ts` (pinned in `scripts/test-pos.ts`).

@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { buildPosProducts, isPatchSku, PATCH_SKU, type PosProduct, type RawProduct } from './catalog'
 import type { PosDiscount } from './discounts'
 import type { TargetDay, BonusAmounts } from './bonus'
+import { teamGoalAmount, teamGoalStatus } from './goal'
 
 /** Product ids with the patch SKU ("Patches"), active or not. Patches never count as event stock. */
 export async function loadPatchProductIds(db: SupabaseClient): Promise<Set<string>> {
@@ -111,4 +112,35 @@ export function posDbError(message: string): { status: number; error: string } {
     case 'ALREADY_VOIDED': return { status: 409, error: 'Sale is already voided' }
     default: return { status: 500, error: message }
   }
+}
+
+export interface LiveSale { staff_id: string; name: string; event_day: string; total: number }
+
+/** Every live (not voided) POS sale of the event, with the seller's name. Whole event. */
+export async function loadLiveTeamSales(db: SupabaseClient, eventId: string): Promise<LiveSale[]> {
+  const { data, error } = await db.from('pos_sales')
+    .select('staff_id, event_day, total')
+    .eq('event_id', eventId).is('voided_at', null)
+  if (error) throw new Error(error.message)
+  const rows = (data ?? []) as { staff_id: string; event_day: string; total: number | string }[]
+  const ids = [...new Set(rows.map((r) => r.staff_id))]
+  const names = new Map<string, string>()
+  if (ids.length) {
+    const { data: staff } = await db.from('pos_staff').select('id, name').in('id', ids)
+    for (const s of (staff ?? []) as { id: string; name: string }[]) names.set(s.id, s.name)
+  }
+  return rows.map((r) => ({ staff_id: r.staff_id, name: names.get(r.staff_id) ?? '—', event_day: r.event_day, total: Number(r.total) }))
+}
+
+/**
+ * Team goal for part-timers: fixed_cost + profit_unlock_amount, against the team's
+ * whole-event live sales. Null when no Event Target is saved. Returns the goal
+ * AMOUNT and whether it is reached only; never the fixed cost or profit.
+ */
+export async function loadTeamGoal(db: SupabaseClient, eventId: string, sales: LiveSale[]): Promise<{ amount: number; reached: boolean; to_go: number; team_total: number } | null> {
+  const [target, settings] = await Promise.all([loadEventTarget(db, eventId), loadBonusSettings(db)])
+  if (!target) return null
+  const teamTotal = Math.round(sales.reduce((a, s) => a + s.total, 0) * 100) / 100
+  const status = teamGoalStatus(teamTotal, teamGoalAmount(target.fixed_cost, settings.profit_unlock_amount))
+  return { amount: status.amount, reached: status.reached, to_go: status.to_go, team_total: teamTotal }
 }

@@ -5,7 +5,9 @@
 //
 // bonus_eligible_amount itself is set in the database (pos_record_sale /
 // pos_recalc_bonus): only sales after event profit passes profit_unlock_amount
-// count. Part-timers never see event profit or unlock status.
+// count. Part-timers see the team goal AMOUNT and whether it is reached (lib/pos/goal.ts),
+// and the tier bar (lib/pos/bar.ts). They never see event profit, fixed cost or the
+// unlock amount on its own.
 
 export interface TargetDay { position: number; label: string; per_person_tier1: number; per_person_tier2: number; per_person_tier3: number }
 export interface DayTiers { label: string; tiers: [number, number, number] }
@@ -54,4 +56,12 @@ export function eligibleAmounts(totals: number[], fixedCost: number | null, unlo
     running += t
     return Math.round(e * 100) / 100
   })
+}
+
+// ── Money formatting ──
+
+/** "RM4,260" — whole ringgit, cents only when there are cents. */
+export function rmText(n: number): string {
+  const hasCents = Math.round(n * 100) % 100 !== 0
+  return `RM${n.toLocaleString('en-MY', { minimumFractionDigits: hasCents ? 2 : 0, maximumFractionDigits: 2 })}`
 }
