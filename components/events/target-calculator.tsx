@@ -4,6 +4,7 @@
 // that event (event_targets.event_id). Name + start date come from the event.
 // Maths: lib/events/target-calc.ts (unchanged); the API recalculates on save.
 
+import { costLines } from '@/lib/pos/goal'
 import { useEffect, useMemo, useState, useCallback } from 'react'
 import { Target, Lock, Unlock, Copy, Save, Plus, X, Trash2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -287,6 +288,23 @@ export function TargetCalculator({ eventId, eventName, startDate, endDate, onSav
             </div>
           </div>
           <p className="text-xs text-gray-500">Event costs (rental + delivery + other + part-timer pay × crew-days): <b>{fmtRM(calc.fixed_cost)}</b>. Bonuses unlock once POS sales pass costs + {fmtRM(Number((settings as TargetSettings & { profit_unlock_amount?: number }).profit_unlock_amount ?? 1000))}.</p>
+          {/* Plain sales targets: the same formula the Event POS team goal uses (lib/pos/goal.ts). */}
+          {(() => {
+            const c = costLines(calc.fixed_cost, Number((settings as TargetSettings & { profit_unlock_amount?: number }).profit_unlock_amount ?? 1000))
+            return (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="rounded-xl border-2 border-gray-200 bg-white p-4">
+                  <p className="text-xs text-gray-500 font-medium">Sales needed to cover costs</p>
+                  <p className="text-2xl font-extrabold text-gray-900 tabular-nums mt-1">{fmtRM(c.cover)}</p>
+                </div>
+                <div className="rounded-xl border-2 border-[#008060] bg-green-50 p-4">
+                  <p className="text-xs text-[#008060] font-semibold">Sales needed to unlock bonuses</p>
+                  <p className="text-2xl font-extrabold text-gray-900 tabular-nums mt-1">{fmtRM(c.unlock)}</p>
+                  <p className="text-[11px] text-gray-500 mt-0.5">costs + bonus unlock amount (team goal)</p>
+                </div>
+              </div>
+            )
+          })()}
 
           <div className="overflow-x-auto">
             <table className="w-full text-sm">

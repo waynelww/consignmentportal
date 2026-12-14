@@ -1,6 +1,8 @@
 import { type NextRequest } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { loadPosEvent, posSession } from '@/lib/pos/session'
+import { sellingOpen } from '@/lib/pos/selling'
+import { todayMYT } from '@/lib/sales/last-sale'
 
 // GET — public. Event name/status and the "Who's selling?" tiles. Never
 // returns PINs, phones, sales or anything about event profit.
@@ -20,6 +22,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   return Response.json({
     closed: false,
     event: { id: event.id, name: event.name, start_date: event.start_date, end_date: event.end_date },
+    today: todayMYT(),
+    selling: { open: sellingOpen(event.start_date, todayMYT()), opens_on: event.start_date },
     staff: people,
     me: session?.staff ?? null,
   })

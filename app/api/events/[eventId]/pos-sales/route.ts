@@ -3,12 +3,15 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { requireEventsAccess } from '@/lib/events/target-api'
 import { loadBonusSettings, loadEventTarget } from '@/lib/pos/server'
 import { tierHit, tiersForDay } from '@/lib/pos/bonus'
+import { pickMvp, MVP_REWARD, MVP_MIN_DAYS } from '@/lib/pos/mvp'
+import { todayMYT } from '@/lib/sales/last-sale'
 
 const r2 = (n: number) => Math.round(n * 100) / 100
 
-// GET — admin view of the event's POS sales: summary (incl. event profit and
-// when bonuses unlocked), per part-timer per day with tier + bonus, payment
-// split, top seller and the full sales list.
+// GET — admin view of the event's POS sales: summary (incl. event profit, when
+// bonuses unlocked and the MVP), per part-timer per day with tier + bonus, the
+// sign-in log (for "Joined"), payment split, top seller and the full sales list.
+// The MVP and profit are for admins only: nothing here goes to a part-timer.
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ eventId: string }> }) {
   const ctx = await requireEventsAccess()
   if (ctx.error) return ctx.error
@@ -18,15 +21,19 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   const { data: event } = await db.from('events').select('id, name, start_date, end_date, status').eq('id', eventId).maybeSingle()
   if (!event) return Response.json({ error: 'Event not found' }, { status: 404 })
 
-  const [{ data: rows, error }, target, settings, { data: staffRows }] = await Promise.all([
+  const [{ data: rows, error }, target, settings, { data: staffRows }, signinRows] = await Promise.all([
     db.from('pos_sales')
       .select('id, sale_no, staff_id, event_day, payment_method, subtotal, discount_label, discount_amount, total, cash_received, change, bonus_eligible_amount, voided_at, void_reason, created_at, pos_sale_items(product_id, name, sku, qty, stock_qty, unit_price, is_pair, products(category, image_url))')
       .eq('event_id', eventId).order('created_at', { ascending: true }),
     loadEventTarget(db, eventId),
     loadBonusSettings(db),
     db.from('event_staff').select('pos_staff(id, name)').eq('event_id', eventId),
+    db.from('pos_event_signins').select('staff_id, day, first_at, last_at').eq('event_id', eventId),
   ])
   if (error) return Response.json({ error: error.message }, { status: 500 })
+  // The sign-in log may not exist yet (migration not applied): show first sales instead, and say so.
+  const signinErr = signinRows.error
+  if (signinErr) console.error('pos_event_signins read failed:', signinErr.message)
 
   const names = new Map<string, string>()
   for (const s of (staffRows ?? []) as unknown as { pos_staff: { id: string; name: string } | null }[]) if (s.pos_staff) names.set(s.pos_staff.id, s.pos_staff.name)
@@ -70,6 +77,15 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     })
     .sort((a, b) => a.day.localeCompare(b.day) || b.total - a.total)
 
+  // MVP: whole event, live sales only. Average per day over days with a live sale.
+  const mvpBase = new Map<string, { staff_id: string; name: string; total: number; days: Set<string> }>()
+  for (const s of live) {
+    const g = mvpBase.get(s.staff_id) ?? { staff_id: s.staff_id, name: s.staff_name, total: 0, days: new Set<string>() }
+    g.total += s.total; g.days.add(s.event_day)
+    mvpBase.set(s.staff_id, g)
+  }
+  const mvp = pickMvp([...mvpBase.values()].map((g) => ({ staff_id: g.staff_id, name: g.name, total: r2(g.total), days: g.days.size })))
+
   const perPerson = new Map<string, { staff_id: string; name: string; total: number; bonus: number }>()
   for (const g of by_person_day) {
     const p = perPerson.get(g.staff_id) ?? { staff_id: g.staff_id, name: g.name, total: 0, bonus: 0 }
@@ -95,7 +111,12 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
       bonus_total: r2(by_person_day.reduce((a, g) => a + g.bonus, 0)),
       payments: { cash: r2(pay.cash), card: r2(pay.card), qr: r2(pay.qr) },
       top_seller: people[0] ?? null,
+      mvp: mvp ? { ...mvp, reward: MVP_REWARD, min_days: MVP_MIN_DAYS } : null,
     },
+    today: todayMYT(),
+    // Sign-in log: first_at per part-timer per Malaysia day. signin_log_ok false = migration not applied yet.
+    signins: signinErr ? [] : (signinRows.data ?? []).map((r) => ({ staff_id: r.staff_id as string, day: String(r.day), first_at: r.first_at as string })),
+    signin_log_ok: !signinErr,
     by_person_day,
     people,
     sales: sales.reverse(),

@@ -3,8 +3,17 @@
 // Xocks Event POS — phone only, no XCMS login. Part-timer taps their tile,
 // enters a 4-digit PIN, then sells from THIS event's XCMS stock location.
 // Everything goes through /api/pos/[eventId]/*; prices, discount and stock
-// are re-checked on the server for every sale. Part-timers never see event
-// profit or bonus unlock status (the API doesn't return them).
+// are re-checked on the server for every sale.
+//
+// What a part-timer sees: their own sales and daily bonus tiers (RM20 / RM50 /
+// RM100 per person per day), the team leaderboard (names and sales), and the
+// team goal AMOUNT with whether it is reached (and RM still to go). Bonuses show
+// "Pending" until the team goal is hit, then "Unlocked". A part-timer never sees
+// event profit, fixed cost, the unlock amount, costs or anything about the MVP:
+// the APIs don't return those fields (see lib/pos/pt-views.ts).
+//
+// Before the event's start date sign-in and browsing work, but selling is locked
+// (banner + the sale API refuses).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'next/navigation'
@@ -17,19 +26,30 @@ import { findByBarcode } from '@/lib/barcode/normalize'
 import { POS_CHIPS, chipMatches, remainingFor, type PosChip, type PosProduct } from '@/lib/pos/catalog'
 import { cartTotals, evaluateDiscount, type DiscountLine, type PosDiscount } from '@/lib/pos/discounts'
 import { WriteoffScreen } from '@/components/pos/WriteoffScreen'
+import { bonusStatusLabel, tierProgressLine, rmText } from '@/lib/pos/bonus'
+import { sellingOpensText } from '@/lib/pos/selling'
 
 type Staff = { id: string; name: string }
 type Phase = 'loading' | 'notfound' | 'closed' | 'who' | 'pin' | 'sell'
 type Pay = 'cash' | 'card' | 'qr'
 
-interface ShiftData {
-  sales_count: number; pairs: number; total: number; discounts: number
-  split: { cash: number; card: number; qr: number }
-  bonus: null | {
-    day_label: string; progress: number; earned: number; tier_hit: number
-    tiers: { tier: number; mark: number; bonus: number; hit: boolean }[]
-    next: { tier: number; more: number } | null
-  }
+interface TeamGoalView { amount: number; reached: boolean; to_go: number }
+interface MeDay {
+  day: string; label: string; sales: number; tiers: [number, number, number] | null
+  progress: number; tier: 0 | 1 | 2 | 3; bonus: number; next: { tier: number; more: number } | null
+}
+interface MeData {
+  today: string
+  selling: { open: boolean; opens_on: string }
+  today_summary: { sales_count: number; pairs: number; total: number; discounts: number; split: { cash: number; card: number; qr: number } }
+  bonus_amounts: [number, number, number]
+  days: MeDay[]
+  team_goal: TeamGoalView | null
+}
+interface TeamData {
+  scope: 'today' | 'all'; today: string; me_id: string; team_total: number
+  rows: { rank: number; staff_id: string; name: string; sales: number; days: number; average: number }[]
+  team_goal: TeamGoalView | null
 }
 interface MySale {
   id: string; sale_no: number; event_day: string; payment_method: Pay; subtotal: number; discount_label: string | null
@@ -79,17 +99,22 @@ export default function EventPosPage() {
 
   const [query, setQuery] = useState('')
   const [chip, setChip] = useState<PosChip>('all')
-  const [view, setView] = useState<'grid' | 'cart' | 'sales' | 'shift' | 'writeoff'>('grid')
+  const [view, setView] = useState<'grid' | 'cart' | 'me' | 'team' | 'writeoff'>('grid')
+  const [selling, setSelling] = useState<{ open: boolean; opens_on: string } | null>(null)
+  // Bumped after every saved sale so the Me and Team screens reload their numbers.
+  const [meKey, setMeKey] = useState(0)
+  const locked = selling != null && !selling.open
   const [discountPicker, setDiscountPicker] = useState(false)
   const [checkout, setCheckout] = useState(false)
   const [scanning, setScanning] = useState(false)
 
   // ── Load ───────────────────────────────────────────────────────────────
   const loadState = useCallback(async () => {
-    const r = await api<{ closed?: boolean; event?: { name: string }; staff?: Staff[]; me?: Staff | null }>(`${base}/state`)
+    const r = await api<{ closed?: boolean; event?: { name: string }; staff?: Staff[]; me?: Staff | null; selling?: { open: boolean; opens_on: string } }>(`${base}/state`)
     if (r.status === 404) { setPhase('notfound'); return }
     if (!r.ok) { setPhase('notfound'); toast.error(r.body.error ?? 'Could not load'); return }
     setEventName(r.body.event?.name ?? '')
+    setSelling(r.body.selling ?? null)
     if (r.body.closed) { setPhase('closed'); return }
     setStaff(r.body.staff ?? [])
     if (r.body.me) { setMe(r.body.me); setPhase('sell') } else setPhase('who')
@@ -132,6 +157,7 @@ export default function EventPosPage() {
   }, [lines, discount])
 
   function add(p: PosProduct, n = 1): boolean {
+    if (locked && selling) { toast.error(sellingOpensText(selling.opens_on)); return false }
     const left = remainingFor(p, cart, products)
     if (left < n) { toast.error(left <= 0 ? `No more ${splitName(p.name).title} left` : `Only ${left} more left`); return false }
     setCart((c) => ({ ...c, [p.id]: (c[p.id] ?? 0) + n }))
@@ -221,8 +247,8 @@ export default function EventPosPage() {
           </button>
           <div className="flex items-center gap-1.5 shrink-0">
             <button onClick={() => setView('writeoff')} className="h-9 px-3 rounded-lg bg-amber-50 active:bg-amber-100 text-amber-800 text-sm font-medium">⚠️ Damaged</button>
-            <button onClick={() => setView('sales')} className="h-9 px-3 rounded-lg bg-gray-100 active:bg-gray-200 text-sm font-medium">🧾 My sales</button>
-            <button onClick={() => setView('shift')} className="h-9 px-3 rounded-lg bg-gray-100 active:bg-gray-200 text-sm font-medium">📊 My shift</button>
+            <button onClick={() => setView('me')} className="h-9 px-3 rounded-lg bg-gray-100 active:bg-gray-200 text-sm font-medium">🧾 Me</button>
+            <button onClick={() => setView('team')} className="h-9 px-3 rounded-lg bg-gray-100 active:bg-gray-200 text-sm font-medium">🏆 Team</button>
           </div>
         </div>
         <div className="px-3 pb-2 flex gap-2">
@@ -248,6 +274,12 @@ export default function EventPosPage() {
       </div>
 
       {/* Body */}
+      {locked && selling && (
+        <div className="mx-3 mt-3 rounded-xl bg-amber-100 border border-amber-300 px-4 py-3 text-amber-900">
+          <p className="text-base font-bold">{sellingOpensText(selling.opens_on)}</p>
+          <p className="text-xs mt-0.5">Look around and check the prices. Sales start on the first day.</p>
+        </div>
+      )}
       {chip === 'combos' ? (
         <div className="p-3">
           <DiscountList discounts={discounts} lines={lines} selected={discountId}
@@ -263,7 +295,7 @@ export default function EventPosPage() {
             const inCart = cart[p.id] ?? 0
             const n = splitName(p.name)
             return (
-              <button key={p.id} disabled={out} onClick={() => add(p)}
+              <button key={p.id} disabled={out || locked} onClick={() => add(p)}
                 className={cn('relative bg-white rounded-xl overflow-hidden text-left border border-gray-200 active:scale-[0.98] transition-transform', out && 'opacity-40 grayscale')}>
                 <div className="aspect-square bg-gray-50">
                   {p.image_url
@@ -378,16 +410,18 @@ export default function EventPosPage() {
             if (r.status === 401) { toast.error('Signed out — sign in again'); setMe(null); setCheckout(false); loadState(); return null }
             if (!r.ok) {
               if (r.status === 409) loadCatalog()
+              if (r.status === 403) loadState()
               return { error: r.body.error ?? 'Sale failed' }
             }
+            setMeKey((k) => k + 1)
             return { sale_no: r.body.sale_no, total: r.body.total, change: r.body.change }
           }}
           onDone={() => { clearCart(); setCheckout(false); setView('grid'); setQuery(''); loadCatalog() }}
         />
       )}
 
-      {view === 'sales' && <MySales base={base} onBack={() => setView('grid')} />}
-      {view === 'shift' && <MyShift base={base} name={me.name} onBack={() => setView('grid')} />}
+      {view === 'me' && <MeScreen base={base} refreshKey={meKey} onBack={() => setView('grid')} />}
+      {view === 'team' && <TeamScreen base={base} refreshKey={meKey} onBack={() => setView('grid')} />}
       {view === 'writeoff' && <WriteoffScreen base={base} products={products} onBack={() => setView('grid')} onDone={() => { setView('grid'); loadCatalog() }} />}
 
       <BarcodeScanner
@@ -657,141 +691,252 @@ function CheckoutSheet({ total, onClose, onSubmit, onDone }: {
   )
 }
 
-function MySales({ base, onBack }: { base: string; onBack: () => void }) {
-  const [day, setDay] = useState<string>('')
-  const [data, setData] = useState<MySalesData | null>(null)
-  const [open, setOpen] = useState<string | null>(null)
+// ── Me (merged "My sales" + "My shift") ───────────────────────────────────
+
+/** Bar fill colour by tier reached: none, Tier 1, Tier 2, Tier 3. */
+const TIER_FILL = ['#9ca3af', '#f59e0b', '#16a34a', '#7c3aed'] as const
+const TIER_NAME = ['', 'Tier 1', 'Tier 2', 'Tier 3'] as const
+/** "RM4,260" — whole ringgit plainly, cents only when there are cents. */
+const fmtRM = rmText
+
+function TeamGoalLine({ goal }: { goal: TeamGoalView | null }) {
+  if (!goal) return <div className="rounded-xl bg-white px-4 py-3 text-sm text-gray-500">Team goal not set yet</div>
+  return (
+    <div className={cn('rounded-xl px-4 py-3 text-sm font-semibold flex items-center justify-between gap-2',
+      goal.reached ? 'bg-green-50 text-[#008060]' : 'bg-white text-gray-900')}>
+      <span className="tabular-nums">Team goal {fmtRM(goal.amount)} · {goal.reached ? 'Reached ✓' : `${fmtRM(goal.to_go)} to go`}</span>
+    </div>
+  )
+}
+
+/** One day's bar: all three tiers, a "You" marker that slides, fill colour per tier. */
+function TierBar({ row, bonuses, goalReached }: { row: MeDay; bonuses: readonly number[]; goalReached: boolean }) {
+  const marks = row.tiers ?? [0, 0, 0]
+  // 12% headroom so the top marker's labels stay on screen.
+  const top = Math.max(...marks, row.progress, 1) * 1.12
+  const target = Math.min(100, (row.progress / top) * 100)
+  const [pos, setPos] = useState(0)
+  // Start at 0 and move to the real figure on the next frame, so the marker
+  // slides on first show and again on every change (CSS transition below).
+  useEffect(() => {
+    const id = requestAnimationFrame(() => setPos(target))
+    return () => cancelAnimationFrame(id)
+  }, [target])
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-baseline justify-between gap-3 flex-wrap">
+        <p className="text-xs text-gray-500">Sales that count toward bonus</p>
+        <p className="text-3xl font-extrabold text-gray-900 tabular-nums">{fmtRM(row.progress)}</p>
+      </div>
+      <div className="relative mt-10 mb-10">
+        <div className="relative h-7 rounded-full bg-gray-200">
+          <div className="absolute inset-y-0 left-0 rounded-full transition-[width] duration-700 ease-out" style={{ width: `${pos}%`, background: TIER_FILL[row.tier] }} />
+          {marks.map((m, i) => m > 0 && (
+            <div key={i} className="absolute top-0 h-7" style={{ left: `${(m / top) * 100}%` }}>
+              <div className="w-[3px] h-7 bg-gray-800 -translate-x-1/2" />
+              <div className={cn('absolute -top-7 -translate-x-1/2 text-sm font-extrabold whitespace-nowrap', row.tier >= i + 1 ? 'text-[#008060]' : 'text-gray-800')}>
+                {row.tier >= i + 1 ? '✓ ' : ''}RM{bonuses[i]}
+              </div>
+              <div className="absolute top-8 -translate-x-1/2 text-xs text-gray-600 whitespace-nowrap">{fmtRM(m)}</div>
+            </div>
+          ))}
+          <div className="absolute top-1/2 transition-[left] duration-700 ease-out" style={{ left: `${pos}%` }}>
+            <span className="absolute -translate-x-1/2 -translate-y-1/2 px-2.5 py-1 rounded-full bg-gray-900 text-white text-xs font-bold whitespace-nowrap shadow ring-2 ring-white">You</span>
+          </div>
+        </div>
+      </div>
+      <p className="text-base font-semibold text-gray-900 text-center">
+        {tierProgressLine(row.progress, { label: row.label, tiers: [marks[0], marks[1], marks[2]] }, bonuses)}
+      </p>
+      {row.tier > 0 && (
+        <div className="rounded-lg bg-yellow-50 px-4 py-3 flex justify-between items-center gap-3">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-gray-800">Bonus earned · {TIER_NAME[row.tier]}</p>
+            <p className="text-[11px] text-gray-600">{bonusStatusLabel(goalReached)}</p>
+          </div>
+          <span className="text-xl font-extrabold text-gray-900 tabular-nums shrink-0">RM{row.bonus}</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function MeScreen({ base, refreshKey, onBack }: { base: string; refreshKey: number; onBack: () => void }) {
+  const [me, setMe] = useState<MeData | null>(null)
+  const [sales, setSales] = useState<MySalesData | null>(null)
+  const [selected, setSelected] = useState<string | null>(null)
+  const [openSale, setOpenSale] = useState<string | null>(null)
+  const barRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    api<MySalesData>(`${base}/my-sales${day ? `?day=${day}` : ''}`).then((r) => {
-      if (r.ok) setData(r.body); else toast.error(r.body.error ?? 'Could not load')
-    })
-  }, [base, day])
+    api<MeData>(`${base}/me`).then((r) => { if (r.ok) setMe(r.body); else toast.error(r.body.error ?? 'Could not load') })
+    api<MySalesData>(`${base}/my-sales`).then((r) => { if (r.ok) setSales(r.body) })
+  }, [base, refreshKey])
 
-  const current = data?.day ?? ''
-  // Cash / Card / QR split for the selected filter, from the sales already
-  // loaded (voided excluded, same as the API's totals). UI only.
+  // Cash / Card / QR for today's live sales (voided excluded). UI only.
   const breakdown = useMemo(() => {
     const b: Record<Pay, { total: number; count: number }> = { cash: { total: 0, count: 0 }, card: { total: 0, count: 0 }, qr: { total: 0, count: 0 } }
-    for (const s of data?.sales ?? []) {
+    for (const s of sales?.sales ?? []) {
       if (s.voided) continue
       b[s.payment_method].total += s.total
       b[s.payment_method].count += 1
     }
     for (const k of Object.keys(b) as Pay[]) b[k].total = Math.round(b[k].total * 100) / 100
     return b
-  }, [data])
-  const filters = data ? [
-    { key: data.today, label: 'Today' },
-    ...data.days.filter((d) => d !== data.today).map((d) => ({ key: d, label: dayLabel(d) })),
-    { key: 'all', label: 'Whole event' },
-  ] : []
+  }, [sales])
+
+  const today = me?.today ?? ''
+  const day = selected ?? today
+  const row = me?.days.find((d) => d.day === day) ?? null
+  const goalReached = !!me?.team_goal?.reached
+
+  function pick(d: string) {
+    setSelected(d)
+    setTimeout(() => barRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 60)
+  }
 
   return (
-    <FullScreen title="🧾 My sales" onBack={onBack}>
-      <div className="flex gap-2 overflow-x-auto px-3 py-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {filters.map((f) => (
-          <button key={f.key} onClick={() => setDay(f.key)}
-            className={cn('shrink-0 h-8 px-3.5 rounded-full text-sm font-medium border', current === f.key ? 'bg-gray-900 text-white border-gray-900' : 'bg-white border-gray-200 text-gray-700')}>
-            {f.label}
-          </button>
-        ))}
-      </div>
-      {!data ? <p className="text-center text-sm text-gray-400 py-10">Loading…</p> : (
-        <>
-          <div className="mx-3 space-y-2">
-            <TotalCard
-              label={`Total sales · ${filters.find((f) => f.key === current)?.label ?? (current === 'all' ? 'Whole event' : dayLabel(current))}`}
-              total={data.totals.total}
-              breakdown={(['cash', 'card', 'qr'] as Pay[]).map((k) => ({ label: PAY_LABEL[k], total: breakdown[k].total, count: breakdown[k].count }))}
-            />
-            <div className="grid grid-cols-3 gap-2">
-              <Tile label="Sales" value={String(data.totals.count)} />
-              <Tile label="Pairs" value={String(data.totals.pairs)} />
-              <Tile label="Discounts" value={rm(data.totals.discounts)} money />
+    <FullScreen title="🧾 Me" onBack={onBack}>
+      {!me ? <p className="text-center text-sm text-gray-400 py-10">Loading…</p> : (
+        <div className="p-3 space-y-3">
+          <TotalCard
+            label="Total sales · Today"
+            total={me.today_summary.total}
+            breakdown={(['cash', 'card', 'qr'] as Pay[]).map((k) => ({ label: PAY_LABEL[k], total: breakdown[k].total, count: breakdown[k].count }))}
+          />
+          <div className="grid grid-cols-3 gap-2">
+            <Tile label="Sales" value={String(me.today_summary.sales_count)} />
+            <Tile label="Pairs" value={String(me.today_summary.pairs)} />
+            <Tile label="Discounts given" value={rm(me.today_summary.discounts)} money />
+          </div>
+
+          <TeamGoalLine goal={me.team_goal} />
+
+          <div ref={barRef} className="bg-white rounded-xl p-4 space-y-3 scroll-mt-24">
+            <div className="flex items-baseline justify-between gap-2">
+              <p className="text-sm font-semibold text-gray-900">{day === today ? 'Today · ' : ''}{dayLabel(day)}</p>
+              {selected && selected !== today && (
+                <button onClick={() => setSelected(null)} className="text-xs font-semibold text-[#008060] active:opacity-60">Back to today</button>
+              )}
+            </div>
+            {row && row.tiers ? (
+              <TierBar row={row} bonuses={me.bonus_amounts} goalReached={goalReached} />
+            ) : (
+              <p className="text-sm text-gray-500 text-center py-4">No bonus target for this day.</p>
+            )}
+          </div>
+
+          <div className="bg-white rounded-xl overflow-hidden">
+            <p className="px-4 pt-3 pb-2 text-sm font-semibold text-gray-900">Days so far</p>
+            {me.days.length === 0 && <p className="px-4 pb-4 text-sm text-gray-400">The event has not started yet.</p>}
+            <div className="divide-y divide-gray-100">
+              {[...me.days].reverse().map((d) => {
+                const active = d.day === day
+                return (
+                  <button key={d.day} onClick={() => pick(d.day)}
+                    className={cn('w-full grid grid-cols-[1fr_auto_auto] gap-x-3 items-center px-4 py-3 text-left', active ? 'bg-green-50' : 'active:bg-gray-50')}>
+                    <span className="min-w-0">
+                      <span className="block text-sm font-semibold text-gray-900">{dayLabel(d.day)}{d.day === today ? ' · today' : ''}</span>
+                      <span className="block text-xs text-gray-500 tabular-nums">{d.tiers ? `Tier ${d.tier} reached` : 'No target'}</span>
+                    </span>
+                    <span className="text-right text-sm font-bold text-gray-900 tabular-nums whitespace-nowrap">{fmtRM(d.sales)}</span>
+                    <span className="text-right text-sm tabular-nums whitespace-nowrap min-w-[4.5rem]">
+                      {d.bonus > 0 ? (
+                        <>
+                          <span className="block font-bold text-gray-900">RM{d.bonus}</span>
+                          <span className={cn('block text-[10px] font-semibold', goalReached ? 'text-[#008060]' : 'text-amber-700')}>{goalReached ? 'Unlocked' : 'Pending'}</span>
+                        </>
+                      ) : <span className="text-gray-400">—</span>}
+                    </span>
+                  </button>
+                )
+              })}
             </div>
           </div>
-          <div className="mt-3 bg-white divide-y divide-gray-100">
-            {data.sales.length === 0 && <p className="text-center text-sm text-gray-400 py-10">No sales yet</p>}
-            {data.sales.map((s) => (
-              <div key={s.id}>
-                <button onClick={() => setOpen(open === s.id ? null : s.id)} className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left">
-                  <div className="min-w-0">
-                    <p className={cn('text-sm font-semibold text-gray-900', s.voided && 'line-through text-gray-400')}>#{s.sale_no} · {PAY_LABEL[s.payment_method]}{s.voided ? ' · voided' : ''}</p>
-                    <p className="text-xs text-gray-400">{current === 'all' ? `${dayLabel(s.event_day)} ` : ''}{timeMY(s.created_at)} · {pairsLabel(s.items.reduce((a, i) => a + (i.is_pair ? i.qty : 0), 0))}{s.discount_label ? ` · ${s.discount_label}` : ''}</p>
+
+          <div className="bg-white rounded-xl overflow-hidden">
+            <p className="px-4 pt-3 pb-2 text-sm font-semibold text-gray-900">Today&apos;s sales ({sales?.sales.filter((s) => !s.voided).length ?? 0})</p>
+            {!sales ? <p className="px-4 pb-4 text-sm text-gray-400">Loading…</p> : sales.sales.length === 0 ? (
+              <p className="px-4 pb-4 text-sm text-gray-400">No sales yet today</p>
+            ) : (
+              <div className="divide-y divide-gray-100">
+                {sales.sales.map((s) => (
+                  <div key={s.id}>
+                    <button onClick={() => setOpenSale(openSale === s.id ? null : s.id)} className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left">
+                      <div className="min-w-0">
+                        <p className={cn('text-sm font-semibold text-gray-900', s.voided && 'line-through text-gray-400')}>#{s.sale_no} · {PAY_LABEL[s.payment_method]}{s.voided ? ' · voided' : ''}</p>
+                        <p className="text-xs text-gray-400">{timeMY(s.created_at)} · {pairsLabel(s.items.reduce((a, i) => a + (i.is_pair ? i.qty : 0), 0))}{s.discount_label ? ` · ${s.discount_label}` : ''}</p>
+                      </div>
+                      <span className={cn('shrink-0 font-semibold tabular-nums', s.voided && 'line-through text-gray-400')}>{rm(s.total)}</span>
+                    </button>
+                    {openSale === s.id && (
+                      <div className="px-4 pb-3 space-y-1">
+                        {s.items.map((i, k) => (
+                          <div key={k} className="flex justify-between gap-3 text-xs text-gray-600"><span className="min-w-0">{i.qty} × {splitName(i.name).title}</span><span className="shrink-0 tabular-nums">{rm(i.qty * i.unit_price)}</span></div>
+                        ))}
+                        {s.discount_amount > 0 && <div className="flex justify-between gap-3 text-xs text-[#008060]"><span className="min-w-0">{s.discount_label}</span><span className="shrink-0 tabular-nums">−{rm(s.discount_amount)}</span></div>}
+                      </div>
+                    )}
                   </div>
-                  <span className={cn('shrink-0 font-semibold tabular-nums', s.voided && 'line-through text-gray-400')}>{rm(s.total)}</span>
-                </button>
-                {open === s.id && (
-                  <div className="px-4 pb-3 space-y-1">
-                    {s.items.map((i, k) => (
-                      <div key={k} className="flex justify-between gap-3 text-xs text-gray-600"><span className="min-w-0">{i.qty} × {splitName(i.name).title}</span><span className="shrink-0 tabular-nums">{rm(i.qty * i.unit_price)}</span></div>
-                    ))}
-                    {s.discount_amount > 0 && <div className="flex justify-between gap-3 text-xs text-[#008060]"><span className="min-w-0">{s.discount_label}</span><span className="shrink-0 tabular-nums">−{rm(s.discount_amount)}</span></div>}
-                  </div>
-                )}
+                ))}
               </div>
-            ))}
+            )}
           </div>
-        </>
+        </div>
       )}
     </FullScreen>
   )
 }
 
-function MyShift({ base, name, onBack }: { base: string; name: string; onBack: () => void }) {
-  const [data, setData] = useState<ShiftData | null>(null)
+// ── Team leaderboard ──────────────────────────────────────────────────────
+
+function TeamScreen({ base, refreshKey, onBack }: { base: string; refreshKey: number; onBack: () => void }) {
+  const [scope, setScope] = useState<'today' | 'all'>('today')
+  const [team, setTeam] = useState<TeamData | null>(null)
+
   useEffect(() => {
-    api<ShiftData>(`${base}/my-shift`).then((r) => { if (r.ok) setData(r.body); else toast.error(r.body.error ?? 'Could not load') })
-  }, [base])
+    api<TeamData>(`${base}/team?scope=${scope}`).then((r) => { if (r.ok) setTeam(r.body); else toast.error(r.body.error ?? 'Could not load') })
+  }, [base, scope, refreshKey])
 
-  const b = data?.bonus
-  const top = b ? Math.max(...b.tiers.map((t) => t.mark), 1) : 1
   return (
-    <FullScreen title="📊 My shift" onBack={onBack}>
-      {!data ? <p className="text-center text-sm text-gray-400 py-10">Loading…</p> : (
+    <FullScreen title="🏆 Team" onBack={onBack}>
+      {!team ? <p className="text-center text-sm text-gray-400 py-10">Loading…</p> : (
         <div className="p-3 space-y-3">
-          <p className="text-sm text-gray-500 px-1">{name} · today</p>
-          <TotalCard label="Total sales · Today" total={data.total} />
-          <div className="grid grid-cols-3 gap-2">
-            <Tile label="Sales" value={String(data.sales_count)} />
-            <Tile label="Pairs" value={String(data.pairs)} />
-            <Tile label="Discounts given" value={rm(data.discounts)} money />
+          <TeamGoalLine goal={team.team_goal} />
+          <div className="flex gap-2">
+            {([['today', 'Today'], ['all', 'Whole event']] as const).map(([k, label]) => (
+              <button key={k} onClick={() => setScope(k)}
+                className={cn('h-9 px-4 rounded-full text-sm font-medium border', scope === k ? 'bg-gray-900 text-white border-gray-900' : 'bg-white border-gray-200 text-gray-700')}>
+                {label}
+              </button>
+            ))}
           </div>
-
-          {b ? (
-            <div className="bg-white rounded-xl p-4">
-              <div className="flex flex-wrap justify-between items-baseline gap-x-3">
-                <p className="text-sm font-semibold text-gray-900">Bonus · {b.day_label}</p>
-                <p className="text-sm text-gray-500 tabular-nums">{rm(b.progress)} toward bonus</p>
-              </div>
-              <div className="relative h-4 bg-gray-100 rounded-full mt-6 mb-8">
-                <div className="absolute inset-y-0 left-0 bg-[#008060] rounded-full" style={{ width: `${Math.min(100, (b.progress / top) * 100)}%` }} />
-                {b.tiers.filter((t) => t.mark > 0).map((t) => (
-                  <div key={t.tier} className="absolute top-0 h-4" style={{ left: `${(t.mark / top) * 100}%` }}>
-                    <div className="w-0.5 h-4 bg-gray-700 -translate-x-1/2" />
-                    <div className={cn('absolute -top-5 -translate-x-1/2 text-[10px] font-bold whitespace-nowrap', t.hit ? 'text-[#008060]' : 'text-gray-500')}>{t.hit ? '✓ ' : ''}T{t.tier}</div>
-                    <div className="absolute top-5 -translate-x-1/2 text-[10px] text-gray-500 whitespace-nowrap">RM{t.mark}</div>
-                  </div>
-                ))}
-              </div>
-              <div className="space-y-1.5">
-                {b.tiers.map((t) => (
-                  <div key={t.tier} className="flex justify-between text-sm">
-                    <span className={t.hit ? 'text-[#008060] font-semibold' : 'text-gray-500'}>{t.hit ? '✅' : '⬜'} Tier {t.tier} · RM{t.mark}</span>
-                    <span className={t.hit ? 'text-[#008060] font-semibold' : 'text-gray-500'}>RM{t.bonus}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="mt-4 rounded-lg bg-yellow-50 px-4 py-3 flex justify-between items-center">
-                <span className="text-sm font-medium text-gray-700">Bonus earned today</span>
-                <span className="text-xl font-extrabold text-gray-900">RM{b.earned}</span>
-              </div>
-              {b.next && <p className="mt-2 text-sm text-center text-gray-600">{rm(b.next.more)} more to reach Tier {b.next.tier}</p>}
-            </div>
-          ) : (
-            <div className="bg-white rounded-xl p-4 text-sm text-gray-500 text-center">No bonus targets for today.</div>
-          )}
+          <TotalCard label={`Team total · ${scope === 'today' ? 'Today' : 'Whole event'}`} total={team.team_total} />
+          <div className="bg-white rounded-xl overflow-x-auto">
+            {team.rows.length === 0 ? <p className="text-center text-sm text-gray-400 py-10">No sales yet</p> : (
+              <table className="w-full text-sm">
+                <thead><tr className="text-[11px] text-gray-500 border-b border-gray-100">
+                  <th className="py-2 px-2 text-left font-medium w-8">#</th>
+                  <th className="py-2 px-2 text-left font-medium">Name</th>
+                  <th className="py-2 px-2 text-right font-medium">Sales</th>
+                  <th className="py-2 px-2 text-right font-medium">Days</th>
+                  <th className="py-2 px-2 text-right font-medium">Avg / day</th>
+                </tr></thead>
+                <tbody>
+                  {team.rows.map((r) => (
+                    <tr key={r.staff_id} className={cn('border-b border-gray-50', r.staff_id === team.me_id && 'bg-green-50 font-semibold')}>
+                      <td className="py-2.5 px-2 tabular-nums text-gray-500">{r.rank}</td>
+                      <td className="py-2.5 px-2 text-gray-900 [overflow-wrap:anywhere]">{r.name}{r.staff_id === team.me_id ? <span className="text-[10px] text-[#008060]"> (you)</span> : null}</td>
+                      <td className="py-2.5 px-2 text-right font-semibold tabular-nums whitespace-nowrap">{fmtRM(r.sales)}</td>
+                      <td className="py-2.5 px-2 text-right tabular-nums">{r.days}</td>
+                      <td className="py-2.5 px-2 text-right tabular-nums whitespace-nowrap">{fmtRM(r.average)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
         </div>
       )}
     </FullScreen>

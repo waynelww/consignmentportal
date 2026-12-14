@@ -5,7 +5,9 @@
 //
 // bonus_eligible_amount itself is set in the database (pos_record_sale /
 // pos_recalc_bonus): only sales after event profit passes profit_unlock_amount
-// count. Part-timers never see event profit or unlock status.
+// count. Part-timers see the team goal AMOUNT and whether it is reached (lib/pos/goal.ts),
+// and their earned bonuses show "Pending" until it is hit, then "Unlocked". They never
+// see event profit, fixed cost or the unlock amount on its own.
 
 export interface TargetDay { position: number; label: string; per_person_tier1: number; per_person_tier2: number; per_person_tier3: number }
 export interface DayTiers { label: string; tiers: [number, number, number] }
@@ -54,4 +56,31 @@ export function eligibleAmounts(totals: number[], fixedCost: number | null, unlo
     running += t
     return Math.round(e * 100) / 100
   })
+}
+
+// ── Wording shown to part-timers (pure, so the tests pin the exact text) ──
+
+export const UNLOCKED_LABEL = 'Unlocked'
+export const PENDING_LABEL = 'Pending, unlocks when the team goal is hit'
+
+/** Earned bonuses: "Unlocked" once the team goal is hit, "Pending" before. */
+export function bonusStatusLabel(goalReached: boolean): string {
+  return goalReached ? UNLOCKED_LABEL : PENDING_LABEL
+}
+
+/** "RM4,260" — whole ringgit, cents only when there are cents. */
+export function rmText(n: number): string {
+  const hasCents = Math.round(n * 100) % 100 !== 0
+  return `RM${n.toLocaleString('en-MY', { minimumFractionDigits: hasCents ? 2 : 0, maximumFractionDigits: 2 })}`
+}
+
+/**
+ * The short line under a day's progress bar: "RM30 more to reach the RM50 bonus",
+ * or "Top bonus reached" after the last tier. bonuses = [tier1, tier2, tier3] bonus amounts.
+ */
+export function tierProgressLine(progress: number, tiers: DayTiers | null, bonuses: readonly number[]): string {
+  if (!tiers) return 'No bonus target for this day'
+  const next = nextTier(progress, tiers)
+  if (!next) return 'Top bonus reached'
+  return `${rmText(next.more)} more to reach the RM${bonuses[next.tier - 1]} bonus`
 }

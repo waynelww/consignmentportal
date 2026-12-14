@@ -4,6 +4,8 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { posSession } from '@/lib/pos/session'
 import { loadPosCatalog, loadPosDiscounts, posDbError } from '@/lib/pos/server'
 import { cartTotals, evaluateDiscount, type DiscountLine } from '@/lib/pos/discounts'
+import { sellingOpen, sellingOpensText } from '@/lib/pos/selling'
+import { todayMYT } from '@/lib/sales/last-sale'
 
 const SaleSchema = z.object({
   idempotency_key: z.string().min(8).max(100),
@@ -21,6 +23,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const db = await createServiceClient()
   const s = await posSession(request, db, eventId)
   if (!s) return Response.json({ error: 'Signed out — sign in again' }, { status: 401 })
+  // Preview before the start date: sign-in and browsing work, selling does not.
+  if (!sellingOpen(s.event.start_date, todayMYT())) {
+    return Response.json({ error: sellingOpensText(s.event.start_date), code: 'SELLING_NOT_OPEN' }, { status: 403 })
+  }
 
   const parsed = SaleSchema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return Response.json({ error: 'Invalid sale' }, { status: 400 })

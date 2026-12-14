@@ -1,7 +1,13 @@
 // npx tsx scripts/test-pos.ts — pins the Event POS discount and bonus rules.
 import assert from 'node:assert/strict'
 import { evaluateDiscount, cartTotals, type DiscountLine, type DiscountType } from '../lib/pos/discounts'
-import { eligibleAmounts, tierHit, tiersForDay, nextTier } from '../lib/pos/bonus'
+import { eligibleAmounts, tierHit, tiersForDay, nextTier, tierProgressLine, bonusStatusLabel, rmText, PENDING_LABEL, UNLOCKED_LABEL } from '../lib/pos/bonus'
+import { teamGoalAmount, teamGoalStatus, costLines } from '../lib/pos/goal'
+import { sellingOpen, sellingOpensText, dayShort } from '../lib/pos/selling'
+import { pickMvp, MVP_REWARD, MVP_MIN_DAYS } from '../lib/pos/mvp'
+import { buildMeDays, buildLeaderboard, assertNoForbiddenKeys } from '../lib/pos/pt-views'
+import { joinForDay, personRows } from '../lib/pos/event-people'
+import { readFileSync } from 'node:fs'
 import { isAddon, isExcludedFromPos, isPatch, buildPosProducts, remainingFor, chipMatches, POS_CHIPS } from '../lib/pos/catalog'
 import { summarisePatches } from '../lib/pos/patches'
 import { flagByDay, writeoffChoices, parseFlagThreshold, posWriteoffPhotoPath } from '../lib/pos/writeoffs'
@@ -262,6 +268,130 @@ assert.equal(evaluateDiscount(d('per_pair_off', { amount: 2, unit_price: 13.99 }
   ], L)
   assert.deepEqual(led.a, { added: 10, soldPos: 3, soldOutside: 0, removed: 0, writtenOff: 1, returned: 0 },
     'write-offs are their own line, never sold or added; a void nets them back')
+}
+
+
+// ── Event POS: part-timer Me/Team, team goal, MVP, selling lock, sign-in log ──
+
+// Tier progress line (the text under the day's bar). KL Bike tiers: day 1 = 700 / 900 / 780 (per person).
+const bonusAmts = [20, 50, 100]
+const day1 = { label: 'Fri 18 Dec', tiers: [70, 150, 300] as [number, number, number] }
+assert.equal(tierProgressLine(0, day1, bonusAmts), 'RM70 more to reach the RM20 bonus', 'before tier 1: the first bonus')
+assert.equal(tierProgressLine(40, day1, bonusAmts), 'RM30 more to reach the RM20 bonus', 'progress shows the gap to the next tier')
+assert.equal(tierProgressLine(70, day1, bonusAmts), 'RM80 more to reach the RM50 bonus', 'tier 1 hit: next bonus is RM50')
+assert.equal(tierProgressLine(150, day1, bonusAmts), 'RM150 more to reach the RM100 bonus', 'tier 2 hit: next bonus is RM100')
+assert.equal(tierProgressLine(300, day1, bonusAmts), 'Top bonus reached', 'tier 3 hit: top bonus')
+assert.equal(tierProgressLine(9999, day1, bonusAmts), 'Top bonus reached', 'well past tier 3 still top')
+assert.equal(tierProgressLine(10, null, bonusAmts), 'No bonus target for this day', 'no Event Target day')
+assert.equal(tierProgressLine(1234.5, { label: 'x', tiers: [1500, 0, 0] }, bonusAmts), 'RM265.50 more to reach the RM20 bonus', 'cents shown only when there are cents')
+assert.equal(rmText(4260), 'RM4,260', 'thousands separator, no decimals for whole ringgit')
+assert.equal(bonusStatusLabel(false), 'Pending, unlocks when the team goal is hit', 'earned bonus before the goal is pending')
+assert.equal(bonusStatusLabel(true), 'Unlocked', 'earned bonus after the goal is unlocked')
+assert.equal(PENDING_LABEL, 'Pending, unlocks when the team goal is hit')
+assert.equal(UNLOCKED_LABEL, 'Unlocked')
+
+// Team goal: fixed_cost + profit_unlock_amount (KL Bike: 3,260 + 1,000).
+assert.equal(teamGoalAmount(3260, 1000), 4260, 'team goal = fixed cost + unlock amount')
+assert.deepEqual(teamGoalStatus(1000, 4260), { amount: 4260, reached: false, to_go: 3260 }, 'before the goal: RM to go')
+assert.deepEqual(teamGoalStatus(4259.99, 4260).reached, false, 'a cent short is not reached')
+assert.deepEqual(teamGoalStatus(4260, 4260), { amount: 4260, reached: true, to_go: 0 }, 'at the goal: reached')
+assert.deepEqual(teamGoalStatus(9000, 4260), { amount: 4260, reached: true, to_go: 0 }, 'past the goal: reached, nothing to go')
+// Team goal agrees with the bonus unlock rule (eligibleAmounts): the first sale that counts is the one that crosses the goal.
+assert.deepEqual(eligibleAmounts([4000, 500], 3260, 1000), [0, 240], 'team sales cross the goal inside the second sale')
+
+// Admin cost lines: "Sales needed to cover costs" and "to unlock bonuses" (KL Bike: RM3,260 and RM4,260).
+assert.deepEqual(costLines(3260, 1000), { cover: 3260, unlock: 4260 }, 'KL Bike cost lines')
+assert.deepEqual(costLines(0, 1000), { cover: 0, unlock: 1000 }, 'no costs: only the unlock amount')
+
+// MVP: one per event, RM100, highest average sales per day, at least 2 days worked.
+assert.equal(MVP_REWARD, 100)
+assert.equal(MVP_MIN_DAYS, 2)
+const mvpPeople = [
+  { staff_id: 'a', name: 'Ann', total: 900, days: 1 },      // 900/day but only 1 day: not eligible
+  { staff_id: 'b', name: 'Ben', total: 1200, days: 2 },     // 600/day
+  { staff_id: 'c', name: 'Cat', total: 1500, days: 3 },     // 500/day
+  { staff_id: 'd', name: 'Dan', total: 1000, days: 2 },     // 500/day
+]
+assert.deepEqual(pickMvp(mvpPeople)?.staff_id, 'b', 'highest average among those with 2+ days; the 1-day person is excluded')
+assert.equal(pickMvp(mvpPeople)?.average, 600)
+assert.equal(pickMvp([{ staff_id: 'a', name: 'Ann', total: 900, days: 1 }]), null, 'nobody with 2 days: no MVP yet')
+assert.equal(pickMvp([]), null, 'no sales: no MVP')
+assert.equal(pickMvp([{ staff_id: 'x', name: 'X', total: 800, days: 2 }, { staff_id: 'y', name: 'Y', total: 600, days: 2 }])?.staff_id, 'x', 'higher average wins')
+assert.equal(pickMvp([{ staff_id: 'm', name: 'Mia', total: 800, days: 2 }, { staff_id: 'n', name: 'Nur', total: 800, days: 2 }])?.name, 'Mia', 'tie: same average and total, then name')
+assert.equal(pickMvp([{ staff_id: 'q', name: 'Q', total: 1000, days: 3 }, { staff_id: 'r', name: 'R', total: 900, days: 3 }])?.staff_id, 'q', 'average is per day worked, not total')
+
+// Selling lock: before the start date, selling is refused (the sale API uses the same rule).
+assert.equal(dayShort('2026-12-18'), 'Fri 18 Dec', 'KL Bike start date')
+assert.equal(sellingOpen('2026-12-18', '2026-12-17'), false, 'day before start: locked')
+assert.equal(sellingOpen('2026-12-18', '2026-12-18'), true, 'start day: open')
+assert.equal(sellingOpen('2026-12-18', '2026-12-30'), true, 'later days: open')
+assert.equal(sellingOpensText('2026-12-18'), 'Selling opens on Fri 18 Dec', 'banner text')
+
+// Sign-in log: first sign-in of the day wins; with no record, the first sale of the day is used and marked.
+const signins = [{ staff_id: 'b', day: '2026-12-18', first_at: '2026-12-18T01:05:00Z' }]
+const sales = [
+  { staff_id: 'a', staff_name: 'Ann', event_day: '2026-12-18', total: 100, created_at: '2026-12-18T02:30:00Z', voided_at: null },
+  { staff_id: 'a', staff_name: 'Ann', event_day: '2026-12-18', total: 50, created_at: '2026-12-18T03:10:00Z', voided_at: null },
+  { staff_id: 'b', staff_name: 'Ben', event_day: '2026-12-18', total: 70, created_at: '2026-12-18T04:00:00Z', voided_at: null },
+  { staff_id: 'b', staff_name: 'Ben', event_day: '2026-12-18', total: 70, created_at: '2026-12-18T00:30:00Z', voided_at: 'x' },
+]
+assert.deepEqual(joinForDay('b', '2026-12-18', signins, sales), { at: '2026-12-18T01:05:00Z', source: 'signin' }, 'sign-in record used')
+assert.deepEqual(joinForDay('a', '2026-12-18', signins, sales), { at: '2026-12-18T02:30:00Z', source: 'first_sale' }, 'no record: first sale, marked')
+assert.equal(joinForDay('a', '2026-12-19', signins, sales), null, 'no sales or sign-in that day: no join')
+const nowKL = new Date('2026-12-18T06:05:00Z')  // 14:05 MYT
+const rowsAll = personRows({ sales, signins, bonus: [{ staff_id: 'a', day: '2026-12-18', bonus: 20 }], day: 'all', today: '2026-12-18', now: nowKL })
+const annAll = rowsAll.find((r) => r.name === 'Ann')!
+assert.equal(annAll.total, 150, 'Ann total')
+assert.equal(annAll.days, 1, 'Ann worked 1 day')
+assert.equal(annAll.average, 150, 'average per day')
+assert.equal(annAll.bonus, 20, 'bonus earned summed over the filter')
+assert.equal(annAll.hours_on, null, 'hours on only for the single day that is today, not the whole event')
+const annToday = personRows({ sales, signins, bonus: [], day: '2026-12-18', today: '2026-12-18', now: nowKL }).find((r) => r.name === 'Ann')!
+assert.equal(annToday.hours_on, 3.6, 'today: now (14:05) minus first sale (10:30) is 3.6 h without a sign-in record')
+const benToday = personRows({ sales, signins, bonus: [], day: '2026-12-18', today: '2026-12-18', now: nowKL }).find((r) => r.name === 'Ben')!
+assert.equal(benToday.hours_on, 5, 'today: now (14:05) minus the sign-in record (09:05 MYT) is 5 h')
+assert.equal(benToday.joined_earliest?.source, 'signin', 'Ben joined from the sign-in log')
+assert.equal(annToday.joined_earliest?.source, 'first_sale', 'Ann joined from her first sale (no record)')
+
+// Part-timer views: buildMeDays / buildLeaderboard must carry no profit, cost, fixed cost or MVP fields.
+const targetDays = [{ position: 0, label: 'Fri 18 Dec', per_person_tier1: 70, per_person_tier2: 150, per_person_tier3: 300 }]
+const me = buildMeDays({
+  startDate: '2026-12-18', endDate: '2026-12-20', today: '2026-12-18', targetDays,
+  bonus: { bonus_tier1: 20, bonus_tier2: 50, bonus_tier3: 100 },
+  rows: [{ day: '2026-12-18', total: 300, eligible: 200 }],
+})
+assert.equal(me.length, 1, 'only days up to today')
+assert.equal(me[0].tier, 2, 'RM200 counted: tier 2 (RM150) hit')
+assert.equal(me[0].bonus, 50)
+assert.equal(me[0].sales, 300)
+const board = buildLeaderboard([
+  { staff_id: 'a', name: 'Ann', day: '2026-12-18', total: 300 },
+  { staff_id: 'b', name: 'Ben', day: '2026-12-18', total: 300 },
+  { staff_id: 'b', name: 'Ben', day: '2026-12-19', total: 100 },
+  { staff_id: 'c', name: 'Cat', day: '2026-12-18', total: 50 },
+], 'all', '2026-12-18')
+assert.deepEqual(board.rows.map((r) => [r.rank, r.name, r.sales, r.days, r.average]),
+  [[1, 'Ben', 400, 2, 200], [2, 'Ann', 300, 1, 300], [3, 'Cat', 50, 1, 50]], 'whole event: ranked by sales, average = sales ÷ days worked')
+assert.equal(board.team_total, 750, 'team total is every sale in scope')
+const tied = buildLeaderboard([
+  { staff_id: 'a', name: 'Ann', day: '2026-12-18', total: 300 },
+  { staff_id: 'b', name: 'Ben', day: '2026-12-18', total: 300 },
+  { staff_id: 'c', name: 'Cat', day: '2026-12-18', total: 50 },
+], 'today', '2026-12-18')
+assert.deepEqual(tied.rows.map((r) => [r.rank, r.name]), [[1, 'Ann'], [1, 'Ben'], [3, 'Cat']], 'equal sales share a rank, next rank skips')
+assert.equal(buildLeaderboard([{ staff_id: 'a', name: 'Ann', day: '2026-12-17', total: 999 }], 'today', '2026-12-18').rows.length, 0, 'today scope ignores other days')
+const ptResponse = { today: '2026-12-18', selling: { open: true, opens_on: '2026-12-18' }, days: me, team_goal: { amount: 4260, reached: false, to_go: 3260 }, leaderboard: board.rows, team_total: board.team_total }
+assert.doesNotThrow(() => assertNoForbiddenKeys(ptResponse), 'PT responses carry no profit, cost, fixed cost or MVP fields')
+assert.throws(() => assertNoForbiddenKeys({ event_profit: 1 }), 'the guard catches a profit field')
+assert.throws(() => assertNoForbiddenKeys({ days: [{ fixed_cost: 3260 }] }), 'the guard catches a nested fixed cost')
+assert.throws(() => assertNoForbiddenKeys({ mvp: { name: 'Ann' } }), 'the guard catches an MVP field')
+
+// The PT API routes must not name the banned fields in code (comments are ignored).
+const ptRoutes = ['state', 'me', 'team', 'my-sales', 'catalog', 'sale', 'login', 'writeoff']
+for (const r of ptRoutes) {
+  const src = readFileSync(`app/api/pos/[eventId]/${r}/route.ts`, 'utf8')
+    .split('\n').map((line) => line.replace(/\/\/.*$/, '')).join('\n')
+  assert.doesNotMatch(src, /profit|fixed_cost|\bmvp\b|unlock|event_costs|\bcosts?\b/i, `app/api/pos/[eventId]/${r} must not name profit, costs, unlock or MVP`)
 }
 
 console.log('test-pos: all passed')
