@@ -1584,7 +1584,7 @@ nothing.
 
 ### Auto and Manual colours (pegboard racks)
 
-- **Mode per rack:** every pegboard rack is **Auto** or **Manual**, shown in the rack inspector header.
+- **Mode per rack:** every pegboard rack is **Auto** or **Manual**. The inspector shows an **Auto** pill above the rack's colours, or a **Back to auto** link when Manual.
   It is stored as `colour_mode` inside the layout content (no table, no migration). **New racks start
   Auto.** A rack saved before this change is **Manual if it already has colours** and Auto if it has
   none, so nothing existing changes by surprise.
@@ -1605,8 +1605,7 @@ nothing.
 - **Hooks:** the rack's hooks are shared by score. Every colour gets at least one hook, better sellers
   get more, and the rack's limit and any pinned board are respected. Pairs per hook are unchanged.
   On a rack with several types, the types take turns so each one is shown.
-- **Labels:** each Auto colour has an **Auto** tag. Tap it for the reason, e.g. "Sold 42 pairs over 6
-  past event days". Reasons are worked out on each refresh and are not stored.
+- **Labels:** the rack's **Auto** pill, when tapped, shows one short line per colour with its reason, e.g. "Sold 42 pairs over 6 past event days". Reasons are worked out on each refresh and are not stored. The per-colour Auto tags are no longer shown.
 - **Manual switch:** a change to a rack's colours, hooks or board makes it **Manual**. Auto then never
   touches it until someone presses **Back to auto** on that rack. The save route enforces this too.
   Changing a rack's product type on an Auto rack refills it and does not make it Manual.
@@ -1623,7 +1622,7 @@ nothing.
   returns the result for unsaved edits and saves nothing. The layout save also takes `auto_rack_ids`.
 - **Code:** `lib/layout/colour-mode.ts` (modes, server guard), `lib/layout/auto-colours.ts` (pure planner
   and apply), `lib/layout/auto-server.ts` (loads history and sales, saves), `components/layout/RackHookEditor.tsx`
-  (tags, Back to auto). **Tests:** `npx tsx scripts/test-layout-auto.ts` and `npx tsx scripts/test-event-history.ts`.
+  (Auto pill, Back to auto). **Tests:** `npx tsx scripts/test-layout-auto.ts` and `npx tsx scripts/test-event-history.ts`.
 - **Not checked here:** the on-screen tags and the unsaved-changes merge were not exercised in a browser
   against live data. Check them on the deployed site before relying on them at an event.
 
@@ -1686,27 +1685,14 @@ changes those.
 
 - **Per layout** (Plan): **Hooks per board** (6 default, or 7) and **Hook type**
   (Medium default, or Short). Saved in the layout content, so they are versioned.
-- **Per placed fixture** (inspector): overrides for both, or "Layout" to follow the
-  layout default.
+- **Per placed fixture**: overrides for both, or "Layout" to follow the layout default. The inspector no longer shows these two selects; existing overrides still apply.
 - **Hooks needed** = pegboard panels × hooks per board, counted as **Hook – medium**
   or **Hook – short** on the Parts list.
-- **Hooks per colour** (pegboard racks, inspector "Hooks per colour"): each colour on a
-  rack gets whole hooks, typed with − / input / +, or shared out with **Use automatic
-  split**. Pairs are read-only: **pairs = hooks × pairs per hook** for the colour's type
-  (Medium: 8 for ankle, 6 for crew, half and other types; Short: 5 for all). Saved in the
-  layout content as `hooks` (colour id → hooks). No migration.
+- **Hooks per colour** (pegboard racks, inspector "Colours"): each colour on a rack has − / + buttons for its whole hooks and × to remove it. Pairs are read-only: **pairs = hooks × pairs per hook** for the colour's type (Medium: 8 for ankle, 6 for crew, half and other types; Short: 5 for all). Saved in the layout content as `hooks` (colour id → hooks). No migration.
 - **Limits:** the hooks given out never go over the rack (panels × hooks per board), or over
-  a board for colours pinned to it. The + button and the input stop at the limit and say why
-  ("No free hooks: 24 / 24 used on this rack", "Board 2 is full: 6 / 6 hooks"). A new colour
-  takes 1 hook if the rack has one free, otherwise 0 with the note "No free hooks: take hooks
-  from another colour". The header shows "Hooks used 17 / 24 · 112 pairs" and, when boards
-  are pinned, one line per board ("Board 2: 5 / 6 hooks").
-- **Boards** (Board 1 = top): a colour is pinned to a board or left on Any board. The picker
-  greys out a board that cannot take the colour's hooks. Any-board colours fill the free
-  hooks from the top board down. Board choices never change the stock totals.
-- **Use automatic split:** the rack's hooks are shared evenly between the chosen colours,
-  leftover hooks to the first colours in order, whole hooks only. A colour pinned to a board
-  is capped by that board, and the hooks it cannot take go to the Any-board colours.
+  a board for colours pinned to it. The + button stops at the limit (its tooltip gives the reason, e.g. "Board 2 is full: 6 / 6 hooks"). − stops at 0. A new colour takes 1 hook if the rack has one free, otherwise 0. The inspector header reads "17 / 24 hooks · 112 pairs" (hooks used / hooks on the rack, and pairs on display), live.
+- **Boards** (Board 1 = top): a colour is pinned to a board or left on Any board. The inspector has no board picker or per-board lines, so pins cannot be changed there. Existing pins still apply, keep their hooks on the board, and show in 3D. Any-board colours fill the free hooks from the top board down. Board choices never change the stock totals.
+- **Automatic split** (`autoSplitHooks`): the rack's hooks are shared evenly between the chosen colours, leftover hooks to the first colours in order, whole hooks only. It is no longer a button in the inspector; Auto racks already split their hooks from sales.
 - **Older layouts (pairs only):** on load, each pegboard rack is converted to hooks =
   ceil(pairs ÷ pairs per hook), capped to what fits. A typed rack shows "Converted from typed
   pairs; check hooks." until the layout is saved. Converting is not a change until saved, and
@@ -1721,7 +1707,7 @@ changes those.
   Hook – medium/short from panels × hooks per board, not from the hooks given out.
 - Code: `lib/layout/rack-hooks.ts` (limits, split, conversion; pure), `lib/layout/hooks.ts`
   (pairs per hook), `lib/layout/boards.ts` (3D placement), `components/layout/RackHookEditor.tsx`
-  (inspector). Tests: `npx tsx scripts/test-layout-hooks.ts` and `npx tsx scripts/test-layout-boards.ts`.
+  (inspector colours), `lib/layout/rack-panel.ts` (− / + steps, removing a colour, the header line; used by the inspector). Tests: `npx tsx scripts/test-layout-hooks.ts`, `npx tsx scripts/test-layout-boards.ts` and `npx tsx scripts/test-rack-panel.ts`.
 
 ### Extras and the Parts list
 

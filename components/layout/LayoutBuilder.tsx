@@ -7,24 +7,25 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react'
 import { toast } from 'sonner'
-import { Copy, RotateCw, Trash2, ZoomIn, ZoomOut, Search, Type, AlertTriangle, Undo2, Save, Lock } from 'lucide-react'
+import { Copy, RotateCw, Trash2, ZoomIn, ZoomOut, Search, Type, AlertTriangle, Undo2, Save, Lock, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { LayoutCanvas, type CanvasGhost, type CanvasItem, type CanvasZone } from './LayoutCanvas'
-import { canPlace, cellSizeMetres, firstFreeSpot, gridSize, insideGrid, rectOf, type Rect } from '@/lib/layout/geometry'
+import { canPlace, firstFreeSpot, gridSize, insideGrid, rectOf, type Rect } from '@/lib/layout/geometry'
 import { defaultPairsEach, pairsFor, pegboardPanels, planPairsFor } from '@/lib/layout/outputs'
-import { allocateHooks, boardCountFor, boardOf, pruneBoards, setBoard, type BoardColour } from '@/lib/layout/boards'
+import { pruneBoards } from '@/lib/layout/boards'
 import { checkLayoutGeometry } from '@/lib/layout/validate'
 import { diffLayout } from '@/lib/layout/diff'
 import { formatMeasure } from '@/lib/layout/format'
-import { itemHooks, layoutHooks, pairsPerHook, type HookPairs } from '@/lib/layout/hooks'
-import { materialiseHooks, rackHooks, seatsOf, startingHooks } from '@/lib/layout/rack-hooks'
+import { layoutHooks } from '@/lib/layout/hooks'
+import { materialiseHooks } from '@/lib/layout/rack-hooks'
+import { colourName, rackSummary, toggleRackColour } from '@/lib/layout/rack-panel'
 import { RackHookEditor } from './RackHookEditor'
 import { colourModeOf, withManualSwitch } from '@/lib/layout/colour-mode'
 import type { AutoResponse } from '@/lib/layout/auto-colours'
 import { PART_VARIANT_LABELS } from '@/lib/layout/parts'
 import {
   CELL_UNITS, DEFAULT_HOOKS_PER_BOARD, DEFAULT_HOOK_TYPE, HOOK_TYPES, HOOK_TYPE_LABELS, HOOKS_PER_BOARD_OPTIONS, LAYOUT_UNITS, LAYOUT_UNIT_LABELS, MAX_GRID_CELLS, PRODUCT_TYPES, PRODUCT_TYPE_LABELS,
-  type CellUnit, type FixtureDef, type HookType, type HooksPerBoard, type LayoutContent, type LayoutExtra, type LayoutProductType, type LayoutUnit, type LayoutZone, type PlacedFixture,
+  type CellUnit, type FixtureDef, type LayoutContent, type LayoutExtra, type LayoutProductType, type LayoutUnit, type LayoutZone, type PlacedFixture,
 } from '@/lib/layout/types'
 import type { AdminLayoutView, ColourOption } from '@/lib/layout/view-types'
 
@@ -63,12 +64,6 @@ function occupiedRects(c: Ctx, exceptId?: string): Rect[] {
     if (def) out.push(rectOf(it, def, c.spec))
   }
   return out
-}
-
-function colourName(c: ColourOption | undefined): string {
-  if (!c) return 'Removed colour'
-  const parts = c.name.split(' - ')
-  return parts[parts.length - 1] || c.name
 }
 
 function newItem(fixtureId: string, x: number, y: number): PlacedFixture {
@@ -124,6 +119,7 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
   const [drag, setDrag] = useState<Drag | null>(null)
   const [search, setSearch] = useState('')
   const [colourSearch, setColourSearch] = useState('')
+  const [pickerFor, setPickerFor] = useState<string | null>(null)
 
   // Reset the editor when another version is saved (page reload).
   useEffect(() => {
@@ -576,6 +572,162 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
   const colourChoices = colourList.filter((c) => sel && sel.types.includes(c.category as LayoutProductType)
     && (!colourSearch.trim() || `${c.sku} ${c.name}`.toLowerCase().includes(colourSearch.trim().toLowerCase())))
 
+  // The rack inspector (Plan tab): header, three buttons, Type, then the colours. Nothing else is shown.
+  function renderInspector(item: PlacedFixture, def: FixtureDef) {
+    const isRack = pegboardPanels(def) > 0
+    const isCounter = def.style === 'counter'
+    const pickerOpen = pickerFor === item.id
+    const layout = layoutHooks(draft)
+    const planned = pairsFor(item, def)
+    const summary = isRack ? rackSummary(item, def, layout, view.hook_pairs, rackCategoryOf) : null
+    const pairsOnDisplay = summary ? summary.pairs : Object.values(planned).reduce((s, n) => s + n, 0)
+    const buttonClass = 'flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-gray-100 px-2 text-xs font-semibold hover:bg-gray-200'
+    const removeClass = 'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-red-50 hover:text-red-600'
+    const addClass = 'min-h-10 w-full rounded-lg border border-dashed border-gray-300 px-3 text-xs font-semibold text-gray-800 hover:bg-gray-50'
+    const deleteFixture = () => {
+      if (!window.confirm(`Delete ${def.name} from the plan?`)) return
+      removeItem(item.id)
+    }
+
+    const colourPicker = (
+      <div className="space-y-2">
+        <div className="relative">
+          <Search size={12} className="absolute left-2 top-3 text-gray-400" />
+          <input value={colourSearch} onChange={(e) => setColourSearch(e.target.value)} placeholder="Search SKU or colour"
+            className="min-h-10 w-full rounded-lg border border-gray-200 py-2 pl-7 pr-2 text-xs focus:outline-none" />
+        </div>
+        <div className="grid max-h-72 grid-cols-3 gap-1.5 overflow-y-auto pr-1">
+          {colourChoices.slice(0, 200).map((c) => {
+            const on = item.product_ids.includes(c.id)
+            return (
+              <button key={c.id} type="button"
+                onClick={() => (isRack
+                  ? updateRack(item.id, (it) => toggleRackColour(it, c.id, def, layout, view.hook_pairs, rackCategoryOf))
+                  : updateItem(item.id, (it) => toggleColour(it, c.id, def.display_capacity)))}
+                className={cn('rounded-lg border p-1 text-left', on ? 'border-[#B45309] ring-2 ring-[#FFD700]' : 'border-gray-200 hover:bg-gray-50')}
+                data-colour={c.sku}>
+                <div className="aspect-square w-full overflow-hidden rounded-md bg-gray-100">
+                  {c.image_url
+                    // eslint-disable-next-line @next/next/no-img-element
+                    ? <img src={c.image_url} alt="" className="h-full w-full object-cover" loading="lazy" />
+                    : <div className="flex h-full items-center justify-center text-[10px] text-gray-400">no photo</div>}
+                </div>
+                <p className="mt-1 text-[10px] font-bold">{c.sku}</p>
+                <p className="truncate text-[9px] text-gray-600">{colourName(c)}</p>
+              </button>
+            )
+          })}
+        </div>
+        {colourChoices.length === 0 && <p className="text-[11px] text-gray-500">No colours match.</p>}
+      </div>
+    )
+
+    return (
+      <div className="space-y-4">
+        <div>
+          <p className="text-sm font-semibold text-gray-900">{def.name}</p>
+          <p className="text-xs font-semibold tabular-nums text-gray-800">
+            {summary ? `${summary.used} / ${summary.total} hooks · ${pairsOnDisplay} pairs` : `${pairsOnDisplay} pairs`}
+          </p>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2">
+          <button type="button" onClick={() => rotate(item.id)} className={buttonClass}><RotateCw size={14} /> Rotate</button>
+          <button type="button" onClick={() => duplicate(item.id)} className={buttonClass}><Copy size={14} /> Duplicate</button>
+          <button type="button" onClick={deleteFixture} className={cn(buttonClass, 'bg-red-50 text-red-600 hover:bg-red-100')}><Trash2 size={14} /> Delete</button>
+        </div>
+
+        {isCounter && (def.recipe ?? []).some((l) => l.optional) && (
+          <label className="flex min-h-10 items-center gap-2 text-xs text-gray-800">
+            <input type="checkbox" checked={item.bring_patch_machines !== false}
+              onChange={(e) => updateItem(item.id, (it) => ({ ...it, bring_patch_machines: e.target.checked }))} />
+            Bring patch machines ({(def.recipe ?? []).filter((l) => l.optional).reduce((s, l) => s + l.qty, 0)} on the recipe)
+          </label>
+        )}
+
+        {!isCounter && (
+          <div>
+            <p className="mb-1.5 text-xs font-semibold text-gray-700">Type</p>
+            <div className="flex flex-wrap gap-1.5">
+              {PRODUCT_TYPES.map((t) => {
+                const on = item.types.includes(t)
+                return (
+                  <button key={t} type="button"
+                    onClick={() => {
+                      const replaced = withTypes(item, on ? item.types.filter((x) => x !== t) : [...item.types, t], colourById)
+                      const next: LayoutContent = { ...draft, items: draft.items.map((i) => (i.id === item.id ? replaced : i)) }
+                      setDraft(next)
+                      if (!isFinal && isRack && colourModeOf(replaced) === 'auto') void fillDraft(next, [item.id])
+                    }}
+                    className={cn('min-h-10 rounded-full border px-3 text-xs font-semibold', on ? 'border-[#0A0A0A] bg-[#0A0A0A] text-[#FFD700]' : 'border-gray-200 text-gray-600 hover:bg-gray-50')}>
+                    {PRODUCT_TYPE_LABELS[t]}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+
+        {!isCounter && item.types.length > 0 && isRack && (
+          <>
+            <RackHookEditor key={item.id} item={item} def={def} layout={layout} hookPairs={view.hook_pairs}
+              colourOf={(pid) => colourById.get(pid)} categoryOf={rackCategoryOf} converted={savedTypedIds.has(item.id)}
+              auto={{ mode: colourModeOf(item), final: isFinal, reasons: autoReasons[item.id], onBackToAuto: () => backToAuto(item.id) }}
+              pickerOpen={pickerOpen} onTogglePicker={() => setPickerFor(pickerOpen ? null : item.id)}
+              onChange={(next) => updateRack(item.id, () => next)} />
+            {pickerOpen && colourPicker}
+          </>
+        )}
+
+        {!isCounter && !isRack && item.types.length > 0 && (
+          <div className="space-y-2">
+            <p className="text-xs font-semibold text-gray-700">Colours</p>
+            {item.product_ids.map((pid) => {
+              const c = colourById.get(pid)
+              const sku = c?.sku ?? '?'
+              return (
+                <div key={pid} className="flex items-center gap-2 rounded-lg border border-gray-100 bg-white p-1.5">
+                  {c?.image_url
+                    // eslint-disable-next-line @next/next/no-img-element
+                    ? <img src={c.image_url} alt="" className="h-9 w-9 shrink-0 rounded-md border border-gray-200 object-cover" loading="lazy" />
+                    : <div className="h-9 w-9 shrink-0 rounded-md border border-gray-200 bg-gray-100" />}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-mono text-xs font-semibold">{sku}</p>
+                    <p className="truncate text-[11px] text-gray-600">{colourName(c)}</p>
+                  </div>
+                  {item.auto_pairs ? (
+                    <span className="w-14 shrink-0 text-right text-xs font-semibold tabular-nums">{planned[pid] ?? 0}</span>
+                  ) : (
+                    <input type="number" min={0} step={1} aria-label={`Pairs: ${sku}`} value={item.pairs?.[pid] ?? 0}
+                      onChange={(e) => updateItem(item.id, (it) => ({ ...it, pairs: { ...(it.pairs ?? {}), [pid]: Math.max(0, Math.floor(Number(e.target.value) || 0)) } }))}
+                      className="h-10 w-16 shrink-0 rounded-lg border border-gray-200 px-2 text-right text-sm" />
+                  )}
+                  <button type="button" aria-label={`Remove ${sku}`}
+                    onClick={() => updateItem(item.id, (it) => toggleColour(it, pid, def.display_capacity))} className={removeClass}>
+                    <X size={16} />
+                  </button>
+                </div>
+              )
+            })}
+            <button type="button" onClick={() => setPickerFor(pickerOpen ? null : item.id)} className={addClass}>
+              {pickerOpen ? 'Done' : '+ Add colour'}
+            </button>
+            {pickerOpen && colourPicker}
+            {item.product_ids.length > 0 && (
+              <div className="flex gap-3 text-[11px] font-semibold">
+                {item.auto_pairs ? (
+                  <button type="button" onClick={() => updateItem(item.id, (it) => ({ ...it, auto_pairs: false, pairs: pairsFor({ ...it, auto_pairs: true }, def) }))} className="min-h-10 text-[#B45309] hover:underline">Type pairs by hand</button>
+                ) : (
+                  <button type="button" onClick={() => updateItem(item.id, (it) => ({ ...it, auto_pairs: true, pairs: {} }))} className="min-h-10 text-[#B45309] hover:underline">Use automatic split</button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-4">
       {autoNote && (
@@ -765,212 +917,7 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
             </div>
           )}
 
-          {sel && selDef && (
-            <div className="space-y-4">
-              <div>
-                <p className="text-sm font-semibold text-gray-900">{selDef.name}</p>
-                <p className="text-[11px] text-gray-500">{formatMeasure(selDef.width, selDef.unit)} × {formatMeasure(selDef.depth, selDef.unit)} · {selDef.style === 'counter' ? 'counter, holds no stock' : `display capacity ${selDef.display_capacity} pairs`}</p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button type="button" onClick={() => rotate(sel.id)} className="flex items-center gap-1.5 rounded-lg bg-gray-100 px-3 py-2 text-xs font-semibold hover:bg-gray-200"><RotateCw size={13} /> Rotate 90°</button>
-                <button type="button" onClick={() => duplicate(sel.id)} className="flex items-center gap-1.5 rounded-lg bg-gray-100 px-3 py-2 text-xs font-semibold hover:bg-gray-200"><Copy size={13} /> Duplicate</button>
-                <button type="button" onClick={() => removeItem(sel.id)} className="flex items-center gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-100"><Trash2 size={13} /> Delete</button>
-              </div>
-
-              {selDef.style === 'counter' && (
-                <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
-                  <p className="text-xs font-semibold text-gray-800">Counter: holds no sock stock</p>
-                  <p className="mt-0.5 text-[11px] text-gray-600">It adds no pairs to the stock list. Its recipe goes on the parts list and the checklist.</p>
-                  {(selDef.recipe ?? []).some((l) => l.optional) && (
-                    <label className="mt-2 flex items-center gap-2 text-xs text-gray-800">
-                      <input type="checkbox" checked={sel.bring_patch_machines !== false}
-                        onChange={(e) => updateItem(sel.id, (it) => ({ ...it, bring_patch_machines: e.target.checked }))} />
-                      Bring patch machines ({(selDef.recipe ?? []).filter((l) => l.optional).reduce((s, l) => s + l.qty, 0)} on the recipe)
-                    </label>
-                  )}
-                </div>
-              )}
-
-              {selDef.style !== 'counter' && (<>
-              <div>
-                <p className="text-xs font-semibold text-gray-700 mb-1.5">Product types</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {PRODUCT_TYPES.map((t) => {
-                    const on = sel.types.includes(t)
-                    return (
-                      <button key={t} type="button"
-                        onClick={() => {
-                          const replaced = withTypes(sel, on ? sel.types.filter((x) => x !== t) : [...sel.types, t], colourById)
-                          const next: LayoutContent = { ...draft, items: draft.items.map((i) => (i.id === sel.id ? replaced : i)) }
-                          setDraft(next)
-                          if (!isFinal && pegboardPanels(selDef) > 0 && colourModeOf(replaced) === 'auto') void fillDraft(next, [sel.id])
-                        }}
-                        className={cn('rounded-full border px-2.5 py-1 text-[11px] font-semibold', on ? 'border-[#0A0A0A] bg-[#0A0A0A] text-[#FFD700]' : 'border-gray-200 text-gray-600 hover:bg-gray-50')}>
-                        {PRODUCT_TYPE_LABELS[t]}
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-
-              <div>
-                <p className="text-xs font-semibold text-gray-700 mb-1.5">Colours ({sel.product_ids.length})</p>
-                {sel.types.length === 0 ? (
-                  <p className="text-[11px] text-gray-500">Choose a product type first.</p>
-                ) : (
-                  <>
-                    <div className="relative mb-2">
-                      <Search size={12} className="absolute left-2 top-2.5 text-gray-400" />
-                      <input value={colourSearch} onChange={(e) => setColourSearch(e.target.value)} placeholder="Search SKU or colour"
-                        className="w-full pl-7 pr-2 py-1.5 text-xs border border-gray-200 rounded-lg focus:outline-none" />
-                    </div>
-                    <div className="grid grid-cols-3 gap-1.5 max-h-72 overflow-y-auto pr-1">
-                      {colourChoices.slice(0, 200).map((c) => {
-                        const on = sel.product_ids.includes(c.id)
-                        return (
-                          <button key={c.id} type="button"
-                            onClick={() => (pegboardPanels(selDef) > 0
-                              ? updateRack(sel.id, (it) => toggleRackColour(it, c.id, selDef, layoutHooks(draft), view.hook_pairs, rackCategoryOf))
-                              : updateItem(sel.id, (it) => toggleColour(it, c.id, selDef.display_capacity)))}
-                            className={cn('rounded-lg border p-1 text-left', on ? 'border-[#B45309] ring-2 ring-[#FFD700]' : 'border-gray-200 hover:bg-gray-50')}
-                            data-colour={c.sku}>
-                            <div className="aspect-square w-full overflow-hidden rounded-md bg-gray-100">
-                              {c.image_url
-                                // eslint-disable-next-line @next/next/no-img-element
-                                ? <img src={c.image_url} alt="" className="h-full w-full object-cover" loading="lazy" />
-                                : <div className="flex h-full items-center justify-center text-[10px] text-gray-400">no photo</div>}
-                            </div>
-                            <p className="mt-1 text-[10px] font-bold">{c.sku}</p>
-                            <p className="text-[9px] text-gray-600 truncate">{colourName(c)}</p>
-                          </button>
-                        )
-                      })}
-                    </div>
-                    {colourChoices.length === 0 && <p className="text-[11px] text-gray-500 mt-2">No colours match.</p>}
-                  </>
-                )}
-              </div>
-
-              {pegboardPanels(selDef) > 0 && (
-                <RackHookEditor item={sel} def={selDef} layout={layoutHooks(draft)} hookPairs={view.hook_pairs}
-                  colourLabel={(pid) => `${colourById.get(pid)?.sku ?? '?'} ${colourName(colourById.get(pid))}`}
-                  categoryOf={rackCategoryOf} converted={savedTypedIds.has(sel.id)}
-                  auto={{ mode: colourModeOf(sel), final: isFinal, reasons: autoReasons[sel.id], onBackToAuto: () => backToAuto(sel.id) }}
-                  onChange={(next) => updateRack(sel.id, () => next)} />
-              )}
-              {pegboardPanels(selDef) === 0 && sel.product_ids.length > 0 && (() => {
-                const hookLayout = layoutHooks(draft)
-                const categoryOf = rackCategoryOf
-                const planned = pairsFor(sel, selDef)
-                // Boards: pegboard racks only. The count is the recipe's pegboard qty, or the default when there is no recipe.
-                const boardCount = selDef.style === 'pegboard' ? boardCountFor(selDef, cellSizeMetres(draft.cell)) : 0
-                const hooksNow = itemHooks(sel, hookLayout)
-                // No pegboard recipe: the boards hold the hooks the pairs need (the same as before hooks).
-                const colours: BoardColour[] = sel.product_ids.map((pid) => {
-                  const perHook = pairsPerHook(hooksNow.type, categoryOf(pid), view.hook_pairs)
-                  return { id: pid, hooks: perHook > 0 ? Math.ceil((planned[pid] ?? 0) / perHook) : 0, perHook, board: boardOf(sel, pid, boardCount) }
-                })
-                const alloc = boardCount > 0 ? allocateHooks({ panels: boardCount, perBoard: hooksNow.perBoard, colours }) : null
-                const wanted = new Map<number, number>()
-                for (const c of colours) if (c.board != null) wanted.set(c.board, (wanted.get(c.board) ?? 0) + c.hooks)
-                const overBoard = new Map([...wanted].filter(([, n]) => n > hooksNow.perBoard).map(([b, n]) => [b, `Board ${b} holds ${hooksNow.perBoard} hooks, ${n} needed`]))
-                const setLineBoard = (pid: string, v: string) => updateItem(sel.id, (it) => ({ ...it, boards: pruneBoards(setBoard(it.boards, pid, v === '' ? null : Number(v)), it.product_ids) }))
-                return (
-                <div>
-                  <p className="text-xs font-semibold text-gray-700 mb-1.5">Pairs per colour</p>
-                  {sel.auto_pairs ? (
-                    <p className="text-[11px] text-gray-600">
-                      {`Automatic: ${selDef.display_capacity} pairs ÷ ${sel.product_ids.length} colour${sel.product_ids.length === 1 ? '' : 's'} = ${defaultPairsEach(selDef.display_capacity, sel.product_ids.length)} each (rounded down).`}
-                    </p>
-                  ) : null}
-                  <div className="mt-1.5 space-y-2">
-                    {sel.product_ids.map((pid) => {
-                      const board = boardOf(sel, pid, boardCount)
-                      const warn = board != null ? overBoard.get(board) : undefined
-                      return (
-                        <div key={pid} className="space-y-1">
-                          <label className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-mono">{colourById.get(pid)?.sku ?? '?'} <span className="font-sans text-gray-500">{colourName(colourById.get(pid))}</span></span>
-                            {sel.auto_pairs ? (
-                              <span className="w-20 text-right font-semibold tabular-nums">{planned[pid] ?? 0}</span>
-                            ) : (
-                              <input type="number" min={0} step={1} value={sel.pairs?.[pid] ?? 0}
-                                onChange={(e) => updateItem(sel.id, (it) => ({ ...it, pairs: { ...(it.pairs ?? {}), [pid]: Math.max(0, Math.floor(Number(e.target.value) || 0)) } }))}
-                                className="w-20 px-2 py-1 border border-gray-200 rounded-lg text-right" />
-                            )}
-                          </label>
-                          {boardCount > 0 && (
-                            <label className="flex items-center justify-between gap-2 text-[11px] text-gray-700">
-                              <span>Board</span>
-                              <select value={board ?? ''} onChange={(e) => setLineBoard(pid, e.target.value)}
-                                className="px-2 py-1 border border-gray-200 rounded-lg bg-white">
-                                <option value="">Any board</option>
-                                {Array.from({ length: boardCount }, (_, i) => i + 1).map((b) => (
-                                  <option key={b} value={b}>{`Board ${b}${b === 1 ? ' (top)' : ''}`}</option>
-                                ))}
-                              </select>
-                            </label>
-                          )}
-                          {warn && <p className="text-[11px] font-semibold text-amber-800">{warn}</p>}
-                        </div>
-                      )
-                    })}
-                  </div>
-                  {boardCount > 0 && (
-                    <p className="mt-1.5 text-[11px] text-gray-500">Board 1 is the top board. Any board fills the hooks left over, from the top.</p>
-                  )}
-                  {alloc && alloc.anyBoardUnseated > 0 && (
-                    <p className="mt-1.5 text-[11px] font-semibold text-amber-800">{alloc.anyBoardUnseated} hooks of Any-board colours have no free hook on this rack and are not shown in 3D.</p>
-                  )}
-                  {!sel.auto_pairs && (
-                    <div className="mt-2 flex gap-3 text-[11px] font-semibold">
-                      <button type="button" onClick={() => updateItem(sel.id, (it) => ({ ...it, auto_pairs: true, pairs: {} }))} className="text-[#B45309] hover:underline">Use automatic split</button>
-                    </div>
-                  )}
-                  {sel.auto_pairs && (
-                    <div className="mt-2 flex gap-3 text-[11px] font-semibold">
-                      <button type="button" onClick={() => updateItem(sel.id, (it) => ({ ...it, auto_pairs: false, pairs: pairsFor({ ...it, auto_pairs: true }, selDef) }))} className="text-[#B45309] hover:underline">Type pairs by hand</button>
-                    </div>
-                  )}
-                </div>
-                )
-              })()}
-
-              <label className="flex items-center gap-2 text-xs text-gray-800">
-                <input type="checkbox" checked={sel.patches} onChange={(e) => updateItem(sel.id, (it) => ({ ...it, patches: e.target.checked }))} />
-                List Patches (no count, as on the POS)
-              </label>
-
-              </>)}
-
-              {pegboardPanels(selDef) > 0 && (() => {
-                const layoutH = layoutHooks(draft)
-                const eff = itemHooks(sel, layoutH)
-                const panels = pegboardPanels(selDef)
-                return (
-                  <div>
-                    <p className="text-xs font-semibold text-gray-700 mb-1.5">Hooks</p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <SelectField label="Hooks per board" value={sel.hooks_per_board == null ? '' : String(sel.hooks_per_board)}
-                        options={[['', `Layout (${layoutH.perBoard})`], ...HOOKS_PER_BOARD_OPTIONS.map((n): [string, string] => [String(n), String(n)])]}
-                        onChange={(v) => updateItem(sel.id, (it) => ({ ...it, hooks_per_board: v === '' ? null : Number(v) === 7 ? 7 : 6 }))} />
-                      <SelectField label="Hook type" value={sel.hook_type ?? ''}
-                        options={[['', `Layout (${HOOK_TYPE_LABELS[layoutH.type]})`], ...HOOK_TYPES.map((t): [string, string] => [t, HOOK_TYPE_LABELS[t]])]}
-                        onChange={(v) => updateItem(sel.id, (it) => ({ ...it, hook_type: v === '' ? null : v === 'short' ? 'short' : 'medium' }))} />
-                    </div>
-                    <p className="mt-1.5 text-[11px] text-gray-600">
-                      {panels} pegboard panel{panels === 1 ? '' : 's'} × {eff.perBoard} hooks = {panels * eff.perBoard} {HOOK_TYPE_LABELS[eff.type]} hooks
-                      {sel.hooks_per_board == null && sel.hook_type == null ? ' (layout default)' : ' (this fixture overrides)'}.
-                    </p>
-                  </div>
-                )
-              })()}
-            </div>
-          )}
-
-          <div className="pt-3 border-t border-gray-100 text-[11px] text-gray-500">
-            Placed fixtures: {draft.items.length} · Labels: {draft.zones.length}
-          </div>
+          {sel && selDef && renderInspector(sel, selDef)}
         </div>
       </div>
 
@@ -1022,25 +969,6 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
       </div>
     </div>
   )
-}
-
-/** Pegboard racks: a new colour takes one free hook (none when the rack is full); removing it frees its hooks. */
-function toggleRackColour(it: PlacedFixture, pid: string, def: FixtureDef, layout: { perBoard: HooksPerBoard; type: HookType }, hookPairs: HookPairs, categoryOf: (pid: string) => string): PlacedFixture {
-  const panels = pegboardPanels(def)
-  const r = rackHooks(it, def, layout, hookPairs, categoryOf)
-  const hooks = { ...r.hooks }
-  let product_ids: string[]
-  if (it.product_ids.includes(pid)) {
-    product_ids = it.product_ids.filter((x) => x !== pid)
-    delete hooks[pid]
-  } else {
-    product_ids = [...it.product_ids, pid]
-    hooks[pid] = startingHooks(seatsOf(it, panels), r.hooks, r.limits)
-  }
-  const next: PlacedFixture = { ...it, product_ids, hooks, boards: pruneBoards(it.boards, product_ids) }
-  delete next.pairs
-  delete next.auto_pairs
-  return next
 }
 
 function toggleColour(it: PlacedFixture, pid: string, capacity: number): PlacedFixture {
