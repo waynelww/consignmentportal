@@ -60,6 +60,8 @@ export interface AdminLayoutView {
   hook_pairs: HookPairs
   /** Packing checklist: three stages, lines with counts, losses, history. */
   checklist: ChecklistView
+  /** Packing photos per stage (pack-out / pack-back). */
+  photo_counts: { out: number; back: number }
 }
 
 /** A part's name and recipe line as the 3D and share views use them. */
@@ -95,6 +97,7 @@ export interface PublicLayoutView {
   }
   /** Checklist for the share page: counts and progress only (no owned stock, no names of who typed). */
   checklist: Omit<ChecklistView, 'history' | 'losses'> & { losses: { confirmed: never[]; outstanding_lines: 0; outstanding_qty: 0 }; history: never[] }
+  photo_counts: { out: number; back: number }
   /** Stage keys, for the share page's buttons. */
   stage_keys: PackStage[]
 }

@@ -6,7 +6,7 @@
 // history. Every write goes through the pack API; after a write the layout is
 // reloaded so progress and lines refresh. Times are Malaysia time.
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, Check, ChevronDown, ChevronUp, Download, Loader2, Pencil, Printer } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
@@ -17,6 +17,8 @@ import type { LineView, StageView } from '@/lib/layout/pack-server'
 import { checklistWhen, partsListCsv, postJson } from '@/lib/layout/checklist-format'
 import { clearPackOverride, reasonOk, setPackOverride } from '@/lib/layout/pack-overrides'
 import type { PackOverride } from '@/lib/layout/types'
+import { PackPhotos, type PackPhotoItem } from '@/components/layout/PackPhotos'
+import { photoCountLine } from '@/lib/layout/pack-photos'
 
 type Props = { view: AdminLayoutView; eventId: string; onChanged: () => void; /** The Plan has unsaved changes: amounts can wait (a reload would drop them). */ planDirty?: boolean }
 
@@ -49,6 +51,16 @@ export function LayoutChecklist({ view, eventId, onChanged, planDirty = false }:
   const [reason, setReason] = useState('')
   const [confirmStep, setConfirmStep] = useState(false)
   const [lossBusy, setLossBusy] = useState(false)
+  const [photos, setPhotos] = useState<PackPhotoItem[]>([])
+
+  // Packing photos: the list (with signed URLs) comes from the photos route; the counts come with the layout view.
+  const loadPhotos = useCallback(async () => {
+    const r = await fetch(`/api/events/${eventId}/pack/photos`).catch(() => null)
+    if (!r || !r.ok) return
+    const body = await r.json().catch(() => ({}))
+    setPhotos(Array.isArray(body.photos) ? body.photos : [])
+  }, [eventId])
+  useEffect(() => { loadPhotos() }, [loadPhotos])
 
   // Same profile lookup as the admin shell. Only super admins see the loss button.
   useEffect(() => {
@@ -236,6 +248,16 @@ export function LayoutChecklist({ view, eventId, onChanged, planDirty = false }:
           <StageCard key={s.stage} s={s} />
         ))}
       </div>
+      <p className="text-sm font-semibold tabular-nums text-gray-700" data-testid="photo-count-line">
+        {photoCountLine(view.photo_counts ?? { out: 0, back: 0 })}
+      </p>
+
+      <PackPhotos
+        photos={photos}
+        uploadUrl={`/api/events/${eventId}/pack/photos`}
+        deleteUrl={(id) => `/api/events/${eventId}/pack/photos/${id}`}
+        onChanged={() => { onChanged(); loadPhotos() }}
+      />
 
       {cl.stages.map((s) => (
         <section key={`lines-${s.stage}`} className="rounded-xl border border-gray-100 bg-white p-4 shadow-sm">

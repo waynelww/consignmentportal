@@ -19,6 +19,7 @@ interface Summary {
     stages: { stage: string; label: string; done: number; total: number }[]
     losses: { outstanding_lines: number; outstanding_qty: number }
   }
+  photo_counts?: { out: number; back: number }
 }
 
 export function LayoutSummaryCard({ eventId }: { eventId: string }) {
@@ -78,6 +79,11 @@ export function LayoutSummaryCard({ eventId }: { eventId: string }) {
               </span>
             )}
           </div>
+          {s.photo_counts && (
+            <p className="mt-1.5 text-xs font-semibold tabular-nums text-gray-700" data-testid="photo-count-line">
+              Photos: {s.photo_counts.out} out · {s.photo_counts.back} back
+            </p>
+          )}
         </div>
       )}
     </div>

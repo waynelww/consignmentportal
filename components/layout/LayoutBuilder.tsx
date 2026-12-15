@@ -19,9 +19,9 @@ import { diffLayout } from '@/lib/layout/diff'
 import { formatMeasure } from '@/lib/layout/format'
 import { itemHooks, layoutHooks } from '@/lib/layout/hooks'
 import { materialiseHooks, rackPanels } from '@/lib/layout/rack-hooks'
-import { colourName, rackSummary, setRackHooksPerPanel, setRackPanels, toggleRackColour } from '@/lib/layout/rack-panel'
+import { colourName, rackSummary, setRackHookType, setRackHooksPerPanel, setRackPanels, toggleRackColour } from '@/lib/layout/rack-panel'
 import { coloursOnOtherRacks, duplicateWarnings, duplicateWarningsOn } from '@/lib/layout/rack-colours'
-import { RACK_PANEL_OPTIONS, type HooksPerBoard, type RackPanelCount } from '@/lib/layout/types'
+import { type HookType, RACK_PANEL_OPTIONS, type HooksPerBoard, type RackPanelCount } from '@/lib/layout/types'
 import { RackHookEditor } from './RackHookEditor'
 import { colourModeOf, withManualSwitch } from '@/lib/layout/colour-mode'
 import type { AutoResponse } from '@/lib/layout/auto-colours'
@@ -70,7 +70,7 @@ function occupiedRects(c: Ctx, exceptId?: string): Rect[] {
 }
 
 function newItem(fixtureId: string, x: number, y: number): PlacedFixture {
-  return { id: uid(), fixture_id: fixtureId, x, y, rotation: 0, types: [], product_ids: [], auto_pairs: true, pairs: {}, patches: false, hooks_per_board: null, hook_type: null, colour_mode: 'auto' }
+  return { id: uid(), fixture_id: fixtureId, x, y, rotation: 0, types: [], product_ids: [], auto_pairs: true, pairs: {}, patches: false, hooks_per_board: null, hook_type: DEFAULT_HOOK_TYPE, colour_mode: 'auto' }
 }
 
 /** Writes the server's fill into the draft, for racks that are still Auto. Other racks are left alone. */
@@ -273,6 +273,16 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
     if (!isFinal && colourModeOf(next) === 'auto') void fillDraft(nextContent, [id])
   }
 
+  /** Sets a rack's own hook type (Medium or Short). Hooks stay; pairs per hook follow the type. */
+  function setRackHookTypeChoice(id: string, type: HookType) {
+    const item = draft.items.find((i) => i.id === id)
+    if (!item) return
+    const next = setRackHookType(item, type)
+    const nextContent: LayoutContent = { ...draft, items: draft.items.map((i) => (i.id === id ? next : i)) }
+    setDraft(nextContent)
+    if (!isFinal && colourModeOf(next) === 'auto') void fillDraft(nextContent, [id])
+  }
+
   /** A hand change to a rack's colours, hooks or boards: the rack becomes Manual (see withManualSwitch). */
   function updateRack(id: string, fn: (it: PlacedFixture) => PlacedFixture) {
     setDraft((prev) => ({ ...prev, items: prev.items.map((i) => (i.id === id ? withManualSwitch(i, fn(i)) : i)) }))
@@ -463,8 +473,9 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
     if (pegboardPanels(def) > 0) {
       // A colour is on one rack only, so a copy of a rack starts with no colours and refills as Auto.
       // The copy starts at the layout default for hooks per panel, not the original's own value.
-      const { boards: _b, pairs: _p, auto_pairs: _a, hooks_per_board: _h, ...rest } = it
-      const copy: PlacedFixture = { ...rest, id: uid(), x: spot.x, y: spot.y, product_ids: [], hooks: {}, types: [...it.types], colour_mode: 'auto' }
+      const { boards: _b, pairs: _p, auto_pairs: _a, hooks_per_board: _h, hook_type: _t, ...rest } = it
+      // Copies start at Medium too, like new racks.
+      const copy: PlacedFixture = { ...rest, id: uid(), x: spot.x, y: spot.y, product_ids: [], hooks: {}, types: [...it.types], colour_mode: 'auto', hook_type: DEFAULT_HOOK_TYPE }
       const nextC: LayoutContent = { ...c.draft, items: [...c.draft.items, copy] }
       setDraft(nextC)
       setSelectedId(copy.id)
@@ -783,6 +794,21 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
                 })}
               </div>
             </div>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-gray-700">Hook type:</p>
+              <div role="group" aria-label="Hook type" className="flex overflow-hidden rounded-lg border border-gray-200">
+                {HOOK_TYPES.map((t) => {
+                  // A rack with nothing saved shows the layout's stored type.
+                  const on = itemHooks(item, layout).type === t
+                  return (
+                    <button key={t} type="button" aria-pressed={on} onClick={() => setRackHookTypeChoice(item.id, t)}
+                      className={cn('min-h-10 min-w-12 px-3 text-xs font-semibold', on ? 'bg-[#0A0A0A] text-[#FFD700]' : 'bg-white text-gray-700 hover:bg-gray-50')}>
+                      {HOOK_TYPE_LABELS[t]}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
             {panelNotes[item.id] && <p className="text-[11px] font-semibold text-amber-800">{panelNotes[item.id]}</p>}
           </div>
         )}
@@ -927,15 +953,6 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
         </div>
       </div>
 
-      {/* Layout hook defaults. Hooks per panel is set on each pegboard rack in its inspector (default: this layout's). */}
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] items-end">
-        <SelectField label="Hook type" value={layoutHooks(draft).type}
-          options={HOOK_TYPES.map((t) => [t, t === DEFAULT_HOOK_TYPE ? `${HOOK_TYPE_LABELS[t]} (default)` : HOOK_TYPE_LABELS[t]])}
-          onChange={(v) => setDraft((p) => ({ ...p, hook_type: v === 'short' ? 'short' : 'medium' }))} />
-        <p className="text-[11px] text-gray-600">
-          Hooks needed = pegboard panels × hooks per panel. Each rack sets its own hooks per panel (6 or 7); a rack with none uses the layout default, {layoutHooks(draft).perBoard}. Each hook is counted as Hook – medium or Hook – short.
-        </p>
-      </div>
 
       {clashLines.length > 0 && (
         <div className="space-y-2">

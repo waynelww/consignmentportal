@@ -133,7 +133,7 @@ function overrideLabel(v: HooksPerBoard | null): string {
 }
 
 function overrideTypeLabel(v: HookType | null): string {
-  return v === null ? 'layout default' : HOOK_TYPE_LABELS[v]
+  return v === null ? 'layout default' : v // stored values are 'medium' / 'short', as in the history line
 }
 
 /** Change lines for the extras list (parts not on a fixture). Matched by part id. */

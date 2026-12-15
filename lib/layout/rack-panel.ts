@@ -162,3 +162,11 @@ export function setRackHooksPerPanel(
   const fit = trimToFit(seatsOf(next, count), before.hooks, limits)
   return { item: withRackHooks(next, fit.hooks), trimmed: fit.trimmed, movedPins: [] }
 }
+
+/**
+ * A rack's own hook type (Medium or Short). Hook counts stay the same; the pairs
+ * per hook change (Medium 8 ankle / 6 others, Short 5), so the pairs follow the rack.
+ */
+export function setRackHookType(item: PlacedFixture, type: HookType): PlacedFixture {
+  return { ...item, hook_type: type }
+}

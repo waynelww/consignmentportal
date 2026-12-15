@@ -5,13 +5,15 @@
 // counts. Every write is stamped with that name on the server. Big tap targets,
 // one column on a phone. No owned quantities, no losses, no names of others.
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Check, Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { PACK_STAGE_LABELS, stageKeysOrDefault, type PackStage } from '@/lib/layout/pack'
 import { PART_VARIANT_LABELS } from '@/lib/layout/parts'
 import type { PublicLayoutView } from '@/lib/layout/view-types'
 import { checklistWhen, getJson, postJson } from '@/lib/layout/checklist-format'
+import { PackPhotos, type PackPhotoItem } from '@/components/layout/PackPhotos'
+import { photoCountLine, type PhotoStage } from '@/lib/layout/pack-photos'
 
 type Checklist = PublicLayoutView['checklist']
 type Line = Checklist['lines'][number]
@@ -41,10 +43,21 @@ export function isValidSetupName(n: string): boolean {
   return t.length >= 1 && t.length <= 40 && /\p{L}/u.test(t)
 }
 
-export function ShareChecklist({ token, initial, stageKeys: stageKeysProp }: { token: string; initial: Checklist; stageKeys?: PackStage[] }) {
+export function ShareChecklist({ token, initial, stageKeys: stageKeysProp, photoCounts: photoCountsProp }: { token: string; initial: Checklist; stageKeys?: PackStage[]; photoCounts?: Record<PhotoStage, number> }) {
   // Older responses have no stage_keys: fall back to all three stages instead of crashing.
   const stageKeys = stageKeysOrDefault(stageKeysProp)
   const [cl, setCl] = useState<Checklist>(initial)
+  const [photoCounts, setPhotoCounts] = useState<Record<PhotoStage, number>>(photoCountsProp ?? { out: 0, back: 0 })
+  const [photos, setPhotos] = useState<PackPhotoItem[]>([])
+  // Share link: the setup team can see and add photos, never delete.
+  const loadPhotos = useCallback(async () => {
+    const r = await fetch(`/api/layout-view/${encodeURIComponent(token)}/photos`).catch(() => null)
+    if (!r || !r.ok) return
+    const body = await r.json().catch(() => ({}))
+    setPhotos(Array.isArray(body.photos) ? body.photos : [])
+    if (body.counts) setPhotoCounts(body.counts)
+  }, [token])
+  useEffect(() => { loadPhotos() }, [loadPhotos])
   const [name, setName] = useState<string | null>(null)
   const [nameReady, setNameReady] = useState(false)
   const [editingName, setEditingName] = useState(false)
@@ -63,7 +76,7 @@ export function ShareChecklist({ token, initial, stageKeys: stageKeysProp }: { t
 
   async function reload() {
     const r = await getJson<PublicLayoutView>(`/api/layout-view/${encodeURIComponent(token)}`)
-    if (r.ok) setCl(r.data.checklist)
+    if (r.ok) { setCl(r.data.checklist); setPhotoCounts(r.data.photo_counts) }
     else setError(r.error)
   }
 
@@ -150,6 +163,9 @@ export function ShareChecklist({ token, initial, stageKeys: stageKeysProp }: { t
           )
         })}
       </div>
+
+      <p className="text-sm font-semibold tabular-nums text-gray-700" data-testid="photo-count-line">{photoCountLine(photoCounts)}</p>
+      <PackPhotos photos={photos} uploadUrl={`/api/layout-view/${encodeURIComponent(token)}/photos`} onChanged={() => { loadPhotos(); reload() }} />
 
       {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
       {cl.warnings.length > 0 && (
