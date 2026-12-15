@@ -25,7 +25,7 @@ import type { AutoResponse } from '@/lib/layout/auto-colours'
 import { PART_VARIANT_LABELS } from '@/lib/layout/parts'
 import {
   CELL_UNITS, DEFAULT_HOOKS_PER_BOARD, DEFAULT_HOOK_TYPE, HOOK_TYPES, HOOK_TYPE_LABELS, HOOKS_PER_BOARD_OPTIONS, LAYOUT_UNITS, LAYOUT_UNIT_LABELS, MAX_GRID_CELLS, PRODUCT_TYPES, PRODUCT_TYPE_LABELS,
-  type CellUnit, type FixtureDef, type LayoutContent, type LayoutExtra, type LayoutProductType, type LayoutUnit, type LayoutZone, type PlacedFixture,
+  holdsNoStock, type CellUnit, type FixtureDef, type LayoutContent, type LayoutExtra, type LayoutProductType, type LayoutUnit, type LayoutZone, type PlacedFixture,
 } from '@/lib/layout/types'
 import type { AdminLayoutView, ColourOption } from '@/lib/layout/view-types'
 
@@ -587,6 +587,25 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
     const deleteFixture = () => {
       if (!window.confirm(`Delete ${def.name} from the plan?`)) return
       removeItem(item.id)
+    }
+
+    // A display prop (spinning wheel, drop ball, stock box) holds no stock: only its name and size,
+    // and Rotate / Duplicate / Delete. No Type, colours or hooks, and it never reaches the stock list.
+    if (holdsNoStock(def) && def.style !== 'counter') {
+      const high = def.height != null && def.height > 0 ? ` · ${def.height} ${def.unit} high` : ''
+      return (
+        <div className="space-y-4">
+          <div>
+            <p className="text-sm font-semibold text-gray-900">{def.name}</p>
+            <p className="text-xs font-semibold tabular-nums text-gray-800">{`${def.width} × ${def.depth} ${def.unit}${high}`}</p>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <button type="button" onClick={() => rotate(item.id)} className={buttonClass}><RotateCw size={14} /> Rotate</button>
+            <button type="button" onClick={() => duplicate(item.id)} className={buttonClass}><Copy size={14} /> Duplicate</button>
+            <button type="button" onClick={deleteFixture} className={cn(buttonClass, 'bg-red-50 text-red-600 hover:bg-red-100')}><Trash2 size={14} /> Delete</button>
+          </div>
+        </div>
+      )
     }
 
     const colourPicker = (

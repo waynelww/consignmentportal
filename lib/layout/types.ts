@@ -36,9 +36,23 @@ export interface Accessory {
   qty: number
 }
 
-/** 3D style of a fixture: a plain box, or a pegboard rack built from its recipe. */
-export const FIXTURE_STYLES = ['box', 'pegboard', 'counter'] as const
+/**
+ * 3D style of a fixture: a plain box, a pegboard rack built from its recipe, the event Table
+ * (counter), a spinning wheel or a drop ball.
+ */
+export const FIXTURE_STYLES = ['box', 'pegboard', 'counter', 'wheel', 'dropball'] as const
 export type FixtureStyle = (typeof FIXTURE_STYLES)[number]
+
+/** Styles that always hold no sock stock. The Stock box is a box, so it uses the no_stock flag instead. */
+const NO_STOCK_STYLES: readonly FixtureStyle[] = ['counter', 'wheel', 'dropball']
+
+/**
+ * True for a fixture that holds no sock stock: no pairs, no colours, and it is left out of the
+ * stock list, Auto colours and backup maths. Used everywhere that decides "is this stock?".
+ */
+export function holdsNoStock(def: { style?: FixtureStyle; no_stock?: boolean }): boolean {
+  return def.no_stock === true || (def.style !== undefined && NO_STOCK_STYLES.includes(def.style))
+}
 
 /** Role of a recipe line: the stand, the pegboard panel (hooks are counted from it), or anything else. */
 export const RECIPE_ROLES = ['stand', 'pegboard', 'other'] as const
@@ -82,6 +96,8 @@ export interface FixtureDef {
   style?: FixtureStyle
   /** Optional top board image for a rack (the XOCKS logo, for example). */
   top_image_url?: string | null
+  /** A display prop that holds no sock stock (see holdsNoStock). Missing = false. */
+  no_stock?: boolean
   /** Recipe: parts for one copy of the fixture. Missing = no recipe (display_capacity is the fallback). */
   recipe?: RecipeLine[]
   quantity_owned: number

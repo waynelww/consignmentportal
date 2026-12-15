@@ -10,7 +10,7 @@
 //             its product type (colours of that type with history)
 //   total   = display + backup
 
-import { PRODUCT_TYPE_LABELS, PRODUCT_TYPES, type FixtureDef, type LayoutContent, type PlacedFixture } from './types'
+import { PRODUCT_TYPE_LABELS, PRODUCT_TYPES, holdsNoStock, type FixtureDef, type LayoutContent, type PlacedFixture } from './types'
 import { gridSize } from './geometry'
 import { DEFAULT_HOOK_PAIRS, itemHooks, layoutHooks, pairsPerHook, type HookPairs } from './hooks'
 import { pegboardPanels, rackHooks } from './rack-hooks'
@@ -110,8 +110,8 @@ export function pairsFor(item: PlacedFixture, def: Pick<FixtureDef, 'display_cap
  * Pairs a fixture can hold for display. A counter (the Table) holds no sock stock,
  * so its capacity is always 0, whatever is stored.
  */
-export function displayCapacityOf(def: Pick<FixtureDef, 'display_capacity' | 'style'>): number {
-  return def.style === 'counter' ? 0 : def.display_capacity
+export function displayCapacityOf(def: Pick<FixtureDef, 'display_capacity' | 'style' | 'no_stock'>): number {
+  return holdsNoStock(def) ? 0 : def.display_capacity
 }
 
 /** Capacity split evenly over the colours (rounded down), for the default shown in the editor. */
@@ -226,8 +226,8 @@ export function buildOutputs(input: {
   const hookedByFixture = new Map<string, PlacedFixture[]>()
   for (const item of content.items) {
     const def = defById.get(item.fixture_id)
-    // A counter holds no sock stock: it adds no pairs and no colours to the stock list.
-    if (!def || def.style === 'counter') continue
+    // A prop or the counter holds no sock stock: it adds no pairs and no colours to the stock list.
+    if (!def || holdsNoStock(def)) continue
     if (pegboardPanels(def) > 0) {
       const list = hookedByFixture.get(def.id) ?? []
       list.push(item)
@@ -291,7 +291,8 @@ export function buildOutputs(input: {
 
   const colourIds = new Set<string>()
   for (const item of content.items) {
-    if (defById.get(item.fixture_id)?.style === 'counter') continue
+    const d = defById.get(item.fixture_id)
+    if (d && holdsNoStock(d)) continue
     for (const pid of item.product_ids) colourIds.add(pid)
   }
 

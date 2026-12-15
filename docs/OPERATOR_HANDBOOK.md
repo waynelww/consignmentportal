@@ -1506,6 +1506,12 @@ and types go on each, and the stock list that comes out of it.
   - Tested on a throwaway local database (stub tables only): owned quantity never
     goes below zero, a loss is confirmed once and never twice, and a stand or a
     duplicate part name is refused.
+- **Wheel, drop ball and stock box migration:** `supabase/migrations/20261219_layout_wheel_dropball_fixtures.sql`.
+  **Not applied.** Apply it after `20261207_layout_fixture_height.sql` and `20261211_event_layout_parts_checklist.sql`.
+  It adds `layout_fixtures.no_stock` (default false), widens the `style` check to
+  `box | pegboard | counter | wheel | dropball`, and seeds the three props (Spinning wheel,
+  Stock box, Drop ball) with quantity owned 0. Rows whose name already exists are skipped, so
+  running it twice is safe. It has no UPDATE or DELETE.
 - **Units:** booth and fixtures in m, ft, cm or grid squares. Grid cell size
   in m, ft or cm. Cells = ceil(size ÷ cell size), so a 7 m booth on 0.5 m
   cells is 14×14. Each side is capped at 120 cells.
@@ -1699,7 +1705,8 @@ changes those.
   most **one pegboard panel part** (hooks are counted from it), no duplicates.
   Saving a recipe is separate from the fixture's own Save.
 - **Accessories** (the old free-text list) still work and still show.
-- **3D style**: Box (plain) or Pegboard rack. **Top board image** (optional, https)
+- **3D style**: Box (plain), Pegboard rack, Counter (Table), **Spinning wheel** or **Drop ball**
+  (the last two are display props that hold no stock, see "Display props" below). **Top board image** (optional, https)
   is used for the logo board on a 2 m rack; empty = black with the fixture name.
 - **Load starter recipes** sets the recipe on the four racks, matched by name
   (Regular rack, Wide rack, Short regular rack, Short wide rack), and sets them to
@@ -1842,6 +1849,47 @@ A mobile counter, not a display. It holds no sock stock.
   drawing light. The camera, PNG download and the share link are unchanged.
 - Pure geometry: `lib/layout/racks.ts` and `lib/layout/pegboard-view.ts`, tested by
   `npx tsx scripts/test-layout-parts.ts` and `npx tsx scripts/test-layout-pegboard-view.ts`.
+
+### Display props (spinning wheel, drop ball, stock box)
+
+Three display props. They hold no sock stock.
+
+- **Seeded** by `20261219_layout_wheel_dropball_fixtures.sql` (see the Database list above):
+  **Spinning wheel** (style `wheel`, 60 × 60 cm, 180 cm high), **Stock box** (style `box`,
+  70 × 75 cm, 50 cm high, colour #B08A5A, plain cardboard), **Drop ball** (style `dropball`,
+  80 × 28 cm, 150 cm high). Quantity owned and display capacity start at 0. Size and quantity
+  owned are editable on `/admin/fixtures`; the style picker there offers Spinning wheel and Drop ball.
+- **Stock rule (one place):** `holdsNoStock()` in `lib/layout/types.ts`. A prop is a counter,
+  a wheel or a drop ball by style, or any fixture with `no_stock = true` (that is how the Stock
+  box is a prop while its style stays `box`). Nothing else reads the style for this.
+- **Left out of:** the stock list, Auto colours (they have no pegboard panels), and backup maths.
+  Pairs and colours are never added, even if a prop were given a product. **Counted in** the
+  fixtures used vs owned table and the over-owned warning (a prop is used like any fixture).
+- **Plan:** shows the footprint with the name. Tapping one opens a panel with only the name and
+  size, and Rotate / Duplicate / Delete. No Type, colours, hooks or patch-machine toggle.
+- **3D view:** drawn in three.js like the pegboard racks, with no photos or external images.
+  The pure geometry is `lib/layout/special-view.ts`, and `npx tsx scripts/test-layout-props.ts`
+  checks it without WebGL.
+  - **Spinning wheel:** black tripod (three thin legs to three corners of the footprint, and a
+    centre pole). A wheel 80 cm across, facing the front, centre at 140 cm: twelve segments that
+    cycle dark red, blue and yellow clockwise from the top, a white rim, a white cap with a dark
+    plus sign, and a small red pointer at the top. The labels are a canvas texture, in this order
+    clockwise from the top: TRY AGAIN, 8% DISCOUNT, 10% DISCOUNT, FREE GIFT, 5% DISCOUNT,
+    1 FREE SOCKS, then the same twelve-label cycle again.
+  - **Drop ball:** a board 80 × 150 cm on a thin A-frame behind it, so the 28 cm depth is the
+    stand. Green frame, cream face, red header "Drop Balls Here!", 52 orange pegs in staggered
+    rows (one instanced mesh), 8 numbered slots (red bars between them) above a green base with
+    white XOCKS, and "XOCKS BORN FOR SOCKS" up the left frame. The face is a canvas texture.
+  - **Stock box:** the plain box, in its own colour (#B08A5A).
+  - Each prop is drawn at its **true footprint** (the stored width and depth, centred in its plan
+    box). The plan box is rounded up to whole grid cells, as for every fixture, so on a 0.5 m
+    cell an 80 cm board sits in a 1 m box. The height is the stored height, else 180 cm (wheel) or
+    150 cm (drop ball).
+- **Share link and Front / Top / Corner cameras:** same as the other fixtures. The share page uses
+  the same 3D component, so the props show there too, with no stock figures.
+- **Known limits:** the wheel's labels are radial (they read outward from the centre, so the
+  bottom segments read sideways). The 3D view was checked in a headless browser with mock data,
+  not on a phone with live data.
 
 ### Sidebar (admin)
 

@@ -26,6 +26,9 @@ import {
   type PegRack,
 } from '@/lib/layout/pegboard-view'
 import { buildCounters, COUNTER, type CounterModel, type CounterPrim } from '@/lib/layout/counter-view'
+import {
+  buildProps, DROPBALL_CM, DROPBALL_COLOURS, DROPBALL_TEXT, WHEEL_LABELS, wheelSegmentCentre, type PropModel,
+} from '@/lib/layout/special-view'
 import type { View3DProps } from './View3D'
 import { DEFAULT_HOOK_PAIRS } from '@/lib/layout/hooks'
 
@@ -289,6 +292,110 @@ function qrTexture(): THREE.CanvasTexture {
   return texture
 }
 
+/**
+ * The spinning wheel's labels: white, clockwise from the top, each running outward along its
+ * segment. A dark outline keeps them readable on the yellow segments. Transparent elsewhere.
+ */
+function wheelLabelTexture(): THREE.CanvasTexture {
+  const size = 1024
+  const c = canvasOf(size, size)
+  const ctx = c.getContext('2d')!
+  const R = size / 2
+  const inner = R * 0.28
+  const maxLen = R * 0.9 - inner
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = 'left'
+  ctx.lineJoin = 'round'
+  WHEEL_LABELS.forEach((label, i) => {
+    ctx.save()
+    ctx.translate(R, R)
+    // Canvas y runs down, so the outward direction at angle phi is rotate(-phi).
+    ctx.rotate(-wheelSegmentCentre(i))
+    let fs = 60
+    ctx.font = `bold ${fs}px Arial, Helvetica, sans-serif`
+    while (ctx.measureText(label).width > maxLen && fs > 20) {
+      fs -= 2
+      ctx.font = `bold ${fs}px Arial, Helvetica, sans-serif`
+    }
+    ctx.lineWidth = Math.max(4, fs / 8)
+    ctx.strokeStyle = '#1A1A1A'
+    ctx.strokeText(label, inner, 0)
+    ctx.fillStyle = '#FFFFFF'
+    ctx.fillText(label, inner, 0)
+    ctx.restore()
+  })
+  const tex = new THREE.CanvasTexture(c)
+  tex.needsUpdate = true
+  return tex
+}
+
+/** The drop ball board's face in centimetres (see DROPBALL_CM): green frame, cream face, red header, slots, base. */
+function dropballFaceTexture(): THREE.CanvasTexture {
+  const k = 9.6 // pixels per centimetre: 768 × 1440 for 80 × 150 cm
+  const W = DROPBALL_CM.w
+  const H = DROPBALL_CM.h
+  const c = canvasOf(W * k, H * k)
+  const ctx = c.getContext('2d')!
+  const X = (u: number) => u * k
+  const Y = (v: number) => (H - v) * k // v measured up from the board's bottom edge
+  const rect = (u0: number, u1: number, v0: number, v1: number, colour: string) => {
+    ctx.fillStyle = colour
+    ctx.fillRect(X(u0), Y(v1), X(u1) - X(u0), Y(v0) - Y(v1))
+  }
+  const text = (s: string, u: number, v: number, px: number, colour: string, maxCm: number) => {
+    let size = px
+    ctx.font = `bold ${size}px Arial, Helvetica, sans-serif`
+    while (ctx.measureText(s).width > maxCm * k && size > 12) {
+      size -= 2
+      ctx.font = `bold ${size}px Arial, Helvetica, sans-serif`
+    }
+    ctx.fillStyle = colour
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(s, X(u), Y(v))
+  }
+  const L = DROPBALL_CM.frameL
+  const RT = W - DROPBALL_CM.frameR
+  const slotW = (RT - L) / DROPBALL_CM.slots
+
+  // Frame (green), cream face, red header band at the top.
+  rect(0, W, 0, H, DROPBALL_COLOURS.frame)
+  rect(L, RT, DROPBALL_CM.baseH, DROPBALL_CM.headerBottom, DROPBALL_COLOURS.face)
+  rect(L, RT, DROPBALL_CM.headerBottom, DROPBALL_CM.headerTop, DROPBALL_COLOURS.red)
+  text(DROPBALL_TEXT.header, (L + RT) / 2, (DROPBALL_CM.headerBottom + DROPBALL_CM.headerTop) / 2, 60, DROPBALL_COLOURS.white, RT - L - 6)
+
+  // Slots along the bottom: thin red bars between them and a red line on top, numbered 1 to 8.
+  for (let s = 1; s < DROPBALL_CM.slots; s++) rect(L + s * slotW - 0.4, L + s * slotW + 0.4, DROPBALL_CM.baseH, DROPBALL_CM.slotTop, DROPBALL_COLOURS.red)
+  rect(L, RT, DROPBALL_CM.slotTop - 0.4, DROPBALL_CM.slotTop + 0.4, DROPBALL_COLOURS.red)
+  for (let s = 0; s < DROPBALL_CM.slots; s++) {
+    text(String(s + 1), L + (s + 0.5) * slotW, (DROPBALL_CM.baseH + DROPBALL_CM.slotTop) / 2, 46, DROPBALL_COLOURS.red, slotW - 1)
+  }
+
+  // Base strip (green, already the background) with white XOCKS.
+  text(DROPBALL_TEXT.base, W / 2, DROPBALL_CM.baseH / 2, 52, DROPBALL_COLOURS.white, W - 10)
+
+  // Vertical slogan on the left frame: reads from the bottom up.
+  ctx.save()
+  ctx.translate(X(L / 2), Y(H / 2))
+  ctx.rotate(-Math.PI / 2)
+  let fs = 40
+  ctx.font = `bold ${fs}px Arial, Helvetica, sans-serif`
+  while (ctx.measureText(DROPBALL_TEXT.side).width > (H - 20) * k && fs > 14) {
+    fs -= 2
+    ctx.font = `bold ${fs}px Arial, Helvetica, sans-serif`
+  }
+  ctx.fillStyle = DROPBALL_COLOURS.white
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(DROPBALL_TEXT.side, 0, 0)
+  ctx.restore()
+
+  // Pegs are 3D (instanced), so the face only carries the print.
+  const tex = new THREE.CanvasTexture(c)
+  tex.needsUpdate = true
+  return tex
+}
+
 function isPhone(): boolean {
   if (typeof window === 'undefined') return false
   return window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 768
@@ -407,7 +514,7 @@ function photoTileFor(rt: Runtime, c: ColourRef, request: () => void): PhotoTile
 }
 
 /** Everything in the scene that depends on the layout and the photo switch. */
-function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, request: () => void, pegs: PegRack[], cardSize: number, counters: CounterModel[]): Disposable[] {
+function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, request: () => void, pegs: PegRack[], cardSize: number, counters: CounterModel[], props: PropModel[]): Disposable[] {
   const made: Disposable[] = []
   const add = <T extends THREE.Object3D>(o: T, parent: THREE.Object3D = rt.group): T => { parent.add(o); return o }
   const track = <T extends Disposable>(d: T): T => { made.push(d); return d }
@@ -471,16 +578,22 @@ function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, reques
   const cards = new Map<PhotoTile, THREE.Matrix4[]>()
   const pegById = new Map(pegs.map((p) => [p.id, p]))
   const counterById = new Map(counters.map((c) => [c.id, c]))
+  const propById = new Map(props.map((p) => [p.id, p]))
 
   for (const b of model.boxes) {
     const peg = pegById.get(b.id)
     const counter = counterById.get(b.id)
+    const prop = propById.get(b.id)
     if (peg) {
       addNameLabel(b, true)
       addPegRack(peg)
     } else if (counter) {
       addNameLabel(b, true, COUNTER_LABEL_TOP_M)
       addCounter(counter)
+    } else if (prop) {
+      // The wheel's pointer stands a little above the box, so its name sits higher.
+      addNameLabel(b, true, prop.kind === 'wheel' ? 0.1 : 0)
+      addProp(prop)
     } else {
       addBox(b)
     }
@@ -501,6 +614,70 @@ function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, reques
     list.forEach((m, i) => im.setMatrixAt(i, m))
     im.instanceMatrix.needsUpdate = true
     track(im)
+  }
+
+  /**
+   * A display prop: the spinning wheel or the drop ball. Its primitives come from special-view.ts
+   * (local frame 0..width, 0..depth, centred here). Holds no stock; a few meshes each.
+   */
+  function addProp(p: PropModel) {
+    const g = add(new THREE.Group())
+    g.position.set(p.x, 0, p.z)
+    g.rotation.y = p.theta
+    const ox = p.width / 2
+    const oz = p.depth / 2
+    const mats = new Map<string, THREE.Material>()
+    const mat = (colour: string): THREE.Material => {
+      let m = mats.get(colour)
+      if (!m) {
+        m = track(new THREE.MeshLambertMaterial({ color: colour, side: THREE.DoubleSide }))
+        mats.set(colour, m)
+      }
+      return m
+    }
+    const at = (mesh: THREE.Object3D, x: number, y: number, z: number): THREE.Object3D => {
+      mesh.position.set(x - ox, y, z - oz)
+      return mesh
+    }
+    for (const prim of p.prims) {
+      if (prim.shape === 'rod') {
+        const a = new THREE.Vector3(prim.a.x - ox, prim.a.y, prim.a.z - oz)
+        const b = new THREE.Vector3(prim.b.x - ox, prim.b.y, prim.b.z - oz)
+        const dir = b.clone().sub(a)
+        const mesh = new THREE.Mesh(track(new THREE.CylinderGeometry(prim.r, prim.r, dir.length(), 8)), mat(prim.colour))
+        mesh.position.copy(a).add(b).multiplyScalar(0.5)
+        mesh.quaternion.setFromUnitVectors(AXIS_Y, dir.normalize())
+        g.add(mesh)
+      } else if (prim.shape === 'cyl') {
+        const mesh = at(new THREE.Mesh(track(new THREE.CylinderGeometry(prim.r, prim.r, prim.h, 24)), mat(prim.colour)), prim.c.x, prim.c.y, prim.c.z)
+        if (prim.axis === 'z') mesh.rotation.x = Math.PI / 2
+        g.add(mesh)
+      } else if (prim.shape === 'box') {
+        g.add(at(new THREE.Mesh(track(new THREE.BoxGeometry(prim.s.x, prim.s.y, prim.s.z)), mat(prim.colour)), prim.c.x, prim.c.y, prim.c.z))
+      } else if (prim.shape === 'sector') {
+        g.add(at(new THREE.Mesh(track(new THREE.CircleGeometry(prim.r, 16, prim.a0, prim.a1 - prim.a0)), mat(prim.colour)), prim.c.x, prim.c.y, prim.c.z))
+      } else if (prim.shape === 'poly') {
+        const shape = new THREE.Shape(prim.pts.map(([x, y]) => new THREE.Vector2(x - ox, y)))
+        const mesh = new THREE.Mesh(track(new THREE.ShapeGeometry(shape)), mat(prim.colour))
+        mesh.position.z = prim.z - oz
+        g.add(mesh)
+      } else if (prim.shape === 'sheet') {
+        const tex = track(prim.texture === 'wheel-labels' ? wheelLabelTexture() : dropballFaceTexture())
+        const sheetMat = track(new THREE.MeshBasicMaterial({ map: tex, transparent: prim.texture === 'wheel-labels', toneMapped: false, side: THREE.DoubleSide }))
+        g.add(at(new THREE.Mesh(track(new THREE.PlaneGeometry(prim.w, prim.h)), sheetMat), prim.c.x, prim.c.y, prim.c.z))
+      } else if (prim.shape === 'pegs') {
+        // One instanced mesh for every peg on the board.
+        const im = add(new THREE.InstancedMesh(track(new THREE.CylinderGeometry(prim.r, prim.r, prim.h, 10)), mat(prim.colour), prim.points.length), g)
+        const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, 0, 0))
+        const m = new THREE.Matrix4()
+        prim.points.forEach((pt, i) => {
+          m.compose(new THREE.Vector3(pt.x - ox, pt.y, pt.z - oz), q, new THREE.Vector3(1, 1, 1))
+          im.setMatrixAt(i, m)
+        })
+        im.instanceMatrix.needsUpdate = true
+        track(im)
+      }
+    }
   }
 
   /** A counter (the Table): cabinet, wings, clips, sticker, patch board, QR, machines. Holds no stock. */
@@ -716,6 +893,10 @@ export function View3DScene({ content, fixtures, colours, eventName, photos: pho
     () => buildCounters({ content, fixtures, boxes: model.boxes, front: model.front }),
     [content, fixtures, model],
   )
+  const props = useMemo(
+    () => buildProps({ content, fixtures, boxes: model.boxes, front: model.front }),
+    [content, fixtures, model],
+  )
   const [photos, setPhotos] = useState(() => (photoMode === 'phone-off' ? !isPhone() : false))
   const [view, setView] = useState<ViewName>('corner')
   const [error, setError] = useState<string | null>(null)
@@ -847,13 +1028,13 @@ export function View3DScene({ content, fixtures, colours, eventName, photos: pho
     const size = Math.max(model.width, model.depth, model.maxHeight, 1)
     rt.controls.minDistance = size * 0.25
     rt.controls.maxDistance = size * 4
-    const made = buildContents(rt, model, photos, rt.request, pegs, cardSize, counters)
+    const made = buildContents(rt, model, photos, rt.request, pegs, cardSize, counters, props)
     rt.request()
     return () => {
       rt.group.clear()
       made.forEach((d) => d.dispose())
     }
-  }, [model, photos, pegs, cardSize, counters])
+  }, [model, photos, pegs, cardSize, counters, props])
 
   // Frame the booth once, when the view opens. Later saves keep the user's camera.
   useEffect(() => {
