@@ -1755,14 +1755,20 @@ changes those.
 - **Per placed fixture**: overrides for both, or "Layout" to follow the layout default. The inspector no longer shows these two selects; existing overrides still apply.
 - **Hooks needed** = the rack's panels (see **Panels** below) × hooks per board, counted as **Hook – medium**
   or **Hook – short** on the Parts list.
-- **Panels (3 or 4)** — only on a pegboard rack whose recipe has **4** pegboard panels (the four racks in
-  the starter recipes). The inspector has a **Panels: 3 | 4** toggle under the header; default **4**
-  (missing = the recipe's 4, so old layouts are unchanged). Stored as `panels` on the placed rack; the
-  zod check allows 3 or 4 only, and the save strips it from any other fixture (`withoutStrayPanels`).
-  - With 3: hooks on the rack = 3 × hooks per board (18 at 6 per board). Pairs follow the same hook rules
-    (8 per hook for ankle, 6 for crew, half and others; Short 5). The Parts list counts 3 pegboard panels
-    for that rack and its hook line follows. The 3D view draws 3 pegboard panels, bottom-aligned, and leaves
-    the top panel space empty. Outputs, the stock list and backup follow the smaller capacity.
+- **Stock panels (3 or 4)** — only on a pegboard rack whose recipe has **4** pegboard panels (the four racks in
+  the starter recipes). The inspector has a **Stock panels: 3 | 4** toggle under the header; default **4**
+  (missing = the recipe's 4, so old layouts are unchanged). Stored as `panels` on the placed rack (the field
+  name is unchanged); the zod check allows 3 or 4 only, and the save strips it from any other fixture
+  (`withoutStrayPanels`).
+  - The rack always keeps all **4** pegboard panels physically. With 3 stock panels the bottom panel is
+    left empty. Stock starts from the top, so Board 1 is the top panel.
+  - With 3 stock panels: hooks on the rack = 3 × hooks per board (18 at 6 per board). Pairs follow the same hook rules
+    (8 per hook for ankle, 6 for crew, half and others; Short 5). The Parts list always counts the rack's
+    full recipe of 4 pegboard panels, whatever the toggle says; only the hook line follows the stock panels.
+    Outputs, the stock list, backup and share link follow the stock panels.
+  - **Pinned boards:** a colour pinned to Board 4 on a 3-stock-panel rack moves to Any board, and the rack
+    panel shows one line saying so.
+  - The history line reads e.g. "Regular rack 1: stock panels 4 → 3".
   - **Trimming (Manual racks):** going 4 → 3 when the colours hold more hooks than fit takes hooks off one at a
     time from the colour with the most hooks first (ties: the first colour in order), until they fit. The
     rack panel shows "Hooks trimmed to fit 3 panels" (not stored). Going 3 → 4 trims nothing.
@@ -1906,8 +1912,9 @@ A mobile counter, not a display. It holds no sock stock.
   top logo board (the top board image, or black with the fixture name) and a light
   rail with the recipe's bulbs as small warm-white lights; on 1 m racks a second
   small panel on top and no light rail.
-- **3 panels** (rack panel toggle): the pegboards stand from the bottom, so the top panel space is empty (the top
-  logo board and light rail stay). The hooks are drawn on the 3 panels only (18 at 6 per board).
+- **3 stock panels** (Stock panels toggle): all 4 pegboard panels are drawn, and the bottom panel is left
+  bare (no hooks, no socks). Hooks and socks fill from the top board down (Board 1 = top). The top logo board
+  and light rail stay. The hooks are drawn on the 3 stock panels only (18 at 6 per board).
 - A rack with no recipe draws with the defaults: 4 panels, a top board and a light
   rail with 4 bulbs (1 m racks: 3 panels, 2 small panels, no bulbs).
 - **Show sock photos** puts one small card per hook on the rack, cycling through

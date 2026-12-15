@@ -236,12 +236,17 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
     const item = draft.items.find((i) => i.id === id)
     const def = item && defs.get(item.fixture_id)
     if (!item || !def) return
-    const { item: next, trimmed } = setRackPanels(item, def, n, layoutHooks(draft), view.hook_pairs, rackCategoryOf)
+    const { item: next, trimmed, movedPins } = setRackPanels(item, def, n, layoutHooks(draft), view.hook_pairs, rackCategoryOf)
     const nextContent: LayoutContent = { ...draft, items: draft.items.map((i) => (i.id === id ? next : i)) }
     setDraft(nextContent)
     setPanelNotes((p) => {
       const out = { ...p }
-      if (trimmed > 0 && colourModeOf(next) === 'manual') out[id] = `Hooks trimmed to fit ${n} panels`
+      const lines: string[] = []
+      if (trimmed > 0 && colourModeOf(next) === 'manual') lines.push(`Hooks trimmed to fit ${n} panels`)
+      for (const pid of movedPins) {
+        lines.push(`${colourName(colourById.get(pid))} was on Board ${item.boards?.[pid]}, which is not on a ${n}-stock-panel rack: now Any board`)
+      }
+      if (lines.length) out[id] = lines.join('. ')
       else delete out[id]
       return out
     })
@@ -727,8 +732,8 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
         {isRack && pegboardPanels(def) === 4 && (
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-gray-700">Panels:</p>
-              <div role="group" aria-label="Panels" className="flex overflow-hidden rounded-lg border border-gray-200">
+              <p className="text-xs font-semibold text-gray-700">Stock panels:</p>
+              <div role="group" aria-label="Stock panels" className="flex overflow-hidden rounded-lg border border-gray-200">
                 {RACK_PANEL_OPTIONS.map((n) => {
                   const on = rackPanels(item, def) === n
                   return (

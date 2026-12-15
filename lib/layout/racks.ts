@@ -139,13 +139,12 @@ export interface PegboardSpec {
   depth: number
   /** Height, metres. */
   height: number
-  /** Pegboard panels drawn (hooks are counted from these). */
+  /** Pegboard panels physically on the rack (the recipe's count). All are drawn. */
   panels: number
   /**
-   * Panel positions the rack has in its frame (the recipe's count). Equal to `panels` unless the rack
-   * runs with fewer panels, then the top positions are left empty. Missing = `panels`.
+   * Stock panels: the top this many panels carry hooks and socks. The bottom panels stay bare. Missing = `panels`.
    */
-  slots?: number
+  stockPanels?: number
   bottomPanels: number
   hooksPerBoard: number
   bulbs: number
@@ -226,8 +225,10 @@ export function pegboardGeometry(spec: PegboardSpec): PegboardGeometry {
   boxes.push({ kind: 'stand', side: 'right', x0: W - PEG.stand, x1: W, y0: PEG.base, y1: H, z0: D / 2 - 0.015, z1: D / 2 + 0.015 })
 
   const panels = Math.max(0, Math.floor(spec.panels))
-  // Panels stand from the bottom; with fewer panels than positions, the top positions are left empty.
-  const slots = Math.max(panels, Math.floor(spec.slots ?? panels))
+  // Every physical panel is drawn, stacked from the bottom. Stock (hooks) starts from the top: the top
+  // `stock` panels carry hooks, and the bottom ones are left bare. Hook points run bottom to top.
+  const slots = panels
+  const stock = Math.min(panels, Math.max(0, Math.floor(spec.stockPanels ?? panels)))
   const span = yHigh - yLow
   const hooks: PegPoint[] = []
   let panelCount = 0
@@ -240,6 +241,7 @@ export function pegboardGeometry(spec: PegboardSpec): PegboardGeometry {
       const y0 = yLow + i * slot + PEG.gap / 2
       const y1 = yLow + (i + 1) * slot - PEG.gap / 2
       boxes.push({ kind: 'pegboard', x0, x1, y0, y1, z0: D - 0.03, z1: D - 0.01 })
+      if (i < panels - stock) continue
       panelCount += 1
       for (let j = 0; j < perBoard; j++) {
         hooks.push({ x: x0 + ((j + 0.5) * (x1 - x0)) / perBoard, y: (y0 + y1) / 2, z: D - 0.01 })
@@ -256,8 +258,8 @@ export function pegboardSpecFor(args: {
   cellMetres: number
   hooksPerBoard: number
   partName: (partId: string) => string
-  /** Panels this placed rack runs with (rackPanels). Missing = the recipe's count. */
-  panels?: number
+  /** Stock panels this placed rack runs with (rackPanels). Missing = the recipe's count. */
+  stockPanels?: number
 }): PegboardSpec {
   const { def, cellMetres, hooksPerBoard, partName } = args
   const height = rackHeightMetres(def, cellMetres)
@@ -279,8 +281,8 @@ export function pegboardSpecFor(args: {
   const recipePanels = qtyOf((_n, l) => l.role === 'pegboard')
   return {
     ...base,
-    panels: args.panels ?? recipePanels,
-    slots: recipePanels,
+    panels: recipePanels,
+    stockPanels: args.stockPanels ?? recipePanels,
     bottomPanels: qtyOf((n) => n.startsWith('bottom small panel')),
     bulbs: qtyOf((n) => n === 'bulb'),
   }

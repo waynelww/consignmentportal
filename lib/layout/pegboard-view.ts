@@ -187,7 +187,7 @@ export function buildPegRacks(args: {
     const depth = item.rotation === 0 ? box.d : box.w
     const hooksPerBoard = itemHooks(item, defaults).perBoard
     const spec = {
-      ...pegboardSpecFor({ def, cellMetres: cellM, hooksPerBoard, partName, panels: rackPanels(item, def) }),
+      ...pegboardSpecFor({ def, cellMetres: cellM, hooksPerBoard, partName, stockPanels: rackPanels(item, def) }),
       frontWidth: width,
       depth,
       height: box.h,
