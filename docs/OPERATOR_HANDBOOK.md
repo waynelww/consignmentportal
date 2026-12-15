@@ -1471,6 +1471,7 @@ and types go on each, and the stock list that comes out of it.
   and out-of-grid placements are refused. On a phone, tap a library item to
   place it, then drag the placed fixture; dragging from the library on a phone
   is not practical.
+- **Retired from events (layout only):** AOS x Xocks (AOSWHITE, AOSBLACK) and the (RM5) AOS Patch are hidden from the layout builder's colour picker, Auto colours and backup (`isRetiredFromLayout` in `lib/layout/validate.ts`, 15 Dec 2026). They are not changed anywhere else.
 - **Product types and colours:** each fixture takes types (ankle, half, crew,
   no-show, kids, muslimah, design) and SKUs. Pairs per colour default to the
   fixture's display capacity ÷ colours; you can override them. On a pegboard rack
