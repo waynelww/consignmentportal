@@ -12,6 +12,7 @@ import { ShiftWriteoffsExchanges } from '@/components/admin/central-market/write
 import { HandoverCard } from '@/components/admin/central-market/shift-views'
 import { DENOMINATIONS, breakdownSen, buildCashMessage, cashTotalLabel, formatAmount } from '@/lib/cm/cash-count'
 import { whatsappUrl } from '@/lib/cm/share'
+import { ResponsiveTable } from '@/components/shared/mobile'
 
 type Cls = 'ok' | 'missing' | 'likely_rung_wrong' | 'over' | null
 
@@ -84,7 +85,7 @@ function CashBreakdownCard({ shift }: { shift: Detail['shift'] }) {
       )}
     >
       <div className={TABLE_WRAP}>
-        <table className="min-w-full divide-y divide-gray-100">
+        <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
           <thead className="bg-gray-50">
             <tr><th className={TH}>Denomination</th><th className={TH}>Count</th><th className={TH}>Amount</th></tr>
           </thead>
@@ -105,7 +106,7 @@ function CashBreakdownCard({ shift }: { shift: Detail['shift'] }) {
               <td className={TD + ' tabular-nums font-semibold'}>{cashTotalLabel(total)}</td>
             </tr>
           </tbody>
-        </table>
+        </table></ResponsiveTable>
       </div>
       <pre className="mt-4 whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 text-[13px] leading-relaxed font-sans text-gray-900">{message}</pre>
     </Card>
@@ -167,7 +168,7 @@ export default function CmShiftDetailPage() {
               Every PT on the shift carries its variance. Helpers joined at the handover and left when they logged out.
             </p>
             <div className={TABLE_WRAP}>
-              <table className="w-full text-sm">
+              <ResponsiveTable stickyFirstColumn><table className="w-full text-sm">
                 <thead className="bg-gray-50">
                   <tr>
                     <th className={TH}>PT</th><th className={TH}>Role</th><th className={TH}>Joined</th><th className={TH}>Left</th>
@@ -183,7 +184,7 @@ export default function CmShiftDetailPage() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></ResponsiveTable>
             </div>
           </Card>
 
@@ -201,7 +202,7 @@ export default function CmShiftDetailPage() {
 
           <Card title="Cash and card">
             <div className={TABLE_WRAP}>
-              <table className="min-w-full divide-y divide-gray-100">
+              <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
                 <thead className="bg-gray-50">
                   <tr><th className={TH}>Till</th><th className={TH}>Expected</th><th className={TH}>Counted / terminal</th><th className={TH}>Variance</th></tr>
                 </thead>
@@ -219,7 +220,7 @@ export default function CmShiftDetailPage() {
                     <td className={TD + ' tabular-nums font-medium ' + (data.summary.card_variance ? 'text-red-600' : '')}>{signed(data.summary.card_variance, true)}</td>
                   </tr>
                 </tbody>
-              </table>
+              </table></ResponsiveTable>
             </div>
           </Card>
 
@@ -249,7 +250,7 @@ export default function CmShiftDetailPage() {
           <Card title={`Sales (${data.sales.length})`}>
             {data.sales.length === 0 ? <Empty>No sales in this shift.</Empty> : (
               <div className={TABLE_WRAP}>
-                <table className="min-w-full divide-y divide-gray-100">
+                <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
                   <thead className="bg-gray-50">
                     <tr><th className={TH}>No.</th><th className={TH}>Time</th><th className={TH}>PT</th><th className={TH}>Payment</th><th className={TH}>Items</th><th className={TH}>Discount</th><th className={TH}>Total</th><th className={TH}>Status</th></tr>
                   </thead>
@@ -274,7 +275,7 @@ export default function CmShiftDetailPage() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table></ResponsiveTable>
               </div>
             )}
           </Card>
@@ -282,7 +283,7 @@ export default function CmShiftDetailPage() {
           <Card title={`Refills (${data.refills.length})`}>
             {data.refills.length === 0 ? <Empty>No refills in this shift.</Empty> : (
               <div className={TABLE_WRAP}>
-                <table className="min-w-full divide-y divide-gray-100">
+                <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
                   <thead className="bg-gray-50">
                     <tr><th className={TH}>Time</th><th className={TH}>PT</th><th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>Qty</th></tr>
                   </thead>
@@ -297,7 +298,7 @@ export default function CmShiftDetailPage() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table></ResponsiveTable>
               </div>
             )}
           </Card>
@@ -327,7 +328,7 @@ function CountTable({ rows, withClass }: {
   if (rows.length === 0) return <Empty>No counts for this shift.</Empty>
   return (
     <div className={TABLE_WRAP}>
-      <table className="min-w-full divide-y divide-gray-100">
+      <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
         <thead className="bg-gray-50">
           <tr>
             <th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>Expected</th>
@@ -356,7 +357,7 @@ function CountTable({ rows, withClass }: {
             </tr>
           ))}
         </tbody>
-      </table>
+      </table></ResponsiveTable>
     </div>
   )
 }

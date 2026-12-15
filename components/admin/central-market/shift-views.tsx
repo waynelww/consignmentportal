@@ -4,6 +4,7 @@
 // Pure presentation: each caller loads its own rows (with or without ?scope=test).
 import Link from 'next/link'
 import { Badge, Card, Empty, ErrorBanner, TABLE_WRAP, TD, TH, fmtDay, fmtTime, rm, signed, useCmData } from './ui'
+import { ResponsiveTable } from '@/components/shared/mobile'
 
 export interface ShiftRow {
   id: string; business_day: string; pt_name: string; started_at: string; ended_at: string | null; status: 'open' | 'closed'
@@ -27,7 +28,7 @@ export interface SkuRow {
 export function ShiftsTable({ shifts, hrefSuffix = '' }: { shifts: ShiftRow[]; hrefSuffix?: string }) {
   return (
     <div className={TABLE_WRAP}>
-      <table className="min-w-full divide-y divide-gray-100">
+      <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
         <thead className="bg-gray-50">
           <tr>
             <th className={TH}>Day</th><th className={TH}>PT</th><th className={TH}>Shift</th>
@@ -67,7 +68,7 @@ export function ShiftsTable({ shifts, hrefSuffix = '' }: { shifts: ShiftRow[]; h
             </tr>
           ))}
         </tbody>
-      </table>
+      </table></ResponsiveTable>
     </div>
   )
 }
@@ -75,7 +76,7 @@ export function ShiftsTable({ shifts, hrefSuffix = '' }: { shifts: ShiftRow[]; h
 export function PtVarianceTable({ rows }: { rows: PtRow[] }) {
   return (
     <div className={TABLE_WRAP}>
-      <table className="min-w-full divide-y divide-gray-100">
+      <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
         <thead className="bg-gray-50">
           <tr>
             <th className={TH}>PT</th><th className={TH}>Shifts</th><th className={TH}>Cash off</th>
@@ -98,7 +99,7 @@ export function PtVarianceTable({ rows }: { rows: PtRow[] }) {
             </tr>
           ))}
         </tbody>
-      </table>
+      </table></ResponsiveTable>
     </div>
   )
 }
@@ -106,7 +107,7 @@ export function PtVarianceTable({ rows }: { rows: PtRow[] }) {
 export function SkuVarianceTable({ rows }: { rows: SkuRow[] }) {
   return (
     <div className={TABLE_WRAP}>
-      <table className="min-w-full divide-y divide-gray-100">
+      <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
         <thead className="bg-gray-50">
           <tr>
             <th className={TH}>SKU</th><th className={TH}>Display variance</th><th className={TH}>Back variance</th>
@@ -125,7 +126,7 @@ export function SkuVarianceTable({ rows }: { rows: SkuRow[] }) {
             </tr>
           ))}
         </tbody>
-      </table>
+      </table></ResponsiveTable>
     </div>
   )
 }
@@ -197,7 +198,7 @@ function HandoverRoundTable({ r }: { r: HandoverRound }) {
       <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">{title} · {result}</p>
       {r.lines.length > 0 && (
         <div className={TABLE_WRAP}>
-          <table className="min-w-full divide-y divide-gray-100">
+          <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
             <thead className="bg-gray-50"><tr><th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>Incoming PT</th><th className={TH}>Outgoing PT</th></tr></thead>
             <tbody className="divide-y divide-gray-100">
               {r.lines.map((l) => (
@@ -209,7 +210,7 @@ function HandoverRoundTable({ r }: { r: HandoverRound }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></ResponsiveTable>
         </div>
       )}
       {(r.kind === 'spot' || r.cash_recount) && (

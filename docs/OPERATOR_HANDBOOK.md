@@ -1156,8 +1156,8 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   number of **helpers** (`cm_shift_staff`, role `owner` or `helper`). Every sale,
   void, refill and count is stamped with the PT who did it.
 - **Handover (QR + spot check).** Only the **owner** of the open shift can hand over.
-  The outgoing PT counts on their own till: DISPLAY (each row pre-filled with its PAR,
-  edited to the real count), cash by note and coin, and the card terminal total. They
+  The outgoing PT counts on their own till: DISPLAY (each row starts empty with a grey
+  "target N" hint from its PAR; the PT types the real count in every box), cash by note and coin, and the card terminal total. They
   choose **Stay as helper** or **Log out**, then tap **Hand over**. Nothing closes yet.
   - The till shows a **QR code** (`/cm/handover/<token>`) and a **6-character short code**.
     The code is single use and expires after `cm_handover_token_minutes` (default 10). Only
@@ -1211,13 +1211,14 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   them carries that shift's variance. Summing rows across PTs double-counts a
   shift with helpers; use the per-shift view for totals.
 - **Handover counts (per shift):** the outgoing PT's blind count of DISPLAY
-  (every SKU, each row pre-filled with its PAR, the hanger target; the PT edits
-  it to the count). On the last shift of the day, BACK is counted too, starting
+  (every SKU; each row starts empty with a grey "target N" hint, the PAR hanger
+  target, shown as placeholder text only; the PT types the real count, and every
+  box must be filled before submit). On the last shift of the day, BACK is counted too, starting
   empty (there is no par for BACK). Then cash counted, and the card terminal settlement total. QR is shown,
   not entered.
 - **Blind count (hard rule):** a PT's phone never receives a DISPLAY or BACK
   quantity or an expected figure. Par is the fixed hanger target and is shown
-  (it pre-fills the DISPLAY count). Specifically:
+  (as the grey hint in the empty DISPLAY count box; it is never a value). Specifically:
   - `catalog` returns tiles with `in_stock` (yes/no), the SKU list with each
     SKU's par, and `below_par` (SKU, photo, the par top-up target). Par is the
     target, not the stock on hand.
@@ -2268,6 +2269,34 @@ instead, which confirms the stock arrived.
   replaced with the signed one (see Google Drive copies).
 - Only the signature is new. Stock, DO numbers and the Drive upload on creation
   behave as before.
+
+## Phone layout rules (admin)
+
+The whole admin works on a phone (checked at 390×844 and 360×800). Desktop
+(≥1024px) must look exactly as before, so phone rules use `max-lg:` / `max-sm:`.
+
+- **Shell:** the admin root carries `xcms-touch`. Below 1024px, `app/globals.css`
+  makes inputs/selects/textareas 16px (stops iOS zoom), and buttons, links,
+  summaries and checkbox labels at least 40px tall. These rules are unlayered on
+  purpose so they beat Tailwind utilities. Inline links that must be tappable get
+  `tap`; anything that must keep its exact size (canvas, drag handles) gets `touch-exempt`.
+- **No page-wide sideways scroll.** Wide tables scroll inside their own box:
+  wrap them in `ResponsiveTable` (usually `stickyFirstColumn`, or `cards` with
+  `MobileCard` for key-fields-first cards with the rest under "More").
+- **Dialogs:** use `Modal` (bottom sheet on phones, fits the screen, scrolls
+  inside). Panels that keep their own backdrop get
+  `max-lg:max-h-[calc(100dvh-2rem)] max-lg:overflow-y-auto`.
+- **Forms:** one column on phones, labels above. Long forms put the main
+  Save/Submit row in `StickyActionBar`.
+- **Filters:** long filter bars go in `FiltersToggle` (a "Filters" button on
+  phones, unchanged on desktop). Do not hide action buttons inside it.
+- **Page padding:** `<main>` is `p-3 sm:p-4 lg:p-6`. A page that bleeds to the
+  edge with negative margins must match it (`-m-3 sm:-m-4 lg:-m-6`).
+- Helpers live in `components/shared/mobile.tsx` and are layout only.
+- **Check:** `scripts/mobile/phone-audit.mjs` (see `scripts/mobile/README.md`)
+  visits every admin page at both sizes against a **local** Supabase with test
+  data and reports overflow, small tap targets, small inputs and console errors.
+  Never point it at the live project.
 
 ## Code map (the non-obvious parts)
 

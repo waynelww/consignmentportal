@@ -20,6 +20,7 @@ import { DailyReportSettings } from '@/components/admin/DailyReportSettings'
 import { StockListToggle, StockListPanel } from '@/components/stock/StockListReader'
 import { CutSections } from '@/components/products/CutSections'
 import { validateDailyReportSettings } from '@/lib/daily-report/settings'
+import { ResponsiveTable, StickyActionBar } from '@/components/shared/mobile'
 
 // ── Step schemas ──────────────────────────────────────────────────────────────
 
@@ -612,7 +613,7 @@ function NewStorePage() {
               <div className="flex gap-2">
                 <select
                   {...form1.register('opened_by_member_id')}
-                  className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFD700]"
+                  className="flex-1 min-w-0 px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFD700]"
                 >
                   <option value="">{team.loaded ? 'Select who opened this store...' : 'Loading...'}</option>
                   {team.members.map((m) => (
@@ -840,14 +841,14 @@ function NewStorePage() {
               />
             </div>
 
-            <div className="flex justify-end">
+            <StickyActionBar className="flex justify-end">
               <button
                 type="submit"
                 className="px-6 py-2.5 bg-[#0A0A0A] text-white text-sm font-medium rounded-lg hover:bg-gray-800 transition-colors"
               >
                 Next: Commercial Terms
               </button>
-            </div>
+            </StickyActionBar>
           </form>
         </div>
       )}
@@ -1235,7 +1236,7 @@ function NewStorePage() {
 
                   {/* Per-row qty editor */}
                   <div className="border border-gray-100 rounded-xl overflow-hidden">
-                    <table className="w-full text-sm">
+                    <ResponsiveTable stickyFirstColumn><table className="w-full text-sm">
                       <thead>
                         <tr className="bg-gray-50 border-b border-gray-100">
                           <th className="text-left px-3 py-2 text-xs font-semibold text-gray-500">SKU</th>
@@ -1307,7 +1308,7 @@ function NewStorePage() {
                           </tr>
                         )}
                       </tbody>
-                    </table>
+                    </table></ResponsiveTable>
                   </div>
                 </div>
               )}
@@ -1447,7 +1448,7 @@ function NewStorePage() {
               </div>
             </div>
 
-            <div className="flex gap-3 justify-end">
+            <StickyActionBar className="flex gap-3 justify-end">
               <button
                 type="button"
                 onClick={() => setStep(2)}
@@ -1462,7 +1463,7 @@ function NewStorePage() {
               >
                 {submitting ? 'Creating...' : 'Create Store'}
               </button>
-            </div>
+            </StickyActionBar>
           </form>
         </div>
       )}

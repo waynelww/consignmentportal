@@ -9,6 +9,7 @@ import {
 import { CmStockMove } from '@/components/admin/central-market/stock-move'
 import { cmBusinessDay } from '@/lib/cm/day'
 import { cn } from '@/lib/utils'
+import { ResponsiveTable } from '@/components/shared/mobile'
 
 interface StockRow {
   product_id: string; sku: string; name: string; category: string; on_list: boolean
@@ -47,7 +48,7 @@ export default function CmStockPage() {
           <Empty>No SKUs on the Central Market list yet.</Empty>
         ) : (
           <div className={cn(TABLE_WRAP, 'mt-4')}>
-            <table className="min-w-full divide-y divide-gray-100">
+            <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
               <thead className="bg-gray-50">
                 <tr>
                   <th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>Category</th>
@@ -60,7 +61,7 @@ export default function CmStockPage() {
                   <StockTableRow key={r.product_id} row={r} onSaved={stock.reload} />
                 ))}
               </tbody>
-            </table>
+            </table></ResponsiveTable>
           </div>
         )}
       </Card>
@@ -230,7 +231,7 @@ function RefillHistory() {
       {loading && !data ? <div className="h-24 bg-gray-100 animate-pulse rounded-lg" /> :
         !data || data.rows.length === 0 ? <Empty>No refills in this range.</Empty> : (
           <div className={TABLE_WRAP}>
-            <table className="min-w-full divide-y divide-gray-100">
+            <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
               <thead className="bg-gray-50"><tr>
                 <th className={TH}>Time</th><th className={TH}>PT</th><th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>Qty</th>
               </tr></thead>
@@ -245,7 +246,7 @@ function RefillHistory() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></ResponsiveTable>
           </div>
         )}
     </Card>
@@ -266,7 +267,7 @@ function StockAdded() {
       {loading && !data ? <div className="h-24 bg-gray-100 animate-pulse rounded-lg" /> :
         !data || data.rows.length === 0 ? <Empty>Nothing was added or removed in this range.</Empty> : (
           <div className={TABLE_WRAP}>
-            <table className="min-w-full divide-y divide-gray-100">
+            <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
               <thead className="bg-gray-50"><tr>
                 <th className={TH}>Date</th><th className={TH}>Type</th><th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>Qty</th><th className={TH}>Reason</th>
               </tr></thead>
@@ -282,7 +283,7 @@ function StockAdded() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></ResponsiveTable>
           </div>
         )}
     </Card>

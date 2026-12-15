@@ -114,6 +114,7 @@ function exportSalesByStaffCSV(groups: StoreStaffReport[], filename: string) {
 
 import { describeCode, embedded } from '@/lib/restock/low-stock'
 import { loadLowStockSettings } from '@/lib/restock/low-stock-settings'
+import { ResponsiveTable } from '@/components/shared/mobile'
 export default function ReportsPage() {
   const [activeTab, setActiveTab] = useState<ReportTab>('sales')
   const supabase = createClient()
@@ -566,7 +567,7 @@ export default function ReportsPage() {
                     <div className="px-4 py-2 bg-gray-50 border-b border-gray-100 text-xs font-semibold text-gray-700">
                       {group.store_code} · {group.store_name}
                     </div>
-                    <table className="w-full text-sm">
+                    <ResponsiveTable stickyFirstColumn><table className="w-full text-sm">
                       <thead>
                         <tr className="border-b border-gray-100">
                           <th className="text-left px-4 py-2 text-xs font-semibold text-gray-500">Keyed in by</th>
@@ -598,7 +599,7 @@ export default function ReportsPage() {
                           <td className="px-4 py-2 text-right">{formatCurrency(group.total.revenue)}</td>
                         </tr>
                       </tfoot>
-                    </table>
+                    </table></ResponsiveTable>
                   </div>
                 ))}
               </div>

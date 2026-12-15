@@ -18,6 +18,7 @@ import DriveStatus from '@/components/drive/DriveStatus'
 import { needsStoreSignature } from '@/lib/delivery-orders/initial-signature'
 import { StockListToggle, StockListPanel } from '@/components/stock/StockListReader'
 import { CutSections } from '@/components/products/CutSections'
+import { Modal, FiltersToggle } from '@/components/shared/mobile'
 
 interface DOWithStore extends DeliveryOrder { store_name: string }
 interface DispatchModal { open: boolean; doId: string; courier: string; tracking: string }
@@ -485,6 +486,7 @@ export default function DeliveryOrdersPage() {
       </div>
 
       {/* Filters */}
+      <FiltersToggle>
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
         <div className="flex flex-wrap gap-3 items-end">
           <div>
@@ -541,6 +543,7 @@ export default function DeliveryOrdersPage() {
           </div>
         </div>
       </div>
+      </FiltersToggle>
 
       {/* Bulk action bar */}
       {selectedIds.size > 0 && (
@@ -572,10 +575,10 @@ export default function DeliveryOrdersPage() {
             <thead>
               <tr className="border-b border-gray-100 bg-gray-50">
                 <th className="px-4 py-3 w-10">
-                  <input type="checkbox" checked={allSelected}
+                  <label className="tap justify-center cursor-pointer"><input type="checkbox" checked={allSelected}
                     ref={(el) => { if (el) el.indeterminate = someSelected }}
                     onChange={toggleAll}
-                    className="rounded border-gray-300 text-[#0A0A0A] focus:ring-[#FFD700] cursor-pointer" />
+                    className="rounded border-gray-300 text-[#0A0A0A] focus:ring-[#FFD700] cursor-pointer" /></label>
                 </th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500">DO Number</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500">Store</th>
@@ -602,8 +605,8 @@ export default function DeliveryOrdersPage() {
                     return (
                       <tr key={d.id} className={cn('border-b border-gray-50 hover:bg-gray-50/50 transition-colors', checked && 'bg-amber-50/50')}>
                         <td className="px-4 py-3 w-10">
-                          <input type="checkbox" checked={checked} onChange={() => toggleRow(d.id)}
-                            className="rounded border-gray-300 text-[#0A0A0A] focus:ring-[#FFD700] cursor-pointer" />
+                          <label className="tap justify-center cursor-pointer"><input type="checkbox" checked={checked} onChange={() => toggleRow(d.id)}
+                            className="rounded border-gray-300 text-[#0A0A0A] focus:ring-[#FFD700] cursor-pointer" /></label>
                         </td>
                         <td className="px-4 py-3 font-mono text-xs">
                           <button onClick={() => openDetails(d)} className="text-blue-700 hover:underline font-semibold">
@@ -684,8 +687,7 @@ export default function DeliveryOrdersPage() {
 
       {/* ── DO Details Modal ──────────────────────────────────────────────────── */}
       {detailDO && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4" onClick={() => setDetailDO(null)}>
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg max-h-[85vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+        <Modal className="max-w-lg max-h-[85vh] flex flex-col" scrollInside={false} onBackdrop={() => setDetailDO(null)}>
             <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between shrink-0">
               <div>
                 <h3 className="text-base font-semibold text-gray-900 font-mono">{detailDO.do_number}</h3>
@@ -698,7 +700,7 @@ export default function DeliveryOrdersPage() {
                   </span>
                 )}
               </div>
-              <button onClick={() => setDetailDO(null)}><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
+              <button onClick={() => setDetailDO(null)} aria-label="Close"><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
             </div>
 
             <div className="px-5 py-4 overflow-y-auto">
@@ -773,17 +775,15 @@ export default function DeliveryOrdersPage() {
                 Close
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
 
       {/* ── Single Dispatch Modal ─────────────────────────────────────────────── */}
       {dispatchModal.open && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm p-6">
+        <Modal className="max-w-sm p-6">
             <div className="flex items-center justify-between mb-5">
               <h3 className="text-base font-semibold text-gray-900">Mark as Dispatched</h3>
-              <button onClick={() => setDispatchModal({ open: false, doId: '', courier: '', tracking: '' })}><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
+              <button onClick={() => setDispatchModal({ open: false, doId: '', courier: '', tracking: '' })} aria-label="Close"><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
             </div>
             <div className="space-y-4">
               <div>
@@ -806,17 +806,15 @@ export default function DeliveryOrdersPage() {
               <button onClick={markDispatched}
                 className="flex-1 py-2.5 bg-[#0A0A0A] text-white rounded-lg text-sm hover:bg-gray-800 transition-colors">Confirm Dispatch</button>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
 
       {/* ── Bulk Dispatch Modal ───────────────────────────────────────────────── */}
       {bulkDispatchModal && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm">
+        <Modal className="max-w-sm">
             <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
               <h3 className="text-base font-semibold text-gray-900">Bulk Dispatch</h3>
-              <button onClick={() => setBulkDispatchModal(false)}><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
+              <button onClick={() => setBulkDispatchModal(false)} aria-label="Close"><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
             </div>
             <div className="p-5 space-y-4">
               <p className="text-sm text-gray-600">
@@ -848,17 +846,15 @@ export default function DeliveryOrdersPage() {
                 Confirm Dispatch All
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
 
       {/* ── Create DO Modal ───────────────────────────────────────────────────── */}
       {createModal && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6">
+        <Modal className="max-w-xl max-h-[90vh] overflow-y-auto p-6">
             <div className="flex items-center justify-between mb-5">
               <h3 className="text-base font-semibold text-gray-900">Create Delivery Order</h3>
-              <button onClick={() => setCreateModal(false)}><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
+              <button onClick={() => setCreateModal(false)} aria-label="Close"><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
             </div>
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-4">
@@ -1022,15 +1018,14 @@ export default function DeliveryOrdersPage() {
                 {submitting ? 'Creating...' : 'Create DO'}
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
 
       {/* ── Edit DO Modal ─────────────────────────────────────────────────────── */}
       {editingDo && (
         <div className="fixed inset-0 z-50 flex items-center justify-center px-4 py-6">
           <div className="absolute inset-0 bg-black/50" onClick={() => !editSubmitting && closeEdit()} />
-          <div className="relative bg-white rounded-xl w-full max-w-2xl shadow-2xl max-h-[90vh] flex flex-col">
+          <div className="relative bg-white rounded-xl w-full max-w-2xl shadow-2xl max-h-[90vh] flex flex-col max-lg:max-h-[calc(100dvh-2rem)]">
             <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100 shrink-0">
               <div>
                 <h3 className="text-base font-semibold text-gray-900">Edit {editingDo.do_number}</h3>

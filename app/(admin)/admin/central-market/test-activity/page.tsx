@@ -121,7 +121,7 @@ export default function CmTestActivityPage() {
       {confirming && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <div role="dialog" aria-modal="true" aria-labelledby="cm-reset-title"
-            className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl space-y-4">
+            className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl space-y-4 max-lg:max-h-[calc(100dvh-2rem)] max-lg:overflow-y-auto max-lg:overscroll-contain">
             <h2 id="cm-reset-title" className="text-base font-semibold text-gray-900">Reset test data?</h2>
             <p className="text-sm text-gray-700">
               This deletes every test shift, sale, refill and count and re-copies the real stock into the sandbox. Real data is not touched.

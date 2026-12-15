@@ -52,6 +52,7 @@ import { fetchLastSaleDates, monthStartMYT, storeSaleAge } from '@/lib/sales/las
 import { fetchPairsSinceByStore } from '@/lib/sales/pairs'
 import { SaleAgeBadge } from '@/components/shared/sale-age-badge'
 import { TestBadge } from '@/components/shared/test-badge'
+import { ResponsiveTable } from '@/components/shared/mobile'
 export default function StoresPage() {
   const [stores, setStores] = useState<StoreRow[]>([])
   const [total, setTotal] = useState(0)
@@ -408,7 +409,7 @@ export default function StoresPage() {
               </p>
             </div>
           ) : (
-            <table className="w-full text-sm">
+            <ResponsiveTable stickyFirstColumn><table className="w-full text-sm">
               <thead>
                 <tr className="bg-gray-50 border-b border-gray-100">
                   <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Draft Title</th>
@@ -443,7 +444,7 @@ export default function StoresPage() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></ResponsiveTable>
           )}
         </div>
       )}

@@ -6,6 +6,7 @@ import { TillLinkCard } from '@/components/admin/central-market/till-link-card'
 import {
   Card, CmNav, CsvLink, Empty, ErrorBanner, Stat, TABLE_WRAP, TD, TH, fmtDay, fmtTime, rm, useCmData,
 } from '@/components/admin/central-market/ui'
+import { ResponsiveTable } from '@/components/shared/mobile'
 
 interface Overview {
   live: boolean
@@ -58,7 +59,7 @@ export default function CentralMarketOverviewPage() {
               sub={`${data.today.card_voucher_count} sale${data.today.card_voucher_count === 1 ? '' : 's'} · discount given`} />
             <Stat label="Open flags" value={data.flags_open}
               tone={data.flags_open > 0 ? 'bad' : undefined}
-              sub={<Link href="/admin/central-market/settings?tab=flags" className="underline">Review offline shortfalls</Link>} />
+              sub={<Link href="/admin/central-market/settings?tab=flags" className="underline tap">Review offline shortfalls</Link>} />
           </div>
 
           <Card title="Takings today by payment method">
@@ -74,7 +75,7 @@ export default function CentralMarketOverviewPage() {
               <Empty>Every listed SKU is at or above its par.</Empty>
             ) : (
               <div className={TABLE_WRAP}>
-                <table className="min-w-full divide-y divide-gray-100">
+                <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
                   <thead className="bg-gray-50">
                     <tr>
                       <th className={TH}>SKU</th><th className={TH}>Name</th>
@@ -94,7 +95,7 @@ export default function CentralMarketOverviewPage() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table></ResponsiveTable>
               </div>
             )}
           </Card>

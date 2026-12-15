@@ -8,6 +8,7 @@ import { DrawTab } from '@/components/admin/crm/DrawTab'
 import { SettingsTab } from '@/components/admin/crm/SettingsTab'
 import { FunnelTab } from '@/components/admin/crm/FunnelTab'
 import { PointsTab, type Point } from '@/components/admin/crm/PointsTab'
+import { ResponsiveTable } from '@/components/shared/mobile'
 
 interface Overview {
   totals: {
@@ -94,12 +95,12 @@ export default function XocksCardAdminPage() {
           <section>
             <h2 className="font-semibold mb-2">Scans per day (MYT, last 30 days)</h2>
             {data.scans_by_day.length === 0 ? <p className="text-sm text-gray-500">No scans yet.</p> : (
-              <table className="text-sm"><tbody>
+              <ResponsiveTable stickyFirstColumn><table className="text-sm"><tbody>
                 {data.scans_by_day.map((d) => <tr key={d.day}><td className="pr-6 py-0.5 text-gray-600">{d.day}</td><td className="font-mono">{d.count}</td></tr>)}
-              </tbody></table>
+              </tbody></table></ResponsiveTable>
             )}
           </section>
-          <a href="/api/admin/crm/members?format=csv" className={btnLine}>Download members (CSV)</a>
+          <a href="/api/admin/crm/members?format=csv" className={`${btnLine} tap`}>Download members (CSV)</a>
         </div>
       )}
 

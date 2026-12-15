@@ -5,6 +5,7 @@ import { Plus, X, Pencil, Trash2, Power, Loader2, Tag } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import type { StoreTypeRow } from '@/types'
+import { ResponsiveTable } from '@/components/shared/mobile'
 
 interface FormData {
   value: string
@@ -163,7 +164,7 @@ export default function StoreTypesPage() {
             <p className="text-sm text-gray-500">No types yet.</p>
           </div>
         ) : (
-          <table className="w-full text-sm">
+          <ResponsiveTable stickyFirstColumn><table className="w-full text-sm">
             <thead>
               <tr className="bg-gray-50 border-b border-gray-100">
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500">Sort</th>
@@ -218,7 +219,7 @@ export default function StoreTypesPage() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></ResponsiveTable>
         )}
       </div>
 
@@ -226,7 +227,7 @@ export default function StoreTypesPage() {
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
           <div className="absolute inset-0 bg-black/50" onClick={() => !submitting && setModalOpen(false)} />
-          <div className="relative bg-white rounded-xl w-full max-w-md shadow-2xl">
+          <div className="relative bg-white rounded-xl w-full max-w-md shadow-2xl max-lg:max-h-[calc(100dvh-2rem)] max-lg:overflow-y-auto max-lg:overscroll-contain">
             <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
               <h3 className="text-base font-semibold text-gray-900">
                 {editing ? 'Edit Store Type' : 'New Store Type'}

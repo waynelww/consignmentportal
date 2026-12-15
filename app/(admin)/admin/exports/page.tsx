@@ -53,7 +53,7 @@ export default function ExportsPage() {
         <p className="text-xs text-gray-500 mb-4">
           Every sale from every store for the chosen month — the same data the invoices are computed from.
         </p>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <input
             type="month"
             value={salesMonth}

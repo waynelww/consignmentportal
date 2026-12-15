@@ -433,7 +433,7 @@ function AddCardDialog({ workingAs, onClose, onAdded }: { workingAs: string; onC
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
-      <div className="relative w-full max-w-md bg-white rounded-xl shadow-xl p-5 space-y-4">
+      <div className="relative w-full max-w-md bg-white rounded-xl shadow-xl p-5 space-y-4 max-lg:max-h-[calc(100dvh-2rem)] max-lg:overflow-y-auto max-lg:overscroll-contain">
         <h2 className="text-lg font-bold text-gray-900">Add store</h2>
         <p className="text-xs text-gray-500">Just the basics for now. Fill in the rest on the card later.</p>
         <div className="space-y-3">

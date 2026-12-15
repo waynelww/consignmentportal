@@ -10,6 +10,7 @@ import { X } from 'lucide-react'
 import {
   BTN_DARK, BTN_LINE, Badge, Card, CsvLink, Empty, ErrorBanner, INPUT, TABLE_WRAP, TD, TH, cmFetch, fmtDay, fmtTime, qs, useCmData,
 } from './ui'
+import { ResponsiveTable } from '@/components/shared/mobile'
 
 export interface WriteoffRow {
   id: string; created_at: string; business_day: string; shift_id: string; staff_id: string; staff: string
@@ -101,10 +102,10 @@ function TotalsTable({ title, rows, keyLabel }: { title: string; rows: Totals[];
       <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">{title}</h3>
       {rows.length === 0 ? <p className="text-sm text-gray-400">None</p> : (
         <div className={TABLE_WRAP}>
-          <table className="w-full">
+          <ResponsiveTable stickyFirstColumn><table className="w-full">
             <thead className="bg-gray-50"><tr><th className={TH}>{keyLabel}</th><th className={TH}>Records</th><th className={TH}>Pairs</th></tr></thead>
             <tbody>{rows.map((r) => <tr key={r.key} className="border-t border-gray-100"><td className={TD}>{r.key || '—'}</td><td className={TD}>{r.records}</td><td className={TD}>{r.pairs}</td></tr>)}</tbody>
-          </table>
+          </table></ResponsiveTable>
         </div>
       )}
     </div>
@@ -117,7 +118,7 @@ export function WriteoffTable({ data, onChanged, showShift = true }: { data: Wri
       <FlagList flags={data.flags} threshold={data.threshold} what="write-offs" />
       {data.rows.length === 0 ? <Empty>No write-offs.</Empty> : (
         <div className={TABLE_WRAP}>
-          <table className="w-full">
+          <ResponsiveTable stickyFirstColumn><table className="w-full">
             <thead className="bg-gray-50">
               <tr>
                 <th className={TH}>Photo</th><th className={TH}>When</th><th className={TH}>PT</th>{showShift && <th className={TH}>Shift</th>}
@@ -143,7 +144,7 @@ export function WriteoffTable({ data, onChanged, showShift = true }: { data: Wri
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></ResponsiveTable>
         </div>
       )}
     </div>
@@ -157,7 +158,7 @@ export function ExchangeTable({ data, onChanged, showShift = true }: { data: Exc
       <FlagList flags={data.flags} threshold={data.threshold} what="exchanges" />
       {data.rows.length === 0 ? <Empty>No online exchanges.</Empty> : (
         <div className={TABLE_WRAP}>
-          <table className="w-full">
+          <ResponsiveTable stickyFirstColumn><table className="w-full">
             <thead className="bg-gray-50">
               <tr>
                 <th className={TH}>Photo</th><th className={TH}>When</th><th className={TH}>PT</th>{showShift && <th className={TH}>Shift</th>}
@@ -186,7 +187,7 @@ export function ExchangeTable({ data, onChanged, showShift = true }: { data: Exc
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></ResponsiveTable>
         </div>
       )}
     </div>
