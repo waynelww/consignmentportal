@@ -18,6 +18,7 @@ import type { CmCatalog, CmCartLine, CmPayment, PtTile } from '@/lib/cm/client-t
 import type { Outcome } from './useCmSession'
 import { PaymentSheet, type PaySummary } from './Payment'
 import BarcodeScanner, { primeScannerAudio } from '@/components/scanner/BarcodeScanner'
+import { HelpButton } from '@/components/cm/guide/Guide'
 import { FullScreen, Sheet, Stepper, TilePhoto, Banner, rm, splitName } from './ui'
 
 export { EMPTY_CART, type CartState }
@@ -186,11 +187,12 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
           <button onClick={() => { primeScannerAudio(); setScanning(true) }} className="h-10 w-11 shrink-0 rounded-lg bg-gray-100 active:bg-gray-200 flex items-center justify-center" aria-label="Scan barcode">
             <ScanLine className="w-5 h-5 text-gray-700" />
           </button>
+          <HelpButton />
         </div>
         <div className="flex gap-2 overflow-x-auto px-3 pb-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {CHIPS.map((c) => (
             <button key={c.key} onClick={() => setChip(c.key)}
-              className={cn('shrink-0 h-9 px-3.5 rounded-full text-sm font-medium border',
+              className={cn('shrink-0 h-10 px-3.5 rounded-full text-sm font-medium border',
                 chip === c.key ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 border-gray-200')}>
               {c.label}
             </button>
@@ -253,7 +255,7 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
 
       {cartOpen && (
         <FullScreen title="Cart" onBack={() => setCartOpen(false)}
-          right={itemCount > 0 ? <button onClick={() => { if (confirm('Clear the cart?')) clearCart() }} className="text-sm font-medium text-red-600 px-2">Clear</button> : null}>
+          right={itemCount > 0 ? <button onClick={() => { if (confirm('Clear the cart?')) clearCart() }} className="h-10 text-sm font-medium text-red-600 px-2">Clear</button> : null}>
           {itemCount === 0 ? <p className="text-center text-gray-400 text-sm py-16">The cart is empty</p> : (
             <>
               {priced && !priced.ok && <div className="p-3"><Banner tone="bad">{priced.error}</Banner></div>}

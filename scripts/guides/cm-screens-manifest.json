@@ -1,0 +1,885 @@
+{
+  "base_url": "set per run (BASE_URL)",
+  "viewport": {
+    "width": 390,
+    "height": 844
+  },
+  "device_scale_factor": 2,
+  "clock": "2026-12-15T10:05:00+08:00",
+  "steps": 82,
+  "walkthrough_cards": 5,
+  "images": 174,
+  "tap_target_not_found": [],
+  "entries": [
+    {
+      "id": "00-1",
+      "kind": "walkthrough",
+      "path": "screens/00-walkthrough/00-1.png",
+      "tap_path": "screens/00-walkthrough/00-1-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "",
+      "tap_found": true
+    },
+    {
+      "id": "00-2",
+      "kind": "walkthrough",
+      "path": "screens/00-walkthrough/00-2.png",
+      "tap_path": "screens/00-walkthrough/00-2-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "",
+      "tap_found": true
+    },
+    {
+      "id": "00-3",
+      "kind": "walkthrough",
+      "path": "screens/00-walkthrough/00-3.png",
+      "tap_path": "screens/00-walkthrough/00-3-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "",
+      "tap_found": true
+    },
+    {
+      "id": "00-4",
+      "kind": "walkthrough",
+      "path": "screens/00-walkthrough/00-4.png",
+      "tap_path": "screens/00-walkthrough/00-4-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "",
+      "tap_found": true
+    },
+    {
+      "id": "00-5",
+      "kind": "walkthrough",
+      "path": "screens/00-walkthrough/00-5.png",
+      "tap_path": "screens/00-walkthrough/00-5-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "",
+      "tap_found": true
+    },
+    {
+      "id": "01-1",
+      "kind": "step",
+      "path": "screens/01-sign-in/01-1.png",
+      "tap_path": "screens/01-sign-in/01-1-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the name list (outline)",
+      "tap_found": true
+    },
+    {
+      "id": "01-2",
+      "kind": "step",
+      "path": "screens/01-sign-in/01-2.png",
+      "tap_path": "screens/01-sign-in/01-2-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the first name tile",
+      "tap_found": true
+    },
+    {
+      "id": "01-3",
+      "kind": "step",
+      "path": "screens/01-sign-in/01-3.png",
+      "tap_path": "screens/01-sign-in/01-3-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the number keys as you type",
+      "tap_found": true
+    },
+    {
+      "id": "01-4",
+      "kind": "step",
+      "path": "screens/01-sign-in/01-4.png",
+      "tap_path": "screens/01-sign-in/01-4-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the 'Taking over a shift? Enter the code' button",
+      "tap_found": true
+    },
+    {
+      "id": "02-1",
+      "kind": "step",
+      "path": "screens/02-start-shift/02-1.png",
+      "tap_path": "screens/02-start-shift/02-1-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Start shift button",
+      "tap_found": true
+    },
+    {
+      "id": "02-2",
+      "kind": "step",
+      "path": "screens/02-start-shift/02-2.png",
+      "tap_path": "screens/02-start-shift/02-2-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Opening float box",
+      "tap_found": true
+    },
+    {
+      "id": "02-3",
+      "kind": "step",
+      "path": "screens/02-start-shift/02-3.png",
+      "tap_path": "screens/02-start-shift/02-3-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the green Start shift button at the bottom",
+      "tap_found": true
+    },
+    {
+      "id": "02-4",
+      "kind": "step",
+      "path": "screens/02-start-shift/02-4.png",
+      "tap_path": "screens/02-start-shift/02-4-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the offline banner at the top",
+      "tap_found": true
+    },
+    {
+      "id": "03-1",
+      "kind": "step",
+      "path": "screens/03-sell/03-1.png",
+      "tap_path": "screens/03-sell/03-1-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Sell button",
+      "tap_found": true
+    },
+    {
+      "id": "03-10",
+      "kind": "step",
+      "path": "screens/03-sell/03-10.png",
+      "tap_path": "screens/03-sell/03-10-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Pay button at the bottom",
+      "tap_found": true
+    },
+    {
+      "id": "03-11",
+      "kind": "step",
+      "path": "screens/03-sell/03-11.png",
+      "tap_path": "screens/03-sell/03-11-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Cash button",
+      "tap_found": true
+    },
+    {
+      "id": "03-12",
+      "kind": "step",
+      "path": "screens/03-sell/03-12.png",
+      "tap_path": "screens/03-sell/03-12-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Exact button",
+      "tap_found": true
+    },
+    {
+      "id": "03-13",
+      "kind": "step",
+      "path": "screens/03-sell/03-13.png",
+      "tap_path": "screens/03-sell/03-13-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Complete sale button",
+      "tap_found": true
+    },
+    {
+      "id": "03-14",
+      "kind": "step",
+      "path": "screens/03-sell/03-14.png",
+      "tap_path": "screens/03-sell/03-14-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Payment received button",
+      "tap_found": true
+    },
+    {
+      "id": "03-15",
+      "kind": "step",
+      "path": "screens/03-sell/03-15.png",
+      "tap_path": "screens/03-sell/03-15-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Payment received button",
+      "tap_found": true
+    },
+    {
+      "id": "03-2",
+      "kind": "step",
+      "path": "screens/03-sell/03-2.png",
+      "tap_path": "screens/03-sell/03-2-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "a sock tile",
+      "tap_found": true
+    },
+    {
+      "id": "03-3",
+      "kind": "step",
+      "path": "screens/03-sell/03-3.png",
+      "tap_path": "screens/03-sell/03-3-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Ankle chip",
+      "tap_found": true
+    },
+    {
+      "id": "03-4",
+      "kind": "step",
+      "path": "screens/03-sell/03-4.png",
+      "tap_path": "screens/03-sell/03-4-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the Search name or SKU box",
+      "tap_found": true
+    },
+    {
+      "id": "03-5",
+      "kind": "step",
+      "path": "screens/03-sell/03-5.png",
+      "tap_path": "screens/03-sell/03-5-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Scan barcode button (scan icon)",
+      "tap_found": true
+    },
+    {
+      "id": "03-6",
+      "kind": "step",
+      "path": "screens/03-sell/03-6.png",
+      "tap_path": "screens/03-sell/03-6-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the greyed-out tile",
+      "tap_found": true
+    },
+    {
+      "id": "03-7",
+      "kind": "step",
+      "path": "screens/03-sell/03-7.png",
+      "tap_path": "screens/03-sell/03-7-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "View cart bar at the bottom",
+      "tap_found": true
+    },
+    {
+      "id": "03-8",
+      "kind": "step",
+      "path": "screens/03-sell/03-8.png",
+      "tap_path": "screens/03-sell/03-8-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Add discount button",
+      "tap_found": true
+    },
+    {
+      "id": "03-9",
+      "kind": "step",
+      "path": "screens/03-sell/03-9.png",
+      "tap_path": "screens/03-sell/03-9-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Xocks Card button",
+      "tap_found": true
+    },
+    {
+      "id": "04-1",
+      "kind": "step",
+      "path": "screens/04-void/04-1.png",
+      "tap_path": "screens/04-void/04-1-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Void button",
+      "tap_found": true
+    },
+    {
+      "id": "04-2",
+      "kind": "step",
+      "path": "screens/04-void/04-2.png",
+      "tap_path": "screens/04-void/04-2-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the sale row",
+      "tap_found": true
+    },
+    {
+      "id": "04-3",
+      "kind": "step",
+      "path": "screens/04-void/04-3.png",
+      "tap_path": "screens/04-void/04-3-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Wrong item rung up reason",
+      "tap_found": true
+    },
+    {
+      "id": "04-4",
+      "kind": "step",
+      "path": "screens/04-void/04-4.png",
+      "tap_path": "screens/04-void/04-4-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Void this sale button",
+      "tap_found": true
+    },
+    {
+      "id": "05-1",
+      "kind": "step",
+      "path": "screens/05-refill/05-1.png",
+      "tap_path": "screens/05-refill/05-1-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Refill button",
+      "tap_found": true
+    },
+    {
+      "id": "05-2",
+      "kind": "step",
+      "path": "screens/05-refill/05-2.png",
+      "tap_path": "screens/05-refill/05-2-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the first row",
+      "tap_found": true
+    },
+    {
+      "id": "05-3",
+      "kind": "step",
+      "path": "screens/05-refill/05-3.png",
+      "tap_path": "screens/05-refill/05-3-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the + button of the first row",
+      "tap_found": true
+    },
+    {
+      "id": "05-4",
+      "kind": "step",
+      "path": "screens/05-refill/05-4.png",
+      "tap_path": "screens/05-refill/05-4-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Send refill button at the bottom",
+      "tap_found": true
+    },
+    {
+      "id": "06-1",
+      "kind": "step",
+      "path": "screens/06-damaged-sock/06-1.png",
+      "tap_path": "screens/06-damaged-sock/06-1-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Damaged sock button",
+      "tap_found": true
+    },
+    {
+      "id": "06-2",
+      "kind": "step",
+      "path": "screens/06-damaged-sock/06-2.png",
+      "tap_path": "screens/06-damaged-sock/06-2-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "a sock tile",
+      "tap_found": true
+    },
+    {
+      "id": "06-3",
+      "kind": "step",
+      "path": "screens/06-damaged-sock/06-3.png",
+      "tap_path": "screens/06-damaged-sock/06-3-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the + button for quantity",
+      "tap_found": true
+    },
+    {
+      "id": "06-4",
+      "kind": "step",
+      "path": "screens/06-damaged-sock/06-4.png",
+      "tap_path": "screens/06-damaged-sock/06-4-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Other reason button",
+      "tap_found": true
+    },
+    {
+      "id": "06-5",
+      "kind": "step",
+      "path": "screens/06-damaged-sock/06-5.png",
+      "tap_path": "screens/06-damaged-sock/06-5-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Display (hanger) button",
+      "tap_found": true
+    },
+    {
+      "id": "06-6",
+      "kind": "step",
+      "path": "screens/06-damaged-sock/06-6.png",
+      "tap_path": "screens/06-damaged-sock/06-6-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Photo of the damaged sock box",
+      "tap_found": true
+    },
+    {
+      "id": "06-7",
+      "kind": "step",
+      "path": "screens/06-damaged-sock/06-7.png",
+      "tap_path": "screens/06-damaged-sock/06-7-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Write off button",
+      "tap_found": true
+    },
+    {
+      "id": "07-1",
+      "kind": "step",
+      "path": "screens/07-online-exchange/07-1.png",
+      "tap_path": "screens/07-online-exchange/07-1-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Online exchange button",
+      "tap_found": true
+    },
+    {
+      "id": "07-2",
+      "kind": "step",
+      "path": "screens/07-online-exchange/07-2.png",
+      "tap_path": "screens/07-online-exchange/07-2-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "a sock tile in the returned list",
+      "tap_found": true
+    },
+    {
+      "id": "07-3",
+      "kind": "step",
+      "path": "screens/07-online-exchange/07-3.png",
+      "tap_path": "screens/07-online-exchange/07-3-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "a sock tile in the given list",
+      "tap_found": true
+    },
+    {
+      "id": "07-4",
+      "kind": "step",
+      "path": "screens/07-online-exchange/07-4.png",
+      "tap_path": "screens/07-online-exchange/07-4-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Customer first name box",
+      "tap_found": true
+    },
+    {
+      "id": "07-5",
+      "kind": "step",
+      "path": "screens/07-online-exchange/07-5.png",
+      "tap_path": "screens/07-online-exchange/07-5-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Photo of the returned pair(s) box",
+      "tap_found": true
+    },
+    {
+      "id": "07-6",
+      "kind": "step",
+      "path": "screens/07-online-exchange/07-6.png",
+      "tap_path": "screens/07-online-exchange/07-6-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Record exchange button",
+      "tap_found": true
+    },
+    {
+      "id": "08-1",
+      "kind": "step",
+      "path": "screens/08-sync-list/08-1.png",
+      "tap_path": "screens/08-sync-list/08-1-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the Offline badge",
+      "tap_found": true
+    },
+    {
+      "id": "08-2",
+      "kind": "step",
+      "path": "screens/08-sync-list/08-2.png",
+      "tap_path": "screens/08-sync-list/08-2-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the '1 waiting' pill",
+      "tap_found": true
+    },
+    {
+      "id": "08-3",
+      "kind": "step",
+      "path": "screens/08-sync-list/08-3.png",
+      "tap_path": "screens/08-sync-list/08-3-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the red 'needs attention' pill",
+      "tap_found": true
+    },
+    {
+      "id": "08-4",
+      "kind": "step",
+      "path": "screens/08-sync-list/08-4.png",
+      "tap_path": "screens/08-sync-list/08-4-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Retry button on the item",
+      "tap_found": true
+    },
+    {
+      "id": "08-5",
+      "kind": "step",
+      "path": "screens/08-sync-list/08-5.png",
+      "tap_path": "screens/08-sync-list/08-5-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Remove button on the item",
+      "tap_found": true
+    },
+    {
+      "id": "08-6",
+      "kind": "step",
+      "path": "screens/08-sync-list/08-6.png",
+      "tap_path": "screens/08-sync-list/08-6-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Sync now button",
+      "tap_found": true
+    },
+    {
+      "id": "09-1",
+      "kind": "step",
+      "path": "screens/09-handover/09-1.png",
+      "tap_path": "screens/09-handover/09-1-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Handover button",
+      "tap_found": true
+    },
+    {
+      "id": "09-10",
+      "kind": "step",
+      "path": "screens/09-handover/09-10.png",
+      "tap_path": "screens/09-handover/09-10-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the code box",
+      "tap_found": true
+    },
+    {
+      "id": "09-11",
+      "kind": "step",
+      "path": "screens/09-handover/09-11.png",
+      "tap_path": "screens/09-handover/09-11-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "your own name tile",
+      "tap_found": true
+    },
+    {
+      "id": "09-12",
+      "kind": "step",
+      "path": "screens/09-handover/09-12.png",
+      "tap_path": "screens/09-handover/09-12-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "first count box",
+      "tap_found": true
+    },
+    {
+      "id": "09-13",
+      "kind": "step",
+      "path": "screens/09-handover/09-13.png",
+      "tap_path": "screens/09-handover/09-13-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Total cash (RM) box",
+      "tap_found": true
+    },
+    {
+      "id": "09-14",
+      "kind": "step",
+      "path": "screens/09-handover/09-14.png",
+      "tap_path": "screens/09-handover/09-14-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Send my count button",
+      "tap_found": true
+    },
+    {
+      "id": "09-15",
+      "kind": "step",
+      "path": "screens/09-handover/09-15.png",
+      "tap_path": "screens/09-handover/09-15-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Send my count button",
+      "tap_found": true
+    },
+    {
+      "id": "09-16",
+      "kind": "step",
+      "path": "screens/09-handover/09-16.png",
+      "tap_path": "screens/09-handover/09-16-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Go to the till button",
+      "tap_found": true
+    },
+    {
+      "id": "09-2",
+      "kind": "step",
+      "path": "screens/09-handover/09-2.png",
+      "tap_path": "screens/09-handover/09-2-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "first DISPLAY count box",
+      "tap_found": true
+    },
+    {
+      "id": "09-3",
+      "kind": "step",
+      "path": "screens/09-handover/09-3.png",
+      "tap_path": "screens/09-handover/09-3-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "+ button on the RM 10 row",
+      "tap_found": true
+    },
+    {
+      "id": "09-4",
+      "kind": "step",
+      "path": "screens/09-handover/09-4.png",
+      "tap_path": "screens/09-handover/09-4-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Card terminal settlement total box",
+      "tap_found": true
+    },
+    {
+      "id": "09-5",
+      "kind": "step",
+      "path": "screens/09-handover/09-5.png",
+      "tap_path": "screens/09-handover/09-5-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Stay as helper option",
+      "tap_found": true
+    },
+    {
+      "id": "09-6",
+      "kind": "step",
+      "path": "screens/09-handover/09-6.png",
+      "tap_path": "screens/09-handover/09-6-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Hand over: show the code button",
+      "tap_found": true
+    },
+    {
+      "id": "09-7",
+      "kind": "step",
+      "path": "screens/09-handover/09-7.png",
+      "tap_path": "screens/09-handover/09-7-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the 6-character short code",
+      "tap_found": true
+    },
+    {
+      "id": "09-8",
+      "kind": "step",
+      "path": "screens/09-handover/09-8.png",
+      "tap_path": "screens/09-handover/09-8-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Send my recount button",
+      "tap_found": true
+    },
+    {
+      "id": "09-9",
+      "kind": "step",
+      "path": "screens/09-handover/09-9.png",
+      "tap_path": "screens/09-handover/09-9-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Done button",
+      "tap_found": true
+    },
+    {
+      "id": "10-1",
+      "kind": "step",
+      "path": "screens/10-not-on-shift/10-1.png",
+      "tap_path": "screens/10-not-on-shift/10-1-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the warning banner",
+      "tap_found": true
+    },
+    {
+      "id": "10-2",
+      "kind": "step",
+      "path": "screens/10-not-on-shift/10-2.png",
+      "tap_path": "screens/10-not-on-shift/10-2-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "greyed Sell button",
+      "tap_found": true
+    },
+    {
+      "id": "10-3",
+      "kind": "step",
+      "path": "screens/10-not-on-shift/10-3.png",
+      "tap_path": "screens/10-not-on-shift/10-3-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Sync list button",
+      "tap_found": true
+    },
+    {
+      "id": "10-4",
+      "kind": "step",
+      "path": "screens/10-not-on-shift/10-4.png",
+      "tap_path": "screens/10-not-on-shift/10-4-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the warning banner",
+      "tap_found": true
+    },
+    {
+      "id": "11-1",
+      "kind": "step",
+      "path": "screens/11-end-of-day/11-1.png",
+      "tap_path": "screens/11-end-of-day/11-1-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "End of day button",
+      "tap_found": true
+    },
+    {
+      "id": "11-2",
+      "kind": "step",
+      "path": "screens/11-end-of-day/11-2.png",
+      "tap_path": "screens/11-end-of-day/11-2-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "first DISPLAY count box",
+      "tap_found": true
+    },
+    {
+      "id": "11-3",
+      "kind": "step",
+      "path": "screens/11-end-of-day/11-3.png",
+      "tap_path": "screens/11-end-of-day/11-3-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "first BACK count box",
+      "tap_found": true
+    },
+    {
+      "id": "11-4",
+      "kind": "step",
+      "path": "screens/11-end-of-day/11-4.png",
+      "tap_path": "screens/11-end-of-day/11-4-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "+ button on the RM 10 row",
+      "tap_found": true
+    },
+    {
+      "id": "11-5",
+      "kind": "step",
+      "path": "screens/11-end-of-day/11-5.png",
+      "tap_path": "screens/11-end-of-day/11-5-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Card terminal settlement total box",
+      "tap_found": true
+    },
+    {
+      "id": "11-6",
+      "kind": "step",
+      "path": "screens/11-end-of-day/11-6.png",
+      "tap_path": "screens/11-end-of-day/11-6-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Submit and close the day button",
+      "tap_found": true
+    },
+    {
+      "id": "11-7",
+      "kind": "step",
+      "path": "screens/11-end-of-day/11-7.png",
+      "tap_path": "screens/11-end-of-day/11-7-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Send on WhatsApp button",
+      "tap_found": true
+    },
+    {
+      "id": "11-8",
+      "kind": "step",
+      "path": "screens/11-end-of-day/11-8.png",
+      "tap_path": "screens/11-end-of-day/11-8-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Done button",
+      "tap_found": true
+    },
+    {
+      "id": "12-1",
+      "kind": "step",
+      "path": "screens/12-test-mode/12-1.png",
+      "tap_path": "screens/12-test-mode/12-1-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the orange TEST MODE banner",
+      "tap_found": true
+    },
+    {
+      "id": "12-2",
+      "kind": "step",
+      "path": "screens/12-test-mode/12-2.png",
+      "tap_path": "screens/12-test-mode/12-2-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the orange TEST MODE banner",
+      "tap_found": true
+    },
+    {
+      "id": "12-3",
+      "kind": "step",
+      "path": "screens/12-test-mode/12-3.png",
+      "tap_path": "screens/12-test-mode/12-3-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Send on WhatsApp button",
+      "tap_found": true
+    },
+    {
+      "id": "12-4",
+      "kind": "step",
+      "path": "screens/12-test-mode/12-4.png",
+      "tap_path": "screens/12-test-mode/12-4-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the orange TEST MODE banner",
+      "tap_found": true
+    }
+  ]
+}

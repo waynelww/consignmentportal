@@ -1,7 +1,7 @@
 'use client'
 
 // Hand over (the outgoing PT, on the till that owns the open shift):
-//   1. Count: DISPLAY (pre-filled with par, change it to the real count), cash by note and
+//   1. Count: DISPLAY (blank boxes; the par shows only as a grey hint), cash by note and
 //      coin, card total, and whether you stay on as a helper or log out after the handover.
 //   2. Share: a one-time QR and a 6-character code appear. The incoming PT opens the QR on
 //      their own phone (or types the code) and counts a few SKUs blind. Sales pause until
@@ -62,7 +62,8 @@ export function Handover({ state, shift, zones, online, started, onStarted, onBa
   const finishing = useRef(false)
   const groups = useMemo(() => groupByCategory(zones), [zones])
 
-  const displayOf = (z: PtZone) => display[z.product_id] ?? String(z.par)
+  // Blind count: DISPLAY starts empty. The par is only a grey hint, never a value.
+  const displayOf = (z: PtZone) => display[z.product_id] ?? ''
   const cashCounted = fromSen(breakdownSen(cash))
   const card = parseMoney(cardText)
   const countsReady = zones.length > 0 && zones.every((z) => parseCount(displayOf(z)) !== null)
@@ -205,13 +206,13 @@ export function Handover({ state, shift, zones, online, started, onStarted, onBa
               <button type="button" onClick={onOpenQueue} className="font-semibold underline">Open Sync list</button>
             </Banner>
           )}
-          <Banner tone="info">{shift.staff_name} counts. DISPLAY starts at the par on each hanger; change it to the real count.</Banner>
+          <Banner tone="info">{shift.staff_name} counts. Type the real count in every DISPLAY box. The grey "target" is a hint only.</Banner>
           {zones.length === 0 && <Banner tone="warn">No SKUs on the Central Market list. Ask an admin.</Banner>}
 
           {groups.map(([cat, list]) => (
             <QtyGroup key={cat || 'none'} title={categoryLabel(cat)}>
               {list.map((z) => (
-                <QtyRow key={z.product_id} item={z} value={displayOf(z)}
+                <QtyRow key={z.product_id} item={z} value={displayOf(z)} hint={`target ${z.par}`}
                   onChange={(v) => setDisplay((m) => ({ ...m, [z.product_id]: v }))} />
               ))}
             </QtyGroup>

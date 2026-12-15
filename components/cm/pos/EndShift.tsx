@@ -1,7 +1,7 @@
 'use client'
 
-// End of day (no incoming PT). Count of DISPLAY and BACK, cash and card. DISPLAY rows
-// start at the par (the hanger target, editable); BACK starts blank. No expected figure
+// End of day (no incoming PT). Count of DISPLAY and BACK, cash and card. Every count box
+// starts blank (blind count); the par shows only as a grey hint. No expected figure
 // and no stock number is shown. This screen can be queued offline. The handover with an
 // incoming PT is a separate screen.
 import { useMemo, useState } from 'react'
@@ -44,7 +44,8 @@ export function EndShift({ zones, qrToday, online, onBack, onSubmit, onResult, o
       .map(([cat, list]) => [cat, [...list].sort((a, b) => a.sku.localeCompare(b.sku))] as const)
   }, [zones])
 
-  const displayOf = (z: PtZone) => display[z.product_id] ?? String(z.par)
+  // Blind count: DISPLAY starts empty. The par is only a grey hint, never a value.
+  const displayOf = (z: PtZone) => display[z.product_id] ?? ''
   const displayDone = zones.filter((z) => parseCount(displayOf(z)) !== null).length
   const backDone = zones.filter((z) => parseCount(back[z.product_id] ?? '') !== null).length
   // Cash counted is the breakdown's total, exact to the sen (never rounded).
@@ -83,14 +84,14 @@ export function EndShift({ zones, qrToday, online, onBack, onSubmit, onResult, o
         {error && <Banner tone="bad">{error}</Banner>}
         {zones.length === 0 && <Banner tone="warn">No SKUs on the Central Market list. Ask an admin.</Banner>}
 
-        <p className="text-xs text-gray-500 px-1">Count what is actually there. DISPLAY starts at the par on the hanger; change it to the real count. BACK starts blank.</p>
+        <p className="text-xs text-gray-500 px-1">Count what is actually there. Type the real count in every box. The grey "target" is a hint only.</p>
 
         <h3 className="text-sm font-bold text-gray-900 px-1 pt-1">DISPLAY</h3>
         {groups.map(([cat, list]) => (
           <QtyGroup key={`d-${cat}`} title={categoryLabel(cat)}>
             {list.map((z) => (
               <QtyRow key={z.product_id} item={z}
-                value={displayOf(z)}
+                value={displayOf(z)} hint={`target ${z.par}`}
                 onChange={(v) => setDisplay((m) => ({ ...m, [z.product_id]: v }))} />
             ))}
           </QtyGroup>

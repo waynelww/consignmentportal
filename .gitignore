@@ -40,3 +40,6 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 scripts/e2e/.build/
+
+# Central Market guide pictures: copied from docs/guides/cm/screens by scripts/guides/sync-public.mjs
+/public/guides/cm/
