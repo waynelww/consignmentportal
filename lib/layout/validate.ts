@@ -80,6 +80,11 @@ export const LayoutContentSchema = z.object({
     part_id: z.string().min(1).max(64),
     qty: z.number().int().min(1, 'Extras need at least 1').max(9999),
   })).max(100).optional(),
+  // Checklist amounts. Only qty and reason come from the browser; the server stamps by and at.
+  pack_overrides: z.record(z.string().min(1).max(64), z.object({
+    qty: z.number().int().min(0, 'Bring at least 0').max(9999),
+    reason: z.string().trim().max(300),
+  })).optional(),
 })
 
 /**

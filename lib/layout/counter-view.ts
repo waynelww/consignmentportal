@@ -40,6 +40,9 @@ export const COUNTER = {
   boardTilt: -0.26,
   trayH: 0.03,
   trayD: 0.08,
+  /** Small patch board on the front-right of the top, when the Table's Patches option is on (on a tray). */
+  smallBoardW: 0.2,
+  smallBoardH: 0.14,
   /** Patch machine block on top. */
   machineW: 0.22,
   machineH: 0.2,
@@ -54,7 +57,7 @@ export const MAX_MACHINES_DRAWN = 4
 
 export type CounterKind =
   | 'wheel' | 'body' | 'divider' | 'shelf' | 'top' | 'wing' | 'clip' | 'hole'
-  | 'sticker' | 'patch_board' | 'patch_tray' | 'qr_post' | 'qr_sign' | 'machine'
+  | 'sticker' | 'patch_board' | 'patch_small' | 'patch_tray' | 'qr_post' | 'qr_sign' | 'machine'
 
 /**
  * One piece in the local frame. shape: box (unit box scaled), cyl (unit cylinder, axis
@@ -79,6 +82,8 @@ export interface CounterSpec {
   height: number
   /** Patch machines on top (0 = none; the toggle is off or the recipe has none). */
   machines: number
+  /** The Table's Patches option: a small patch board on the top. */
+  patches?: boolean
 }
 
 const box = (kind: CounterKind, x0: number, x1: number, y0: number, y1: number, z0: number, z1: number): CounterPrim => ({
@@ -155,6 +160,17 @@ export function counterPrims(spec: CounterSpec): CounterPrim[] {
     sx: C.signS, sy: C.signS, sz: 1, rotX: -0.2,
   })
 
+  // Patches option: a small patch board on the front-right of the top, on a tray, leaning back.
+  if (spec.patches) {
+    const cx = W - C.smallBoardW / 2 - 0.05
+    const cz = D * 0.7
+    out.push(box('patch_tray', cx - C.smallBoardW / 2, cx + C.smallBoardW / 2, H, H + C.trayH, cz - C.trayD / 2, cz + C.trayD / 2))
+    out.push({
+      kind: 'patch_small', shape: 'plane', x: cx, y: H + C.trayH + C.smallBoardH / 2, z: cz,
+      sx: C.smallBoardW, sy: C.smallBoardH, sz: 1, rotX: C.boardTilt,
+    })
+  }
+
   // Patch machines on the front half of the top, spread across the width.
   const n = Math.max(0, Math.min(MAX_MACHINES_DRAWN, Math.floor(spec.machines)))
   for (let i = 0; i < n; i++) {
@@ -228,7 +244,7 @@ export function buildCounters(args: {
       depth,
       height,
       machines,
-      prims: counterPrims({ width, depth, height, machines }),
+      prims: counterPrims({ width, depth, height, machines, patches: item.patches }),
       logoUrl: def.top_image_url || DEFAULT_COUNTER_LOGO,
     })
   }

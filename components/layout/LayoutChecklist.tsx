@@ -7,7 +7,7 @@
 // reloaded so progress and lines refresh. Times are Malaysia time.
 
 import { useEffect, useState } from 'react'
-import { AlertTriangle, Check, ChevronDown, ChevronUp, Download, Loader2, Printer } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, ChevronUp, Download, Loader2, Pencil, Printer } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
 import { PACK_STAGE_LABELS, type PackStage } from '@/lib/layout/pack'
@@ -15,8 +15,13 @@ import { PART_VARIANT_LABELS, type PartVariant } from '@/lib/layout/parts'
 import type { AdminLayoutView } from '@/lib/layout/view-types'
 import type { LineView, StageView } from '@/lib/layout/pack-server'
 import { checklistWhen, partsListCsv, postJson } from '@/lib/layout/checklist-format'
+import { clearPackOverride, reasonOk, setPackOverride } from '@/lib/layout/pack-overrides'
+import type { PackOverride } from '@/lib/layout/types'
 
-type Props = { view: AdminLayoutView; eventId: string; onChanged: () => void }
+type Props = { view: AdminLayoutView; eventId: string; onChanged: () => void; /** The Plan has unsaved changes: amounts can wait (a reload would drop them). */ planDirty?: boolean }
+
+/** What a line's amount display and editor need. Parts list rows and stage lines both have these fields. */
+type AmountLine = { part_id: string; name: string; needed: number; recipe: number; override: PackOverride | null; not_bringing: boolean }
 
 function download(name: string, text: string) {
   const blob = new Blob([text], { type: 'text/csv;charset=utf-8' })
@@ -34,7 +39,7 @@ function viaLabel(via: 'xcms' | 'share'): string {
   return via === 'share' ? 'Share link' : 'XCMS'
 }
 
-export function LayoutChecklist({ view, eventId, onChanged }: Props) {
+export function LayoutChecklist({ view, eventId, onChanged, planDirty = false }: Props) {
   const cl = view.checklist
   const list = view.parts_list
   const [error, setError] = useState<string | null>(null)
@@ -82,6 +87,33 @@ export function LayoutChecklist({ view, eventId, onChanged }: Props) {
     return write(`${stage}|${line.part_id}`, `/api/events/${eventId}/pack`, { stage, part_id: line.part_id, qty })
   }
 
+  /**
+   * Sets (qty) or resets (null) one line's checklist amount. It is saved as a normal layout version
+   * on the saved layout, so the history gets a "Checklist: …" line. Refused while the Plan has unsaved changes.
+   */
+  async function saveAmount(partId: string, qty: number | null, reason: string): Promise<boolean> {
+    if (planDirty) { setError('The Plan has unsaved changes. Save or discard them, then change the amount.'); return false }
+    const current = view.layout.content.pack_overrides
+    const pack_overrides = qty === null ? clearPackOverride(current, partId) : setPackOverride(current, partId, qty, reason)
+    setBusy(`amount|${partId}`)
+    setError(null)
+    const res = await fetch(`/api/events/${eventId}/layout`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base_version: view.layout.version, content: { ...view.layout.content, pack_overrides }, reason: reason.trim() || null }),
+    }).catch(() => null)
+    setBusy(null)
+    if (!res) { setError('Could not reach the server. Check the connection and reload.'); return false }
+    const body = (await res.json().catch(() => ({}))) as { error?: string }
+    if (!res.ok) {
+      setError(body.error ?? 'Could not save the amount.')
+      if (res.status === 409) onChanged()
+      return false
+    }
+    onChanged()
+    return true
+  }
+
   async function confirmLosses() {
     setLossBusy(true)
     setError(null)
@@ -93,6 +125,9 @@ export function LayoutChecklist({ view, eventId, onChanged }: Props) {
     onChanged()
   }
 
+  // Lines set to 0 ("Not bringing") are shown in the parts list only, never on a packing stage.
+  const packLines = cl.lines.filter((l) => !l.not_bringing)
+  const notBringing = cl.lines.filter((l) => l.not_bringing)
   const outLines = cl.lines.filter((l) => l.outstanding > 0)
   const outQty = cl.losses.outstanding_qty
   const warnings = [...list.warnings, ...cl.warnings]
@@ -170,7 +205,11 @@ export function LayoutChecklist({ view, eventId, onChanged }: Props) {
                     <span className="font-medium text-gray-900">{l.name}</span>{' '}
                     <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-gray-600">{PART_VARIANT_LABELS[l.size_variant as PartVariant]}</span>
                   </td>
-                  <td className="py-2 text-right font-semibold">{l.needed}</td>
+                  <td className="py-2 text-right font-semibold">
+                    <AmountNote line={l} />
+                    <AmountEditor line={l} disabled={planDirty || busy !== null} busy={busy === `amount|${l.part_id}`}
+                      onSave={(qty, why) => saveAmount(l.part_id, qty, why)} />
+                  </td>
                   <td className="py-2 text-right">{l.owned}</td>
                   <td className="py-2">
                     {l.short > 0
@@ -184,6 +223,12 @@ export function LayoutChecklist({ view, eventId, onChanged }: Props) {
           </table>
         )}
       </section>
+
+      {planDirty && (
+        <p className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900 print:hidden">
+          The Plan has unsaved changes. Save or discard them before you change an amount here.
+        </p>
+      )}
 
       {/* Stages */}
       <div className="grid gap-4 md:grid-cols-3">
@@ -200,12 +245,17 @@ export function LayoutChecklist({ view, eventId, onChanged }: Props) {
               ? 'Enter how many came back for each line. Missing = needed − returned.'
               : 'Tick a line when it is all done, or type a partial count (0 to needed). Tapping a ticked line unticks it.'}
           </p>
-          {cl.lines.length === 0 && <p className="py-4 text-center text-xs text-gray-400">No lines.</p>}
+          {packLines.length === 0 && <p className="py-4 text-center text-xs text-gray-400">No lines.</p>}
           <ul>
-            {cl.lines.map((line) => s.stage === 'packed_back'
-              ? <ReturnLine key={line.part_id} line={line} busy={busy === `${s.stage}|${line.part_id}`} disabled={busy !== null} onSave={(n) => setCount(s.stage, line, n)} />
-              : <TickLine key={line.part_id} stage={s.stage} line={line} busy={busy === `${s.stage}|${line.part_id}`} disabled={busy !== null} onSet={(n) => setCount(s.stage, line, n)} />)}
+            {packLines.map((line) => s.stage === 'packed_back'
+              ? <ReturnLine key={line.part_id} line={line} busy={busy === `${s.stage}|${line.part_id}`} disabled={busy !== null} onSave={(n) => setCount(s.stage, line, n)}
+                  amount={{ disabled: planDirty || busy !== null, busy: busy === `amount|${line.part_id}`, onSave: (qty, why) => saveAmount(line.part_id, qty, why) }} />
+              : <TickLine key={line.part_id} stage={s.stage} line={line} busy={busy === `${s.stage}|${line.part_id}`} disabled={busy !== null} onSet={(n) => setCount(s.stage, line, n)}
+                  amount={{ disabled: planDirty || busy !== null, busy: busy === `amount|${line.part_id}`, onSave: (qty, why) => saveAmount(line.part_id, qty, why) }} />)}
           </ul>
+          {notBringing.length > 0 && (
+            <p className="mt-2 text-[11px] text-gray-500">Not being brought for this event (left out of this stage): {notBringing.map((l) => l.name).join(', ')}.</p>
+          )}
         </section>
       ))}
 
@@ -371,7 +421,91 @@ function countNote(line: LineView, stage: PackStage): string {
   return `Partial: ${c.qty} by ${who} at ${when}${via}`
 }
 
-function TickLine({ stage, line, busy, disabled, onSet }: { stage: PackStage; line: LineView; busy: boolean; disabled: boolean; onSet: (qty: number) => void }) {
+/** The amount in words: "Needed 4", "Bring 3 of 4 · Edited" (the tag is in AmountEditor), or "Not bringing". */
+function AmountNote({ line }: { line: AmountLine }) {
+  if (line.not_bringing) return <span className="text-xs font-semibold text-gray-700">Not bringing (recipe {line.recipe})</span>
+  if (line.override) return <span className="text-xs font-semibold text-gray-900">Bring {line.needed} of {line.recipe}</span>
+  return <span className="text-xs text-gray-500">Needed {line.needed}</span>
+}
+
+/**
+ * The per-line amount control: an Edited tag (tap for who, when and why), Reset to recipe, and
+ * Edit amount, which opens a whole-number box (0 to the recipe amount) and a reason (3 letters at least).
+ */
+function AmountEditor({ line, disabled, busy, onSave }: { line: AmountLine; disabled: boolean; busy: boolean; onSave: (qty: number | null, reason: string) => Promise<boolean> }) {
+  const [open, setOpen] = useState(false)
+  const [details, setDetails] = useState(false)
+  const [qtyText, setQtyText] = useState(String(line.needed))
+  const [reasonText, setReasonText] = useState('')
+  const [bad, setBad] = useState<string | null>(null)
+
+  function openEditor() {
+    setQtyText(String(line.needed))
+    setReasonText('')
+    setBad(null)
+    setOpen(true)
+  }
+
+  async function save() {
+    const t = qtyText.trim()
+    const n = t === '' ? NaN : Number(t)
+    if (!Number.isInteger(n) || n < 0 || n > line.recipe) { setBad(`Enter a whole number from 0 to ${line.recipe}.`); return }
+    if (!reasonOk(reasonText)) { setBad('Say briefly why (at least 3 letters).'); return }
+    if (await onSave(n, reasonText.trim())) setOpen(false)
+  }
+
+  const ov = line.override
+  return (
+    <div className="mt-1 flex flex-col items-end gap-1 text-right">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {ov && (
+          <button type="button" onClick={() => setDetails((d) => !d)} aria-expanded={details}
+            className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">Edited</button>
+        )}
+        {ov && (
+          <button type="button" disabled={disabled} onClick={() => { void onSave(null, 'Reset to recipe') }}
+            className="text-[11px] font-semibold text-gray-700 underline-offset-2 hover:underline disabled:opacity-40">Reset to recipe</button>
+        )}
+        <button type="button" disabled={disabled} onClick={() => (open ? setOpen(false) : openEditor())}
+          className="flex items-center gap-1 text-[11px] font-semibold text-gray-700 underline-offset-2 hover:underline disabled:opacity-40">
+          {busy ? <Loader2 size={11} className="animate-spin" /> : <Pencil size={11} />} Edit amount
+        </button>
+      </div>
+      {ov && details && (
+        <p className="max-w-xs text-right text-[11px] text-gray-600">
+          {ov.reason}{ov.by ? ` · ${ov.by}` : ''}{ov.at ? ` · ${checklistWhen(ov.at)}` : ''}
+        </p>
+      )}
+      {open && (
+        <div className="w-full max-w-sm space-y-2 rounded-lg border border-gray-200 bg-gray-50 p-2 text-left">
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="text-[11px] font-semibold text-gray-700">Bring (0 to {line.recipe})
+              <input type="number" inputMode="numeric" min={0} max={line.recipe} value={qtyText} onChange={(e) => setQtyText(e.target.value)}
+                aria-label={`${line.name} bring amount`}
+                className="mt-1 block w-20 rounded-lg border border-gray-300 px-2 py-1.5 text-right text-sm font-normal" />
+            </label>
+            <label className="min-w-0 flex-1 text-[11px] font-semibold text-gray-700">Reason (at least 3 letters)
+              <input value={reasonText} onChange={(e) => setReasonText(e.target.value)} maxLength={200} placeholder="e.g. Smaller booth this time"
+                className="mt-1 block w-full rounded-lg border border-gray-300 px-2 py-1.5 text-sm font-normal" />
+            </label>
+          </div>
+          {bad && <p className="text-[11px] text-red-700">{bad}</p>}
+          <div className="flex justify-end gap-2">
+            <button type="button" disabled={busy} onClick={() => setOpen(false)} className="px-3 py-2 text-xs font-semibold text-gray-600">Cancel</button>
+            <button type="button" disabled={busy} onClick={save}
+              className="flex items-center gap-1.5 rounded-lg bg-[#0A0A0A] px-3 py-2 text-xs font-semibold text-[#FFD700] disabled:opacity-40">
+              {busy && <Loader2 size={12} className="animate-spin" />} Save amount
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+type AmountProps = { disabled: boolean; busy: boolean; onSave: (qty: number | null, reason: string) => Promise<boolean> }
+
+function TickLine({ stage, line, busy, disabled, onSet, amount }: { stage: PackStage; line: LineView; busy: boolean; disabled: boolean; onSet: (qty: number) => void; amount: AmountProps }) {
   const qty = line.counts[stage]?.qty ?? 0
   const done = qty >= line.needed
   return (
@@ -380,8 +514,9 @@ function TickLine({ stage, line, busy, disabled, onSet }: { stage: PackStage; li
         <p className="text-sm font-medium text-gray-900">
           {line.name} <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-gray-600">{PART_VARIANT_LABELS[line.size_variant as PartVariant]}</span>
         </p>
-        <p className="text-xs text-gray-500">Needed {line.needed}</p>
+        <p><AmountNote line={line} /></p>
         <p className="text-[11px] text-gray-600">{countNote(line, stage)}</p>
+        <AmountEditor line={line} disabled={amount.disabled} busy={amount.busy} onSave={amount.onSave} />
       </div>
       <div className="flex items-center gap-2">
         <button type="button" disabled={disabled} aria-pressed={done} onClick={() => onSet(done ? 0 : line.needed)}
@@ -396,7 +531,7 @@ function TickLine({ stage, line, busy, disabled, onSet }: { stage: PackStage; li
   )
 }
 
-function ReturnLine({ line, busy, disabled, onSave }: { line: LineView; busy: boolean; disabled: boolean; onSave: (qty: number) => void }) {
+function ReturnLine({ line, busy, disabled, onSave, amount }: { line: LineView; busy: boolean; disabled: boolean; onSave: (qty: number) => void; amount: AmountProps }) {
   const c = line.counts.packed_back
   const returned = c?.qty ?? 0
   const missing = line.missing
@@ -407,7 +542,8 @@ function ReturnLine({ line, busy, disabled, onSave }: { line: LineView; busy: bo
           {line.name} <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-gray-600">{PART_VARIANT_LABELS[line.size_variant as PartVariant]}</span>
           {line.kind === 'consumable' && <span className="ml-1 rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-semibold text-orange-900" title="Used up at events. A short return is never a loss.">Used up at events</span>}
         </p>
-        <p className="text-xs text-gray-500">Needed {line.needed}</p>
+        <p><AmountNote line={line} /></p>
+        <AmountEditor line={line} disabled={amount.disabled} busy={amount.busy} onSave={amount.onSave} />
         {line.kind === 'consumable'
           ? (c ? <p className="text-xs text-gray-600">{Math.max(0, line.needed - c.qty)} used up (not a loss)</p> : <p className="text-xs text-gray-400">Count what is left back. Not a loss.</p>)
           : (

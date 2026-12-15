@@ -178,6 +178,20 @@ export interface LayoutContent {
   hook_type?: HookType
   /** Parts not tied to a fixture. Missing = none. */
   extras?: LayoutExtra[]
+  /**
+   * Checklist amounts for this event, by part id: "Bring N" instead of the recipe amount.
+   * Missing = every line uses its recipe amount. Saved as a normal layout version (see pack-overrides.ts).
+   */
+  pack_overrides?: Record<string, PackOverride>
+}
+
+/** One checklist amount override. qty 0 = not bringing (the line is hidden from the packing stages). */
+export interface PackOverride {
+  qty: number
+  reason: string
+  /** Who set it and when (stamped by the server on save; null on a client draft). */
+  by: string | null
+  at: string | null
 }
 
 export const DEFAULT_LAYOUT_CONTENT: LayoutContent = {

@@ -2,7 +2,7 @@
 // for the history log. Pure. Fixtures and colours are matched by their ids,
 // so a moved or renamed fixture is "moved", never "removed and added".
 
-import type { LayoutContent, LayoutExtra, PlacedFixture, HookType, HooksPerBoard } from './types'
+import type { LayoutContent, LayoutExtra, PackOverride, PlacedFixture, HookType, HooksPerBoard } from './types'
 import { HOOK_TYPE_LABELS, PRODUCT_TYPE_LABELS, type LayoutProductType } from './types'
 import { layoutHooks } from './hooks'
 import { boardLabel } from './boards'
@@ -14,6 +14,8 @@ export interface DiffNames {
   partName?: (partId: string) => string
   /** Pairs one hook holds for this colour on this rack (for "(30 pairs)"). Optional. */
   pairsPerHook?: (productId: string, item: PlacedFixture) => number
+  /** Recipe amount of a part on this layout (for "Checklist: X 4 → 3"). Optional. */
+  partRecipe?: (partId: string) => number | undefined
 }
 
 const fmt = (n: number) => (Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2))))
@@ -80,7 +82,7 @@ function fixtureLines(prev: PlacedFixture, next: PlacedFixture, names: DiffNames
     }
   }
   if (prev.patches !== next.patches) {
-    out.push(`${name}: patches ${next.patches ? 'on' : 'off'}`)
+    out.push(`${copyLabel}: patches ${next.patches ? 'on' : 'off'}`)
   }
   const prevPatchMachines = prev.bring_patch_machines !== false
   const nextPatchMachines = next.bring_patch_machines !== false
@@ -121,6 +123,32 @@ function extrasLines(prev: LayoutExtra[], next: LayoutExtra[], names: DiffNames)
   }
   for (const x of prev) {
     if (!after.has(x.part_id)) out.push(`Extra removed: ${label(x.part_id)}`)
+  }
+  return out
+}
+
+/**
+ * Checklist amount changes, e.g. "Checklist: Pegboard panel – regular 4 → 3 (reason)".
+ * A reset reads "Checklist: Pegboard panel – regular 3 → 4 (reset to recipe)".
+ */
+function packOverrideLines(prev: Record<string, PackOverride>, next: Record<string, PackOverride>, names: DiffNames): string[] {
+  const out: string[] = []
+  const keys = [...new Set([...Object.keys(prev), ...Object.keys(next)])]
+  for (const key of keys) {
+    const before = prev[key]
+    const after = next[key]
+    const label = names.partName?.(key) ?? 'a part'
+    const recipe = names.partRecipe?.(key)
+    if (before && !after) {
+      out.push(recipe === undefined
+        ? `Checklist: ${label} reset to recipe`
+        : `Checklist: ${label} ${before.qty} → ${recipe} (reset to recipe)`)
+    } else if (!before && after) {
+      out.push(`Checklist: ${label} ${recipe ?? 'recipe'} → ${after.qty} (${after.reason})`)
+    } else if (before && after) {
+      if (before.qty !== after.qty) out.push(`Checklist: ${label} ${before.qty} → ${after.qty} (${after.reason})`)
+      else if (before.reason !== after.reason) out.push(`Checklist: ${label} ${after.qty} (reason: ${after.reason})`)
+    }
   }
   return out
 }
@@ -184,6 +212,7 @@ export function diffLayout(prev: LayoutContent | null, next: LayoutContent, name
   }
 
   out.push(...extrasLines(base.extras ?? [], next.extras ?? [], names))
+  out.push(...packOverrideLines(base.pack_overrides ?? {}, next.pack_overrides ?? {}, names))
 
   return out
 }

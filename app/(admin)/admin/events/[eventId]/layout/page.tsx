@@ -103,7 +103,7 @@ export default function EventLayoutPage() {
         />
       )}
       {tab === 'outputs' && <LayoutOutputs view={view} />}
-      {tab === 'checklist' && <LayoutChecklist view={view} eventId={eventId} onChanged={load} />}
+      {tab === 'checklist' && <LayoutChecklist view={view} eventId={eventId} onChanged={load} planDirty={planDirty} />}
       {tab === 'history' && <LayoutHistory view={view} eventId={eventId} onChanged={load} />}
     </div>
   )
