@@ -4,6 +4,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { transferStock } from '@/lib/inventory/transfer-stock'
 import { reasons } from '@/lib/events/stock-ledger'
 import { isPatchSku } from '@/lib/pos/catalog'
+import { testStockMoveError } from '@/lib/events/test-events'
 
 const MoveSchema = z.object({
   items: z.array(z.object({
@@ -48,7 +49,7 @@ export async function moveEventStock(
 
   const svc = await createServiceClient()
 
-  const { data: event } = await svc.from('events').select('id, name, status, stock_location_id').eq('id', eventId).single()
+  const { data: event } = await svc.from('events').select('id, name, status, stock_location_id, is_test').eq('id', eventId).single()
   if (!event || !event.stock_location_id) return Response.json({ error: 'Event not found' }, { status: 404 })
   if (event.status !== 'active') return Response.json({ error: 'Event is closed — stock can no longer be changed' }, { status: 400 })
 
@@ -64,11 +65,19 @@ export async function moveEventStock(
       failures.push(`${skuOf.get(productId)}: patches have no event stock, they are always on the POS`)
       continue
     }
+    const move = {
+      fromLocationId: mode === 'add' ? null : event.stock_location_id,
+      toLocationId: mode === 'add' ? event.stock_location_id : null,
+    }
+    // Test event: its stock only goes in from nowhere and out to nowhere (own location).
+    // Office and real locations are never named. Refused here, before any write.
+    const guard = event.is_test ? testStockMoveError(move, event.stock_location_id) : null
+    if (guard) { failures.push(`${skuOf.get(productId) ?? productId}: ${guard}`); continue }
     const result = await transferStock({
       productId,
       quantity,
-      fromLocationId: mode === 'add' ? null : event.stock_location_id,
-      toLocationId: mode === 'add' ? event.stock_location_id : null,
+      fromLocationId: move.fromLocationId,
+      toLocationId: move.toLocationId,
       reason: mode === 'add' ? reasons.added(event.name) : reasons.removed(event.name),
       createdBy: user.id,
     })

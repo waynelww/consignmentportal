@@ -22,11 +22,13 @@ export async function GET(
 
   const { data: event } = await supabase
     .from('events')
-    .select('shopify_location_id, start_date, end_date, stock_location_id')
+    .select('shopify_location_id, start_date, end_date, stock_location_id, is_test')
     .eq('id', eventId)
     .single()
 
   if (!event || !event.stock_location_id) return Response.json({ error: 'Event not found' }, { status: 404 })
+  // Test events never read Shopify (events.is_test).
+  if (event.is_test) return Response.json({ error: 'Test event: nothing is read from Shopify' }, { status: 400 })
   if (!event.shopify_location_id) {
     return Response.json({ error: 'This event has no Shopify location attached — enter sold quantities manually' }, { status: 400 })
   }

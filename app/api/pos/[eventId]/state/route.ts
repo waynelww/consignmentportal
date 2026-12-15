@@ -21,7 +21,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     .filter((r) => r.pos_staff).map((r) => ({ id: r.pos_staff!.id, name: r.pos_staff!.name }))
   return Response.json({
     closed: false,
-    event: { id: event.id, name: event.name, start_date: event.start_date, end_date: event.end_date },
+    event: { id: event.id, name: event.name, start_date: event.start_date, end_date: event.end_date, is_test: event.is_test },
     today: todayMYT(),
     selling: { open: sellingOpen(event.start_date, todayMYT()), opens_on: event.start_date },
     staff: people,

@@ -87,6 +87,7 @@ export default function EventPosPage() {
 
   const [phase, setPhase] = useState<Phase>('loading')
   const [eventName, setEventName] = useState('')
+  const [isTest, setIsTest] = useState(false)
   const [staff, setStaff] = useState<Staff[]>([])
   const [me, setMe] = useState<Staff | null>(null)
   const [picked, setPicked] = useState<Staff | null>(null)
@@ -115,6 +116,7 @@ export default function EventPosPage() {
     if (r.status === 404) { setPhase('notfound'); return }
     if (!r.ok) { setPhase('notfound'); toast.error(r.body.error ?? 'Could not load'); return }
     setEventName(r.body.event?.name ?? '')
+    setIsTest(!!(r.body.event as { is_test?: boolean } | undefined)?.is_test)
     setSelling(r.body.selling ?? null)
     if (r.body.closed) { setPhase('closed'); return }
     setStaff(r.body.staff ?? [])
@@ -200,6 +202,7 @@ export default function EventPosPage() {
 
   if (phase === 'who') return (
     <div className="min-h-[100dvh] bg-white px-4 pt-10 pb-8">
+      {isTest && <div className="bg-red-600 text-white text-xs font-semibold text-center py-1.5">Test event &middot; sales don&apos;t count</div>}
       <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide text-center">{eventName}</p>
       <h1 className="text-2xl font-bold text-gray-900 text-center mt-1 mb-6">Who&apos;s selling?</h1>
       {staff.length === 0 ? (
@@ -236,6 +239,7 @@ export default function EventPosPage() {
   // ── Sell ──────────────────────────────────────────────────────────────
   return (
     <div className="min-h-[100dvh] bg-gray-100 pb-28">
+      {isTest && <div className="bg-red-600 text-white text-xs font-semibold text-center py-1.5">Test event &middot; sales don&apos;t count</div>}
       {/* Header */}
       <div className="sticky top-0 z-20 bg-white border-b border-gray-200">
         <div className="flex items-center justify-between px-3 pt-3 pb-2 gap-2">

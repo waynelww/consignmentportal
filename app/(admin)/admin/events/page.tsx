@@ -19,12 +19,15 @@ interface EventRow {
   status: 'active' | 'closed'
   sku_count: number
   total_taken: number
+  is_test: boolean
 }
 
 export default function EventsPage() {
   const [events, setEvents] = useState<EventRow[]>([])
   const [loading, setLoading] = useState(true)
   const [tab, setTab] = useState<'active' | 'closed' | 'all'>('active')
+  const [hideTest, setHideTest] = useState(true)
+  const [isTest, setIsTest] = useState(false)
 
   const [createModal, setCreateModal] = useState(false)
   const [name, setName] = useState('')
@@ -66,6 +69,7 @@ export default function EventsPage() {
   useEffect(() => { fetchEvents() }, [fetchEvents])
 
   function openCreate() {
+    setIsTest(false)
     setCreateModal(true)
     setName(''); setLocation(''); setStartDate(''); setEndDate(''); setNotes(''); setShopifyLocationId('')
     setLoadingLocations(true)
@@ -80,7 +84,8 @@ export default function EventsPage() {
     if (!name.trim() || !startDate) { toast.error('Name and start date are required'); return }
     setSubmitting(true)
     try {
-      const chosenLocation = shopifyLocations.find((l) => l.id === shopifyLocationId)
+      // A test event never gets a Shopify location (it never talks to Shopify).
+      const chosenLocation = isTest ? undefined : shopifyLocations.find((l) => l.id === shopifyLocationId)
       const res = await fetch('/api/events', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -92,6 +97,7 @@ export default function EventsPage() {
           start_date: startDate,
           end_date: endDate || null,
           notes: notes.trim() || null,
+          is_test: isTest,
         }),
       })
       const body = await res.json().catch(() => ({}))
@@ -104,7 +110,9 @@ export default function EventsPage() {
     }
   }
 
-  const filtered = events.filter((e) => tab === 'all' ? true : e.status === tab)
+  const filtered = events
+    .filter((e) => tab === 'all' ? true : e.status === tab)
+    .filter((e) => !(hideTest && e.is_test))
 
   return (
     <div className="space-y-6">
@@ -126,6 +134,10 @@ export default function EventsPage() {
         </div>
       </div>
 
+      <label className="flex items-center gap-2 text-sm text-gray-600">
+        <input type="checkbox" checked={hideTest} onChange={(e) => setHideTest(e.target.checked)} />
+        Hide test events
+      </label>
       <div className="flex gap-2">
         {(['active', 'closed', 'all'] as const).map((t) => (
           <button key={t} onClick={() => setTab(t)}
@@ -161,6 +173,9 @@ export default function EventsPage() {
                     )}>
                       {e.status}
                     </span>
+                    {e.is_test && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-red-600 text-white">TEST</span>
+                    )}
                   </div>
                   <div className="flex items-center gap-3 mt-1 text-xs text-gray-400">
                     <span>{formatMYDate(e.start_date)}{e.end_date ? ` – ${formatMYDate(e.end_date)}` : ''}</span>
@@ -263,12 +278,19 @@ export default function EventsPage() {
                 <label className="text-xs font-medium text-gray-600 block mb-1">
                   Shopify POS Location <span className="text-gray-400 font-normal">(for automatic sold-vs-returned tally)</span>
                 </label>
-                <select value={shopifyLocationId} onChange={(e) => setShopifyLocationId(e.target.value)} disabled={loadingLocations}
+                <select value={shopifyLocationId} onChange={(e) => setShopifyLocationId(e.target.value)} disabled={loadingLocations || isTest}
                   className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFD700] disabled:opacity-50">
                   <option value="">{loadingLocations ? 'Loading…' : 'None — I\'ll enter sold quantities manually'}</option>
                   {shopifyLocations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
                 </select>
               </div>
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" checked={isTest} onChange={(e) => setIsTest(e.target.checked)} className="mt-0.5" />
+                <span>
+                  <span className="font-medium text-gray-900">Test event</span>
+                  <span className="block text-xs text-gray-500">Works like a real event but never counts in history, reports or targets.</span>
+                </span>
+              </label>
               <div>
                 <label className="text-xs font-medium text-gray-600 block mb-1">Notes</label>
                 <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)}

@@ -10,15 +10,17 @@ const fmt = (n: number) => 'RM' + Math.round(n).toLocaleString('en-US')
 export function SimilarEventsCard({ eventId }: { eventId: string }) {
   const [view, setView] = useState<View | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [testEvent, setTestEvent] = useState(false)
 
   useEffect(() => {
     fetch(`/api/event-history/similar?eventId=${eventId}`)
       .then(async (r) => (r.ok ? r.json() : Promise.reject(new Error((await r.json().catch(() => ({}))).error ?? 'Failed'))))
-      .then((j: { view: View }) => setView(j.view))
+      .then((j: { view: View | null; test_event?: boolean }) => { setTestEvent(!!j.test_event); setView(j.view) })
       .catch((e: Error) => setError(e.message))
   }, [eventId])
 
   if (error) return <div className="bg-white border border-gray-200 rounded-xl p-5 text-sm text-red-600">Similar events: {error}</div>
+  if (testEvent) return <div className="bg-white border border-gray-200 rounded-xl p-5 text-sm text-gray-500">Test event: not compared with past events.</div>
   if (!view) return <div className="bg-white border border-gray-200 rounded-xl p-5 text-sm text-gray-500">Checking past events…</div>
   if (view.empty) return (
     <div className="bg-white border border-gray-200 rounded-xl p-5"><h3 className="text-sm font-semibold">Similar past events</h3>

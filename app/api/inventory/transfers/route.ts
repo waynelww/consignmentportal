@@ -34,5 +34,10 @@ export async function GET(request: NextRequest) {
   const { data, error } = await query
   if (error) return Response.json({ error: error.message }, { status: 500 })
 
-  return Response.json({ transfers: data ?? [] })
+  // Moves in or out of a test event's own location are not stock history (events.is_test).
+  const { data: testEv } = await supabase.from('events').select('stock_location_id').eq('is_test', true)
+  const testLocs = new Set((testEv ?? []).map((e) => e.stock_location_id as string).filter(Boolean))
+  const transfers = (data ?? []).filter((t) => !testLocs.has(t.from_location_id as string) && !testLocs.has(t.to_location_id as string))
+
+  return Response.json({ transfers })
 }

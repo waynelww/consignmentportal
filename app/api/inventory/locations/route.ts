@@ -17,16 +17,20 @@ export async function GET() {
 
   const { data, error } = await supabase
     .from('stock_locations')
-    .select('id, name, type, event_id, events:event_id(status)')
+    .select('id, name, type, event_id, events:event_id(status, is_test)')
     .eq('is_active', true)
     .order('type')
 
   if (error) return Response.json({ error: error.message }, { status: 500 })
 
   // Only surface event locations while their event is still active —
-  // a closed event shouldn't appear as a transfer destination.
+  // a closed event shouldn't appear as a transfer destination. Test events
+  // never take part in a transfer: a move into or out of one would be a real move.
   const locations = (data ?? [])
-    .filter((l) => l.type !== 'event' || (l.events as unknown as { status: string } | null)?.status === 'active')
+    .filter((l) => l.type !== 'event' || (() => {
+      const ev = l.events as unknown as { status: string; is_test: boolean } | null
+      return ev?.status === 'active' && !ev.is_test
+    })())
     .map((l) => ({ id: l.id, name: l.name, type: l.type }))
 
   return Response.json({ locations })
