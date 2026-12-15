@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import type { CmScreen, CmState, LastResult } from '@/lib/cm/client-types'
 import { Banner, rm, timeLabel } from './ui'
 import { OnlineBadge } from './OnlineBadge'
+import { HelpButton } from '@/components/cm/guide/Guide'
 import { shiftRole } from '@/lib/cm/shift-role'
 
 interface TodayFigures { sales_count: number; total: number; cash: number; card: number; qr: number; voided_count: number }
@@ -50,6 +51,7 @@ export function Home({ name, state, today, online, waiting, attention, needSignI
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <OnlineBadge online={online} />
+          <HelpButton />
           {(waiting > 0 || attention > 0 || needSignIn) && (
             <button onClick={onOpenQueue} className={cn('h-7 px-2.5 rounded-full text-xs font-semibold',
               attention > 0 ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800')}>

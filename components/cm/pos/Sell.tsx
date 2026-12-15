@@ -18,6 +18,7 @@ import type { CmCatalog, CmCartLine, CmPayment, PtTile } from '@/lib/cm/client-t
 import type { Outcome } from './useCmSession'
 import { PaymentSheet, type PaySummary } from './Payment'
 import BarcodeScanner, { primeScannerAudio } from '@/components/scanner/BarcodeScanner'
+import { HelpButton } from '@/components/cm/guide/Guide'
 import { FullScreen, Sheet, Stepper, TilePhoto, Banner, rm, splitName } from './ui'
 
 export { EMPTY_CART, type CartState }
@@ -186,6 +187,7 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
           <button onClick={() => { primeScannerAudio(); setScanning(true) }} className="h-10 w-11 shrink-0 rounded-lg bg-gray-100 active:bg-gray-200 flex items-center justify-center" aria-label="Scan barcode">
             <ScanLine className="w-5 h-5 text-gray-700" />
           </button>
+          <HelpButton />
         </div>
         <div className="flex gap-2 overflow-x-auto px-3 pb-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {CHIPS.map((c) => (

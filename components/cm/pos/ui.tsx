@@ -6,6 +6,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { ChevronLeft, Delete, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { formatRm } from '@/lib/cm/money'
+import { HelpButton } from '@/components/cm/guide/Guide'
 
 export const rm = formatRm
 
@@ -56,7 +57,12 @@ export const timeLabel = (iso: string | number) =>
   new Date(iso).toLocaleTimeString('en-MY', { timeZone: 'Asia/Kuala_Lumpur', hour: 'numeric', minute: '2-digit' })
 
 export function Centered({ children }: { children: ReactNode }) {
-  return <div className="min-h-[100dvh] bg-white flex items-center justify-center px-6 text-center"><div>{children}</div></div>
+  return (
+    <div className="min-h-[100dvh] bg-white flex flex-col">
+      <div className="flex justify-end px-3 pt-2 h-14"><HelpButton /></div>
+      <div className="flex-1 flex items-center justify-center px-6 text-center"><div>{children}</div></div>
+    </div>
+  )
 }
 
 export function Banner({ tone, children }: { tone: 'info' | 'warn' | 'bad' | 'ok'; children: ReactNode }) {
@@ -88,7 +94,7 @@ export function FullScreen({ title, onBack, right, children }: { title: string; 
       <div className="sticky top-0 z-10 bg-white border-b border-gray-200 h-14 flex items-center justify-between px-2">
         <button onClick={onBack} className="flex items-center gap-0.5 text-[#008060] font-medium px-2 h-10"><ChevronLeft className="w-5 h-5" /> Back</button>
         <h2 className="text-base font-semibold text-gray-900 truncate px-2">{title}</h2>
-        <div className="min-w-[64px] flex justify-end">{right}</div>
+        <div className="min-w-[64px] flex items-center justify-end gap-1">{right}<HelpButton /></div>
       </div>
       {children}
     </div>
@@ -218,7 +224,10 @@ export function PinKeypad({ name, subtitle, onBack, onComplete }: {
   const press = (k: string) => { if (busy) return; setError(null); setPin((p) => (p.length < 4 ? p + k : p)) }
   return (
     <div className="min-h-[100dvh] bg-white flex flex-col px-6 pt-4 pb-8">
-      <button onClick={onBack} className="self-start flex items-center gap-0.5 text-[#008060] font-medium h-10"><ChevronLeft className="w-5 h-5" /> Back</button>
+      <div className="flex items-center justify-between h-10">
+        <button onClick={onBack} className="flex items-center gap-0.5 text-[#008060] font-medium h-10"><ChevronLeft className="w-5 h-5" /> Back</button>
+        <HelpButton />
+      </div>
       <div className="flex-1 flex flex-col items-center justify-center">
         <span className="w-14 h-14 rounded-full bg-[#008060] text-white text-xl font-bold flex items-center justify-center">{name.slice(0, 1).toUpperCase()}</span>
         <p className="mt-3 text-lg font-semibold text-gray-900">{name}</p>

@@ -4,6 +4,7 @@
 import { useCallback, useState } from 'react'
 import type { CmStaff } from '@/lib/cm/client-types'
 import { Banner, PinKeypad } from './ui'
+import { HelpButton } from '@/components/cm/guide/Guide'
 
 export function Login({ staff, online, waiting, attention, needSignIn, onSignIn, onOpenQueue, onTakeOver }: {
   staff: CmStaff[]
@@ -27,8 +28,9 @@ export function Login({ staff, online, waiting, attention, needSignIn, onSignIn,
   }
 
   return (
-    <div className="min-h-[100dvh] bg-white px-4 pt-10 pb-8">
-      <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide text-center">Central Market</p>
+    <div className="min-h-[100dvh] bg-white px-4 pt-2 pb-8">
+      <div className="flex justify-end h-10"><HelpButton /></div>
+      <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide text-center mt-6">Central Market</p>
       <h1 className="text-2xl font-bold text-gray-900 text-center mt-1 mb-6">Who&apos;s selling?</h1>
 
       <div className="space-y-2 mb-4">

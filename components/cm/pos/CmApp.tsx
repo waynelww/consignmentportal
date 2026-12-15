@@ -20,6 +20,9 @@ import { Exchange } from './Exchange'
 import { Result } from './Result'
 import { QueueSheet } from './QueueSheet'
 import { Banner, Centered, PhotoContext, TestBanner, TestModeContext } from './ui'
+import { GuideProvider } from '@/components/cm/guide/Guide'
+import { topicForScreen, type CmGuideScreen } from '@/lib/cm/guide/content'
+import { shiftRole } from '@/lib/cm/shift-role'
 
 export function CmApp({ handoverToken }: { handoverToken?: string } = {}) {
   const s = useCmSession()
@@ -33,8 +36,24 @@ export function CmApp({ handoverToken }: { handoverToken?: string } = {}) {
   const [codeEntry, setCodeEntry] = useState(false)
   // A handover this phone started. Kept here, so leaving the screen does not lose the code.
   const [handover, setHandover] = useState<LocalHandover | null>(null)
+  // Bumped on each sign-in: the guide shows its first-time walkthrough once per phone.
+  const [walkKey, setWalkKey] = useState(0)
 
-  if (!s.booted) return <Centered><p className="text-sm text-gray-400">Loading…</p></Centered>
+  // The guide topic for the screen on show: the Help button opens its steps.
+  const guideScreen: CmGuideScreen | null = !s.me
+    ? (pending || codeEntry ? 'handover-in' : 'login')
+    : screen === 'home'
+      ? (shiftRole(s.state?.open_shift ?? null, s.state?.staff.id ?? null) === 'not_on_shift' ? 'not-on-shift' : 'home')
+      : screen
+  const guideTopic = guideScreen ? topicForScreen(guideScreen) : null
+
+  if (!s.booted) {
+    return (
+      <GuideProvider screenTopic={null} testBanner={false}>
+        <Centered><p className="text-sm text-gray-400">Loading…</p></Centered>
+      </GuideProvider>
+    )
+  }
 
   const home = () => setScreen('home')
   const catalog = s.catalog
@@ -214,6 +233,7 @@ export function CmApp({ handoverToken }: { handoverToken?: string } = {}) {
   const handoverBanner = handover && s.me && screen !== 'handover' && screen !== 'result'
 
   return (
+    <GuideProvider screenTopic={guideTopic} testBanner={testMode} autoKey={walkKey}>
     <PhotoContext.Provider value={s.photos}>
       <TestModeContext.Provider value={testMode}>
         {testMode && <TestBanner />}
@@ -257,7 +277,10 @@ export function CmApp({ handoverToken }: { handoverToken?: string } = {}) {
               needSignIn={s.needSignIn}
               onSignIn={async (staffId, pin) => {
                 const err = await s.signIn(staffId, pin)
-                if (!err) setScreen('home')
+                if (!err) {
+                  setScreen('home')
+                  setWalkKey((k) => k + 1)
+                }
                 return err
               }}
               onOpenQueue={() => setQueueOpen(true)}
@@ -279,6 +302,7 @@ export function CmApp({ handoverToken }: { handoverToken?: string } = {}) {
         )}
       </TestModeContext.Provider>
     </PhotoContext.Provider>
+    </GuideProvider>
   )
 }
 
