@@ -103,13 +103,16 @@ export function toggleRackColour(
 
 export interface PanelChange {
   item: PlacedFixture
-  /** Hooks taken off the rack's colours so they fit the new panel count. 0 when nothing had to go. */
+  /** Hooks taken off the rack's colours so they fit the new stock count. 0 when nothing had to go. */
   trimmed: number
+  /** Colours pinned to a board that is no longer on the rack: they moved to Any board. */
+  movedPins: string[]
 }
 
 /**
- * Sets a pegboard rack to 3 or 4 panels (only for a recipe with 4 panels). Hooks that no longer fit
- * are trimmed from the colour with the most hooks first (trimToFit). Missing `panels` means the recipe's 4.
+ * Sets a pegboard rack's stock panels (3 or 4, only for a recipe with 4 panels). Hooks that no longer fit
+ * are trimmed from the colour with the most hooks first (trimToFit). A colour pinned to a board that the
+ * stock no longer covers (Board 4 with 3 stock panels) moves to Any board. Missing `panels` = the recipe's 4.
  */
 export function setRackPanels(
   item: PlacedFixture,
@@ -120,11 +123,20 @@ export function setRackPanels(
   categoryOf: (pid: string) => string,
 ): PanelChange {
   const before = rackHooks(item, def, layout, hookPairs, categoryOf)
-  const { panels: _old, ...rest } = item
+  const { panels: _old, boards: oldBoards, ...rest } = item
   const next: PlacedFixture = panels === 3 ? { ...rest, panels: 3 } : rest
   const count = rackPanels(next, def)
+  const movedPins: string[] = []
+  if (oldBoards) {
+    const kept: Record<string, number> = {}
+    for (const [pid, b] of Object.entries(oldBoards)) {
+      if (Number.isInteger(b) && b >= 1 && b <= count) kept[pid] = b
+      else movedPins.push(pid)
+    }
+    if (Object.keys(kept).length > 0) next.boards = kept
+  }
   const seats = seatsOf(next, count).map((s) => ({ ...s, hooks: before.hooks[s.id] ?? 0 }))
   const limits = { panels: count, perBoard: itemHooks(next, layout).perBoard }
   const fit = trimToFit(seats, before.hooks, limits)
-  return { item: withRackHooks(next, fit.hooks), trimmed: fit.trimmed }
+  return { item: withRackHooks(next, fit.hooks), trimmed: fit.trimmed, movedPins }
 }

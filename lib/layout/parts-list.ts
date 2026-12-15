@@ -60,7 +60,6 @@ export interface PartsList {
   totals: { lines: number; short_lines: number; stands: number }
 }
 
-const fmtPanels = (n: number) => `${n} panel${n === 1 ? '' : 's'}`
 
 export function buildPartsList(input: { content: LayoutContent; fixtures: FixtureDef[]; parts: PartDef[]; cellMetres: number }): PartsList {
   const { content, fixtures, parts, cellMetres } = input
@@ -92,10 +91,10 @@ export function buildPartsList(input: { content: LayoutContent; fixtures: Fixtur
         continue
       }
       if (line.optional && !optionalOn) continue
-      // The pegboard panel line follows the rack's own panel count (3 or 4), not the recipe's 4.
-      if (line.role !== 'stand') add(line.part_id, 'fixtures', (line.role === 'pegboard' ? rackPanels(item, def) : line.qty) * copies)
+      // A rack always counts its full recipe of pegboard panels (all physically there). Only hooks follow the stock panels.
+      if (line.role !== 'stand') add(line.part_id, 'fixtures', line.qty * copies)
     }
-    // The rack's own panel count (3 or 4 on a 4-panel recipe), so its hooks follow it.
+    // Stock panels (3 or 4 on a 4-panel recipe): hooks = stock panels × hooks per board.
     const panels = rackPanels(item, def)
     if (panels > 0) {
       const hooks = itemHooks(item, layout)
@@ -114,7 +113,7 @@ export function buildPartsList(input: { content: LayoutContent; fixtures: Fixtur
         hook_type: hooks.type,
         hooks: count,
         part: hookName,
-        text: `${def.name}: ${fmtPanels(panels)} × ${hooks.perBoard} hooks${copies > 1 ? ` × ${copies} stacked` : ''} = ${count} ${hookName}`,
+        text: `${def.name}: ${panels} stock ${panels === 1 ? 'panel' : 'panels'} × ${hooks.perBoard} hooks${copies > 1 ? ` × ${copies} stacked` : ''} = ${count} ${hookName}`,
       })
     }
   }

@@ -38,11 +38,11 @@ function fixtureLines(prev: PlacedFixture, next: PlacedFixture, names: DiffNames
   const out: string[] = []
   // A pegboard rack is counted in hooks (both sides are converted before the diff, see rack-hooks.ts).
   const hookMode = next.hooks !== undefined || prev.hooks !== undefined
-  // A pegboard rack's panels: "Regular rack 1: panels 4 → 3".
+  // A pegboard rack's stock panels: "Regular rack 1: stock panels 4 → 3".
   const prevPanels = names.rackPanels?.(prev)
   const nextPanels = names.rackPanels?.(next)
   if (prevPanels !== undefined && nextPanels !== undefined && prevPanels !== nextPanels) {
-    out.push(`${copyLabel}: panels ${prevPanels} → ${nextPanels}`)
+    out.push(`${copyLabel}: stock panels ${prevPanels} → ${nextPanels}`)
   }
   if (prev.x !== next.x || prev.y !== next.y) {
     out.push(`${name}: moved from (${prev.x}, ${prev.y}) to (${next.x}, ${next.y})`)
