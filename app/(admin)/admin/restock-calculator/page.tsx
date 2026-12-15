@@ -17,6 +17,7 @@ import { HqAvailabilityBadge, HqQtyCell, HqRefreshBar, SimilarColours, hqRowClas
 import { hqAvailabilityForSku, normalizeSku, type HqStockMap } from '@/lib/stock/hq-availability'
 import { suggestSimilar } from '@/lib/stock/colour-suggestions'
 import { loadHqStock } from '@/lib/stock/hq-load'
+import { Modal } from '@/components/shared/mobile'
 
 // Restock Calculator — Wayne's consignment restock method, one store at a
 // time. All maths runs server-side via lib/restock/wayne-calc.ts; this page
@@ -335,7 +336,7 @@ export default function RestockCalculatorPage() {
   const periodText = r ? describePeriod(r.period) : null
 
   return (
-    <div className="-m-6 p-6 min-h-full bg-[#F8F8F8] space-y-5">
+    <div className="-m-3 p-3 sm:-m-4 sm:p-4 lg:-m-6 lg:p-6 min-h-full bg-[#F8F8F8] space-y-5">
       {/* Controls */}
       <div className={cn(CARD, 'p-4')}>
         <div className="flex flex-wrap gap-3 items-end">
@@ -678,8 +679,7 @@ export default function RestockCalculatorPage() {
 
       {/* Confirm modal (clear / create request) */}
       {confirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
-          <div className="bg-white rounded-xl shadow-xl max-w-sm w-full p-6">
+        <Modal className="shadow-xl max-w-sm p-6">
             <h2 className="font-semibold text-gray-900 mb-2">
               {confirm === 'clear' ? 'Clear all?' : 'Create restock request?'}
             </h2>
@@ -695,14 +695,12 @@ export default function RestockCalculatorPage() {
                 {confirm === 'clear' ? 'Clear all' : 'Create request'}
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
 
       {/* Void modal */}
       {voidTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
-          <div className="bg-white rounded-xl shadow-xl max-w-sm w-full p-6">
+        <Modal className="shadow-xl max-w-sm p-6">
             <h2 className="font-semibold text-gray-900 mb-2">Void calculation?</h2>
             <p className="text-sm text-gray-600 mb-3">The record is kept in history and marked void. Please give a reason.</p>
             <textarea value={voidReason} onChange={(e) => setVoidReason(e.target.value)} rows={3}
@@ -711,8 +709,7 @@ export default function RestockCalculatorPage() {
               <button onClick={() => setVoidTarget(null)} disabled={busy} className={cn(SECONDARY, 'flex-1')}>Cancel</button>
               <button onClick={submitVoid} disabled={busy || voidReason.trim().length < 3} className={cn(PRIMARY, 'flex-1')}>Void</button>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
     </div>
   )

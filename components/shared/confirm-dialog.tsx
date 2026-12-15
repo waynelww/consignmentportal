@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
+import { Modal } from '@/components/shared/mobile'
 
 interface ConfirmDialogProps {
   title: string
@@ -40,8 +41,7 @@ export function ConfirmDialog({
       <span onClick={() => setOpen(true)}>{children}</span>
 
       {open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
-          <div className="bg-white rounded-xl shadow-xl max-w-sm w-full p-6">
+        <Modal className="shadow-xl max-w-sm p-6">
             <div className="flex items-center gap-3 mb-4">
               <div className={`p-2 rounded-full ${variant === 'danger' ? 'bg-red-50' : 'bg-yellow-50'}`}>
                 <AlertTriangle className={`h-5 w-5 ${variant === 'danger' ? 'text-red-500' : 'text-yellow-500'}`} />
@@ -67,8 +67,7 @@ export function ConfirmDialog({
                 {loading ? 'Please wait…' : confirmLabel}
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
     </>
   )

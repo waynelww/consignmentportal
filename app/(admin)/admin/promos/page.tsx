@@ -5,6 +5,7 @@ import { Plus, X, Tag, Percent, DollarSign, Gift, Trash2, Loader2, Power, Globe 
 import { toast } from 'sonner'
 import { formatCurrency, cn } from '@/lib/utils'
 import type { Promo } from '@/types'
+import { ResponsiveTable } from '@/components/shared/mobile'
 
 interface PromoFormData {
   name: string
@@ -191,7 +192,7 @@ export default function AdminPromosPage() {
             <p className="text-xs text-gray-400 mt-1">Tap "New Promo" to create one available to all stores.</p>
           </div>
         ) : (
-          <table className="w-full text-sm">
+          <ResponsiveTable stickyFirstColumn><table className="w-full text-sm">
             <thead>
               <tr className="bg-gray-50 border-b border-gray-100">
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500">Name</th>
@@ -269,7 +270,7 @@ export default function AdminPromosPage() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></ResponsiveTable>
         )}
       </div>
 
@@ -277,7 +278,7 @@ export default function AdminPromosPage() {
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
           <div className="absolute inset-0 bg-black/50" onClick={() => !submitting && setModalOpen(false)} />
-          <div className="relative bg-white rounded-xl w-full max-w-lg shadow-2xl max-h-[90vh] flex flex-col">
+          <div className="relative bg-white rounded-xl w-full max-w-lg shadow-2xl max-h-[90vh] flex flex-col max-lg:max-h-[calc(100dvh-2rem)]">
             <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100 shrink-0">
               <h3 className="text-base font-semibold text-gray-900">
                 {editingPromo ? 'Edit Global Promo' : 'New Global Promo'}

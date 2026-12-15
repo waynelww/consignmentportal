@@ -11,6 +11,7 @@ import MonthlyReportCard from '@/components/admin/MonthlyReportCard'
 import DriveUploadsCard from '@/components/admin/DriveUploadsCard'
 import { SALES_REMINDER_SETTING_KEY, SALES_REMINDER_DEFAULT_DAYS } from '@/lib/sales/last-sale'
 import { BANK_SETTING_KEYS, BANK_DEFAULTS } from '@/lib/pdf/bank-details'
+import { Modal, ResponsiveTable, StickyActionBar } from '@/components/shared/mobile'
 
 type SettingsTab = 'general' | 'users' | 'notifications' | 'team'
 
@@ -336,7 +337,7 @@ export default function SettingsPage() {
                     <p className="text-sm text-gray-400 text-center py-8">No settings configured yet</p>
                   )}
 
-                  <div className="flex justify-end pt-2">
+                  <StickyActionBar className="flex justify-end pt-2">
                     <button
                       onClick={saveSettings}
                       disabled={savingSettings}
@@ -344,7 +345,7 @@ export default function SettingsPage() {
                     >
                       {savingSettings ? 'Saving...' : 'Save Settings'}
                     </button>
-                  </div>
+                  </StickyActionBar>
                 </>
               )}
             </div>
@@ -422,11 +423,10 @@ export default function SettingsPage() {
 
               {/* Add User Modal */}
               {addUserOpen && (
-                <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-                  <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm p-6">
+                <Modal className="max-w-sm p-6">
                     <div className="flex items-center justify-between mb-5">
                       <h3 className="text-base font-semibold text-gray-900">Add Admin User</h3>
-                      <button onClick={() => setAddUserOpen(false)}>
+                      <button onClick={() => setAddUserOpen(false)} aria-label="Close">
                         <X size={18} className="text-gray-400 hover:text-gray-600" />
                       </button>
                     </div>
@@ -476,8 +476,7 @@ export default function SettingsPage() {
                         {addingUser ? 'Creating...' : 'Create User'}
                       </button>
                     </div>
-                  </div>
-                </div>
+                  </Modal>
               )}
             </div>
           )}
@@ -492,7 +491,7 @@ export default function SettingsPage() {
                 Configure which notification channels are enabled for each event type.
               </p>
               <div className="border border-gray-100 rounded-xl overflow-hidden">
-                <table className="w-full text-sm">
+                <ResponsiveTable stickyFirstColumn><table className="w-full text-sm">
                   <thead>
                     <tr className="bg-gray-50 border-b border-gray-100">
                       <th className="text-left px-5 py-3 text-xs font-semibold text-gray-500">Notification Type</th>
@@ -545,16 +544,16 @@ export default function SettingsPage() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table></ResponsiveTable>
               </div>
-              <div className="flex justify-end">
+              <StickyActionBar className="flex justify-end">
                 <button
                   onClick={saveNotifications}
                   className="px-6 py-2.5 bg-[#0A0A0A] text-white text-sm rounded-lg hover:bg-gray-800 transition-colors"
                 >
                   Save Preferences
                 </button>
-              </div>
+              </StickyActionBar>
             </div>
           )}
         </div>

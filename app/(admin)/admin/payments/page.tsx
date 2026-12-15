@@ -12,6 +12,7 @@ import type { CommissionPeriod, PaymentReceipt } from '@/types'
 import DriveStatus from '@/components/drive/DriveStatus'
 import { useDriveRows } from '@/lib/drive/use-drive-rows'
 import { RECEIPT_ACCEPT, prepareReceiptFile } from '@/lib/receipts/prepare-file'
+import { Modal } from '@/components/shared/mobile'
 
 interface Row extends CommissionPeriod {
   store?: { store_name: string; store_code: string } & CommissionPeriod['store']
@@ -426,9 +427,9 @@ export default function AdminPaymentsPage() {
           <thead>
             <tr className="border-b border-gray-100 bg-gray-50">
               <th className="px-4 py-3 w-10">
-                <input type="checkbox" checked={allSelected} ref={(el) => { if (el) el.indeterminate = someSelected }}
+                <label className="tap justify-center cursor-pointer"><input type="checkbox" checked={allSelected} ref={(el) => { if (el) el.indeterminate = someSelected }}
                   onChange={toggleAll}
-                  className="rounded border-gray-300 text-[#0A0A0A] focus:ring-[#FFD700] cursor-pointer" />
+                  className="rounded border-gray-300 text-[#0A0A0A] focus:ring-[#FFD700] cursor-pointer" /></label>
               </th>
               {['Store', 'Period', 'To Collect', 'Due', 'Status', 'Receipt', ''].map((h) => (
                 <th key={h} className="text-left px-4 py-3 text-xs font-semibold text-gray-500">{h}</th>
@@ -452,8 +453,8 @@ export default function AdminPaymentsPage() {
                 return (
                   <tr key={r.id} className={cn('border-b border-gray-50 hover:bg-gray-50/50 transition-colors', checked && 'bg-amber-50/50')}>
                     <td className="px-4 py-3 w-10">
-                      <input type="checkbox" checked={checked} onChange={() => toggleRow(r.id)}
-                        className="rounded border-gray-300 text-[#0A0A0A] focus:ring-[#FFD700] cursor-pointer" />
+                      <label className="tap justify-center cursor-pointer"><input type="checkbox" checked={checked} onChange={() => toggleRow(r.id)}
+                        className="rounded border-gray-300 text-[#0A0A0A] focus:ring-[#FFD700] cursor-pointer" /></label>
                     </td>
                     <td className="px-4 py-3">
                       <p className="font-medium text-gray-800">{r.store?.store_name ?? '—'}</p>
@@ -541,7 +542,7 @@ export default function AdminPaymentsPage() {
       {/* ── Invoice PDF popup ─────────────────────────────────────────────────── */}
       {invoiceViewing && (
         <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-4xl flex flex-col" style={{ height: '90vh' }}>
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-4xl flex flex-col max-lg:max-h-[calc(100dvh-2rem)]" style={{ height: '90vh' }}>
             <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between shrink-0">
               <div>
                 <h3 className="text-base font-semibold text-gray-900">{invoiceViewing.store?.store_name}</h3>
@@ -562,8 +563,7 @@ export default function AdminPaymentsPage() {
 
       {/* ── Receipt review modal ──────────────────────────────────────────────── */}
       {reviewing && reviewing.receipt && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col">
+        <Modal className="max-w-3xl max-h-[90vh] flex flex-col" scrollInside={false}>
             <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
               <h3 className="text-base font-semibold text-gray-900">Verify Payment — {reviewing.store?.store_name}</h3>
               <button onClick={() => setReviewing(null)} className="text-gray-400 hover:text-gray-700"><XCircle size={18} /></button>
@@ -641,14 +641,12 @@ export default function AdminPaymentsPage() {
                 </div>
               </div>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
 
       {/* ── Upload receipt on the store's behalf ──────────────────────────────── */}
       {uploadFor && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm">
+        <Modal className="max-w-sm">
             <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
               <h3 className="text-base font-semibold text-gray-900">{uploadFor.receipt ? 'Replace receipt' : 'Upload receipt'}</h3>
               <button onClick={() => !uploading && setUploadFor(null)} className="text-gray-400 hover:text-gray-700"><XCircle size={18} /></button>
@@ -681,14 +679,12 @@ export default function AdminPaymentsPage() {
                 Upload and verify
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
 
       {/* ── Single mark-as-paid modal ─────────────────────────────────────────── */}
       {markingPaid && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm">
+        <Modal className="max-w-sm">
             <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
               <h3 className="text-base font-semibold text-gray-900">Confirm Payment Received</h3>
               <button onClick={() => setMarkingPaid(null)} className="text-gray-400 hover:text-gray-700"><XCircle size={18} /></button>
@@ -716,14 +712,12 @@ export default function AdminPaymentsPage() {
                 Confirm Payment Received
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
 
       {/* ── Bulk mark-as-paid modal ───────────────────────────────────────────── */}
       {bulkPayModal && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm">
+        <Modal className="max-w-sm">
             <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
               <h3 className="text-base font-semibold text-gray-900">Bulk Confirm Payments</h3>
               <button onClick={() => setBulkPayModal(false)} className="text-gray-400 hover:text-gray-700"><XCircle size={18} /></button>
@@ -750,8 +744,7 @@ export default function AdminPaymentsPage() {
                 Confirm All Payments
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
     </div>
   )

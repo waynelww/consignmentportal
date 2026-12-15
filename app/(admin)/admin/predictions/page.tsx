@@ -6,6 +6,7 @@ import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
 import Link from 'next/link'
+import { ResponsiveTable } from '@/components/shared/mobile'
 
 interface Suggestion {
   store_id: string
@@ -93,7 +94,7 @@ export default function PredictionsPage() {
   return (
     <div className="space-y-6 max-w-5xl">
       {/* Header */}
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#0A0A0A] flex items-center gap-2">
             <Sparkles size={22} className="text-[#FFD700]" />
@@ -114,11 +115,11 @@ export default function PredictionsPage() {
       </div>
 
       {/* Filters */}
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <select
           value={selectedStore}
           onChange={(e) => { setSelectedStore(e.target.value); load(e.target.value) }}
-          className="px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFD700]"
+          className="max-w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFD700]"
         >
           <option value="">All Stores</option>
           {stores.map((s) => (
@@ -140,7 +141,7 @@ export default function PredictionsPage() {
         <>
           {/* Summary banner */}
           <div className="bg-[#0A0A0A] rounded-xl p-5 text-white">
-            <div className="flex items-start justify-between">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <p className="text-gray-400 text-xs mb-0.5">Projection for</p>
                 <p className="text-xl font-bold text-[#FFD700]">
@@ -177,9 +178,9 @@ export default function PredictionsPage() {
                     {/* Store header row */}
                     <button
                       onClick={() => toggleStore(storeId)}
-                      className="w-full px-5 py-4 flex items-center justify-between hover:bg-gray-50 transition-colors"
+                      className="w-full px-4 sm:px-5 py-4 flex flex-wrap items-center justify-between gap-3 hover:bg-gray-50 transition-colors"
                     >
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
                         <Store size={16} className="text-gray-400" />
                         <div className="text-left">
                           <p className="text-sm font-semibold text-gray-900">{store_name}</p>
@@ -206,7 +207,7 @@ export default function PredictionsPage() {
                     {/* Items table */}
                     {isExpanded && (
                       <div className="border-t border-gray-100">
-                        <table className="w-full text-sm">
+                        <ResponsiveTable stickyFirstColumn><table className="w-full text-sm">
                           <thead>
                             <tr className="bg-gray-50 text-xs text-gray-500 uppercase tracking-wide">
                               <th className="text-left px-5 py-2.5">Product / SKU</th>
@@ -247,7 +248,7 @@ export default function PredictionsPage() {
                               </tr>
                             ))}
                           </tbody>
-                        </table>
+                        </table></ResponsiveTable>
                       </div>
                     )}
                   </div>

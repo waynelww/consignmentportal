@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { api, useAction, input, btn, btnLine, Banner, fmtDate, fmtDay } from './shared'
+import { Modal } from '@/components/shared/mobile'
 
 interface Member {
   id: string; first_name: string; whatsapp: string; email: string; birthday_month: number | string; store: string; src: string
@@ -109,8 +110,7 @@ function MemberDetail({ id, stores, onClose, onChanged, onAnonymise, run }: {
 
   const anon = Boolean(d?.member.anonymised_at)
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex justify-end" onClick={onClose}>
-      <div className="w-full max-w-lg h-full overflow-y-auto bg-white p-6 space-y-5" onClick={(e) => e.stopPropagation()}>
+    <Modal className="max-w-lg h-full overflow-y-auto p-6 space-y-5" overlayClassName="justify-end" onBackdrop={onClose}>
         <div className="flex justify-between items-start">
           <h2 className="text-lg font-bold">Member</h2>
           <button onClick={onClose} className="text-sm text-gray-500">Close</button>
@@ -187,8 +187,7 @@ function MemberDetail({ id, stores, onClose, onChanged, onAnonymise, run }: {
             )}
           </>
         )}
-      </div>
-    </div>
+      </Modal>
   )
 }
 

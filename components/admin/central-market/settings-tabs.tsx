@@ -12,6 +12,7 @@ import {
 import { DISCOUNT_PARAM_FIELDS, DISCOUNT_TYPES, type CmDiscountType } from '@/lib/cm/discount-rules'
 import { buildPinMessage, whatsappDigits, whatsappPinUrl } from '@/lib/cm/pin-message'
 import { cn } from '@/lib/utils'
+import { ResponsiveTable } from '@/components/shared/mobile'
 
 // ─── Opening count ──────────────────────────────────────────────────────────
 
@@ -89,7 +90,7 @@ export function OpeningTab() {
       </div>
 
       <div className={TABLE_WRAP}>
-        <table className="min-w-full divide-y divide-gray-100">
+        <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
           <thead className="bg-gray-50">
             <tr>
               <th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>On list</th>
@@ -116,7 +117,7 @@ export function OpeningTab() {
               )
             })}
           </tbody>
-        </table>
+        </table></ResponsiveTable>
       </div>
       {data.rows.length === 0 && <Empty>No products are set up for Central Market yet.</Empty>}
     </div>
@@ -161,7 +162,7 @@ export function SkusTab() {
       <p className="text-xs text-gray-500">Only active products that can be sold at Central Market are listed. Taking a SKU off keeps its stock so it still reconciles.</p>
       {loading && !data ? <div className="h-40 bg-gray-100 animate-pulse rounded-lg" /> : (
         <div className={TABLE_WRAP}>
-          <table className="min-w-full divide-y divide-gray-100">
+          <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
             <thead className="bg-gray-50"><tr>
               <th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>Category</th><th className={TH}>Price</th><th className={TH}>On list</th>
             </tr></thead>
@@ -181,7 +182,7 @@ export function SkusTab() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></ResponsiveTable>
         </div>
       )}
       {!loading && data && rows.length === 0 && <Empty>No SKUs match.</Empty>}
@@ -253,7 +254,7 @@ export function ParTab() {
         <p className="text-xs text-gray-500 mb-3">Par is the display level a SKU should be refilled to. Set every SKU at once on the Stock page.</p>
         {stock.loading && !stock.data ? <div className="h-32 bg-gray-100 animate-pulse rounded-lg" /> : (
           <div className={TABLE_WRAP}>
-            <table className="min-w-full divide-y divide-gray-100">
+            <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
               <thead className="bg-gray-50"><tr>
                 <th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>Display</th><th className={TH}>Par</th>
               </tr></thead>
@@ -262,7 +263,7 @@ export function ParTab() {
                   <ParRow key={r.product_id} row={r} onSave={savePar} />
                 ))}
               </tbody>
-            </table>
+            </table></ResponsiveTable>
           </div>
         )}
       </Card>
@@ -397,7 +398,7 @@ export function StaffTab() {
         {loading && !data ? <div className="h-32 bg-gray-100 animate-pulse rounded-lg" /> :
           !data || data.rows.length === 0 ? <Empty>No PTs yet. Add one below.</Empty> : (
             <div className={TABLE_WRAP}>
-              <table className="min-w-full divide-y divide-gray-100">
+              <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
                 <thead className="bg-gray-50"><tr>
                   <th className={TH}>Name</th><th className={TH}>Phone</th><th className={TH}>PIN</th><th className={TH}>Active</th><th className={TH}>Test PT</th><th className={TH}></th>
                 </tr></thead>
@@ -435,7 +436,7 @@ export function StaffTab() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></ResponsiveTable>
             </div>
           )}
       </Card>
@@ -531,7 +532,7 @@ export function DiscountsTab() {
         {loading && !data ? <div className="h-32 bg-gray-100 animate-pulse rounded-lg" /> :
           !data || data.rows.length === 0 ? <Empty>No discounts yet.</Empty> : (
             <div className={TABLE_WRAP}>
-              <table className="min-w-full divide-y divide-gray-100">
+              <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
                 <thead className="bg-gray-50"><tr>
                   <th className={TH}>Order</th><th className={TH}>Label</th><th className={TH}>Type</th><th className={TH}>Rule</th><th className={TH}>Active</th>
                 </tr></thead>
@@ -550,7 +551,7 @@ export function DiscountsTab() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></ResponsiveTable>
             </div>
           )}
       </Card>
@@ -614,7 +615,7 @@ export function FlagsTab() {
       {loading && !data ? <div className="h-24 bg-gray-100 animate-pulse rounded-lg" /> :
         !data || data.rows.length === 0 ? <Empty>No open flags.</Empty> : (
           <div className={TABLE_WRAP}>
-            <table className="min-w-full divide-y divide-gray-100">
+            <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
               <thead className="bg-gray-50"><tr>
                 <th className={TH}>Day</th><th className={TH}>Sale</th><th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>Shortfall</th><th className={TH}>Flagged</th><th className={TH}></th>
               </tr></thead>
@@ -633,7 +634,7 @@ export function FlagsTab() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></ResponsiveTable>
           </div>
         )}
     </Card>

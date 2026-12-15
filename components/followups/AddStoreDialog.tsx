@@ -46,7 +46,7 @@ export function AddStoreDialog({
       <form
         onSubmit={submit}
         onClick={(e) => e.stopPropagation()}
-        className="bg-white rounded-xl shadow-xl w-full max-w-md p-5 space-y-4"
+        className="bg-white rounded-xl shadow-xl w-full max-w-md p-5 space-y-4 max-lg:max-h-[calc(100dvh-2rem)] max-lg:overflow-y-auto max-lg:overscroll-contain"
       >
         <div className="flex items-center justify-between">
           <h2 className="text-base font-semibold text-gray-900">Add a store that is not in XCMS</h2>

@@ -48,6 +48,7 @@ import { DailyReportTestCard } from '@/components/admin/DailyReportTestCard'
 import { StoreLoginCard } from '@/components/admin/StoreLoginCard'
 import { validateDailyReportSettings } from '@/lib/daily-report/settings'
 import { OFF_CONFIG, type DailyReportConfig } from '@/lib/daily-report/config'
+import { Modal, ResponsiveTable } from '@/components/shared/mobile'
 
 const TABS = ['overview', 'inventory', 'sales', 'staff', 'delivery-orders', 'commissions'] as const
 type Tab = (typeof TABS)[number]
@@ -1345,7 +1346,7 @@ export default function StoreDetailPage() {
                   + New Delivery Order
                 </Link>
               </div>
-              <table className="w-full text-sm">
+              <ResponsiveTable stickyFirstColumn><table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-gray-100">
                     <th className="text-left py-2 px-3 text-xs font-semibold text-gray-500">DO Number</th>
@@ -1403,7 +1404,7 @@ export default function StoreDetailPage() {
                     </tr>
                   )}
                 </tbody>
-              </table>
+              </table></ResponsiveTable>
             </div>
           )}
 
@@ -1482,11 +1483,10 @@ export default function StoreDetailPage() {
 
       {/* Mark as Paid Modal */}
       {paidModal.open && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm p-6">
+        <Modal className="max-w-sm p-6">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-semibold text-gray-900">Mark Commission as Paid</h3>
-              <button onClick={() => setPaidModal({ open: false, periodId: null })}>
+              <button onClick={() => setPaidModal({ open: false, periodId: null })} aria-label="Close">
                 <X size={18} className="text-gray-400 hover:text-gray-600" />
               </button>
             </div>
@@ -1518,17 +1518,15 @@ export default function StoreDetailPage() {
                 Confirm Paid
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
 
       {/* Adjust Stock Modal */}
       {adjustModal.open && adjustModal.inventory && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm p-6">
+        <Modal className="max-w-sm p-6">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-semibold text-gray-900">Adjust Stock</h3>
-              <button onClick={() => setAdjustModal({ open: false, inventory: null })}>
+              <button onClick={() => setAdjustModal({ open: false, inventory: null })} aria-label="Close">
                 <X size={18} className="text-gray-400 hover:text-gray-600" />
               </button>
             </div>
@@ -1586,8 +1584,7 @@ export default function StoreDetailPage() {
                 Confirm
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
     </div>
   )

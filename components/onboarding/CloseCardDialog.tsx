@@ -50,7 +50,7 @@ export function CloseCardDialog({ card, closingAsName, workingAs, onClose, onDon
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
-      <div className="relative w-full max-w-md bg-white rounded-xl shadow-xl p-5 space-y-4">
+      <div className="relative w-full max-w-md bg-white rounded-xl shadow-xl p-5 space-y-4 max-lg:max-h-[calc(100dvh-2rem)] max-lg:overflow-y-auto max-lg:overscroll-contain">
         <h2 className="text-lg font-bold text-gray-900">Remove store (deal rejected)</h2>
         <p className="text-xs text-gray-500">
           <span className="font-medium text-gray-700">{card.store_name}</span> leaves the board. Nothing is deleted.

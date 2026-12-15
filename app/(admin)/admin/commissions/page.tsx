@@ -8,6 +8,7 @@ import type { CommissionPeriod, CommissionStatus } from '@/types'
 import { toast } from 'sonner'
 import DriveStatus from '@/components/drive/DriveStatus'
 import { useDriveRows } from '@/lib/drive/use-drive-rows'
+import { Modal } from '@/components/shared/mobile'
 
 interface CommissionRow extends CommissionPeriod {
   store_name: string
@@ -239,12 +240,12 @@ export default function CommissionsPage() {
             <thead>
               <tr className="border-b border-gray-100 bg-gray-50">
                 <th className="px-4 py-3">
-                  <input
+                  <label className="tap justify-center cursor-pointer"><input
                     type="checkbox"
                     checked={selected.size === rows.length && rows.length > 0}
                     onChange={toggleSelectAll}
                     className="accent-[#FFD700]"
-                  />
+                  /></label>
                 </th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500">Store</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500">City</th>
@@ -271,12 +272,12 @@ export default function CommissionsPage() {
                 : rows.map((row) => (
                     <tr key={row.id} className={cn('border-b border-gray-50 hover:bg-gray-50/50', selected.has(row.id) && 'bg-blue-50/30')}>
                       <td className="px-4 py-3 text-center">
-                        <input
+                        <label className="tap justify-center cursor-pointer"><input
                           type="checkbox"
                           checked={selected.has(row.id)}
                           onChange={() => toggleSelect(row.id)}
                           className="accent-[#FFD700]"
-                        />
+                        /></label>
                       </td>
                       <td className="px-4 py-3 font-medium text-gray-800">{row.store_name}</td>
                       <td className="px-4 py-3 text-gray-600">{row.city}</td>
@@ -349,11 +350,10 @@ export default function CommissionsPage() {
 
       {/* Bulk Mark Paid Modal */}
       {bulkPayOpen && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm p-6">
+        <Modal className="max-w-sm p-6">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-semibold text-gray-900">Mark {selected.size} as Paid</h3>
-              <button onClick={() => setBulkPayOpen(false)}>
+              <button onClick={() => setBulkPayOpen(false)} aria-label="Close">
                 <X size={18} className="text-gray-400 hover:text-gray-600" />
               </button>
             </div>
@@ -381,8 +381,7 @@ export default function CommissionsPage() {
                 Confirm
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
     </div>
   )

@@ -10,6 +10,7 @@ import { HqAvailabilityBadge, HqQtyCell, HqRefreshBar, SimilarColours, hqRowClas
 import { hqAvailability, normalizeSku, type HqStockMap } from '@/lib/stock/hq-availability'
 import { suggestSimilar, type ColourSuggestion } from '@/lib/stock/colour-suggestions'
 import { loadHqStock } from '@/lib/stock/hq-load'
+import { Modal, ResponsiveTable } from '@/components/shared/mobile'
 
 type TabStatus = RestockRequestStatus | 'all'
 
@@ -337,8 +338,7 @@ export default function RestocksPage() {
 
       {/* Review Modal */}
       {reviewRequest && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6">
+        <Modal className="max-w-xl max-h-[90vh] overflow-y-auto p-6">
             <div className="flex items-center justify-between mb-5">
               <div>
                 <h3 className="text-base font-semibold text-gray-900">Review Restock Request</h3>
@@ -346,7 +346,7 @@ export default function RestocksPage() {
                   {reviewRequest.store_name} · {reviewRequest.city}
                 </p>
               </div>
-              <button onClick={() => setReviewRequest(null)}>
+              <button onClick={() => setReviewRequest(null)} aria-label="Close">
                 <X size={18} className="text-gray-400 hover:text-gray-600" />
               </button>
             </div>
@@ -375,7 +375,7 @@ export default function RestocksPage() {
 
             {/* Items */}
             <div className="mb-4">
-              <table className="w-full text-sm">
+              <ResponsiveTable stickyFirstColumn><table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-gray-100">
                     <th className="text-left py-2 text-xs font-semibold text-gray-500">Product</th>
@@ -409,7 +409,7 @@ export default function RestocksPage() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></ResponsiveTable>
               <p className="text-xs text-gray-500 mt-2">
                 Total approved: <strong>{reviewItems.reduce((a, i) => a + i.approved_qty, 0)}</strong> pairs
               </p>
@@ -442,8 +442,7 @@ export default function RestocksPage() {
                 {submitting ? 'Processing...' : 'Approve & Generate DO'}
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
     </div>
   )
