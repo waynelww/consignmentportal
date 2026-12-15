@@ -14,6 +14,7 @@ import {
   calcTargets, defaultWeights, whatsappBrief, fmtRM, DEFAULT_SETTINGS,
   type TargetSettings, type EventLevel, type DayInput,
 } from '@/lib/events/target-calc'
+import { StickyActionBar, ResponsiveTable } from '@/components/shared/mobile'
 
 interface DayRow { id: string; label: string; crew: number; weight_pct: number }
 interface SavedTarget {
@@ -231,7 +232,7 @@ export function TargetCalculator({ eventId, eventName, startDate, endDate, onSav
         </div>
       </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
         <div><label className={labelCls}>Rental (RM)</label>
           <input type="number" min={0} className={inputCls} value={rental} disabled={locked} onChange={(e) => setRental(+e.target.value)} /></div>
         <div><label className={labelCls}>Delivery / transport (RM)</label>
@@ -244,14 +245,15 @@ export function TargetCalculator({ eventId, eventName, startDate, endDate, onSav
 
       <div className="space-y-2">
         {days.map((d, i) => (
-          <div key={d.id} className="grid grid-cols-[1.4fr_1fr_1fr_auto] gap-2 items-end">
-            <div><label className={labelCls}>Day {i + 1} · {shortDate(addDays(startDate, i))}</label>
+          <div key={d.id} className="grid grid-cols-[1fr_1fr_auto] sm:grid-cols-[1.4fr_1fr_1fr_auto] gap-2 items-end max-sm:border-b max-sm:border-gray-100 max-sm:pb-3">
+            <div className="col-span-3 sm:col-span-1"><label className={labelCls}>Day {i + 1} · {shortDate(addDays(startDate, i))}</label>
               <input className={inputCls} value={d.label} disabled={locked} onChange={(e) => setDay(i, { label: e.target.value })} /></div>
             <div><label className={labelCls}>Part-timers</label>
               <input type="number" min={0} className={inputCls} value={d.crew} disabled={locked} onChange={(e) => setDay(i, { crew: +e.target.value })} /></div>
             <div><label className={labelCls}>Weight %</label>
               <input type="number" min={0} className={inputCls} value={d.weight_pct} disabled={locked} onChange={(e) => setDay(i, { weight_pct: +e.target.value })} /></div>
             <button type="button" disabled={locked} onClick={() => setDays((ds) => reweight(ds.filter((_, j) => j !== i)))}
+              aria-label={`Remove day ${i + 1}`}
               className="h-[38px] w-[38px] rounded-lg border border-gray-200 text-gray-400 hover:text-red-500 hover:border-red-200 disabled:opacity-40 flex items-center justify-center">
               <X className="w-4 h-4" />
             </button>
@@ -302,7 +304,7 @@ export function TargetCalculator({ eventId, eventName, startDate, endDate, onSav
             )
           })()}
 
-          <div className="overflow-x-auto">
+          <ResponsiveTable stickyFirstColumn>
             <table className="w-full text-sm">
               <thead><tr className="text-xs text-gray-500">
                 <th className="text-left py-2 px-2 font-medium">Day</th>
@@ -327,11 +329,11 @@ export function TargetCalculator({ eventId, eventName, startDate, endDate, onSav
                 ))}
               </tbody>
             </table>
-          </div>
+          </ResponsiveTable>
 
           {flag && <div className={cn('rounded-lg px-4 py-3 text-sm', flag.ok ? 'bg-green-50 text-green-800' : 'bg-orange-50 text-orange-800')}>{flag.text}</div>}
 
-          <div className="flex flex-wrap items-center gap-2">
+          <StickyActionBar className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-semibold text-gray-500 mr-1">Crew brief:</span>
             <CopySendButtons text={brief} label="Crew brief" />
             <button onClick={save} disabled={saving || locked} className="flex items-center gap-1.5 border border-gray-200 hover:bg-gray-50 text-sm font-medium rounded-lg px-4 py-2 disabled:opacity-50">
@@ -352,7 +354,7 @@ export function TargetCalculator({ eventId, eventName, startDate, endDate, onSav
                 <Trash2 className="w-4 h-4" /> Delete targets
               </button>
             )}
-          </div>
+          </StickyActionBar>
           <textarea readOnly value={brief} className="w-full rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs leading-relaxed min-h-[170px]" aria-label="WhatsApp brief" />
         </div>
       )}

@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { ArrowLeft, Search, X, Package, CheckCircle2, AlertTriangle, Loader2, RefreshCcw, Upload, ArrowRightLeft, Plus, Minus } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { cn, formatMYDate } from '@/lib/utils'
+import { Modal, ResponsiveTable, MobileCard, MobileCardList, StickyActionBar } from '@/components/shared/mobile'
 import type { Product } from '@/types'
 import { toast } from 'sonner'
 import { TargetCalculator } from '@/components/events/target-calculator'
@@ -336,10 +337,10 @@ export default function EventDetailPage() {
       </Link>
 
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
-        <div className="flex items-start justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-lg font-semibold text-gray-900">{event.name}</h2>
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-semibold text-gray-900 break-words">{event.name}</h2>
               {event.is_test && (
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-red-600 text-white">TEST</span>
               )}
@@ -363,7 +364,7 @@ export default function EventDetailPage() {
             />
             <EventCategorySelect eventId={event.id} initial={normalizeCategory((event as { category?: string }).category)} />
           </div>
-          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap lg:justify-end">
             {isActive && (
               <>
                 <a href={`/pos/${event.id}`} target="_blank" rel="noopener noreferrer"
@@ -406,16 +407,16 @@ export default function EventDetailPage() {
           is separate from Office: nothing is taken from or put back into it. */}
       {isActive && (
         <div id="event-stock" className="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
-          <div className="flex items-center justify-between mb-3">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between mb-3">
             <h3 className="text-sm font-semibold text-gray-900">Event Stock</h3>
             <div className="inline-flex rounded-lg border border-gray-200 overflow-hidden">
               <button type="button" onClick={() => setDirection('add')}
-                className={cn('flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold transition-colors',
+                className={cn('max-sm:flex-1 max-sm:justify-center flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold transition-colors',
                   direction === 'add' ? 'bg-[#0A0A0A] text-white' : 'text-gray-500 hover:bg-gray-50')}>
                 <Plus size={12} /> Add stock to event
               </button>
               <button type="button" onClick={() => setDirection('remove')}
-                className={cn('flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold transition-colors border-l border-gray-200',
+                className={cn('max-sm:flex-1 max-sm:justify-center flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold transition-colors border-l border-gray-200',
                   direction === 'remove' ? 'bg-[#0A0A0A] text-white' : 'text-gray-500 hover:bg-gray-50')}>
                 <Minus size={12} /> Remove stock from event
               </button>
@@ -437,7 +438,7 @@ export default function EventDetailPage() {
             <div className="mt-1 border border-gray-200 rounded-lg max-h-48 overflow-y-auto bg-white shadow-sm">
               {searchMatches.map((p) => (
                 <button key={p.id} type="button" onClick={() => addDraftItem(p.id)}
-                  className="w-full text-left px-3 py-2 hover:bg-gray-50 border-b border-gray-50 last:border-b-0 flex items-center gap-2 text-sm">
+                  className="w-full min-w-0 text-left px-3 py-2 hover:bg-gray-50 border-b border-gray-50 last:border-b-0 flex items-center gap-2 text-sm">
                   <span className="font-mono text-xs text-gray-500 shrink-0 w-24 truncate">{p.sku}</span>
                   <span className="text-gray-800 truncate">{p.name}</span>
                 </button>
@@ -498,7 +499,7 @@ export default function EventDetailPage() {
                                 noQty ? 'border-red-300 bg-white' : 'border-gray-200')} />
                             <button type="button" title="Skip this line"
                               onClick={() => setBulkRead((prev) => prev.filter((x) => x.product_id !== l.product_id))}
-                              className="text-gray-400 hover:text-red-500 shrink-0"><X size={14} /></button>
+                              aria-label="Skip this line" className="text-gray-400 hover:text-red-500 shrink-0"><X size={14} /></button>
                           </div>
                         )
                       })}
@@ -530,7 +531,7 @@ export default function EventDetailPage() {
                       <input type="number" min={1} value={d.quantity} onChange={(e) => setDraftQty(d.product_id, Number(e.target.value) || 1)}
                         className="w-14 h-7 text-center text-sm border border-gray-200 rounded-lg focus:outline-none" />
                       <button onClick={() => setDraftQty(d.product_id, d.quantity + 1)} className="w-7 h-7 rounded-lg bg-gray-100 text-gray-600 text-xs font-bold hover:bg-gray-200">+</button>
-                      <button onClick={() => setDraftQty(d.product_id, 0)} className="ml-1 text-gray-400 hover:text-red-500"><X size={14} /></button>
+                      <button onClick={() => setDraftQty(d.product_id, 0)} aria-label="Remove from list" className="ml-1 text-gray-400 hover:text-red-500"><X size={14} /></button>
                     </div>
                   </div>
                 )
@@ -539,8 +540,9 @@ export default function EventDetailPage() {
           )}
 
           {draft.length > 0 && (
+            <StickyActionBar>
             <button onClick={submitMove} disabled={checkingOut}
-              className="w-full mt-3 py-2.5 bg-[#0A0A0A] text-[#FFD700] rounded-lg text-sm font-semibold hover:opacity-90 disabled:opacity-50 transition-opacity flex items-center justify-center gap-2">
+              className="w-full mt-3 max-lg:mt-0 py-2.5 bg-[#0A0A0A] text-[#FFD700] rounded-lg text-sm font-semibold hover:opacity-90 disabled:opacity-50 transition-opacity flex items-center justify-center gap-2">
               {checkingOut ? (
                 <>Processing…</>
               ) : (
@@ -550,6 +552,7 @@ export default function EventDetailPage() {
                 </>
               )}
             </button>
+            </StickyActionBar>
           )}
         </div>
       )}
@@ -562,6 +565,7 @@ export default function EventDetailPage() {
             From Event POS sales (voided sales excluded). Patches have no event stock, so use this to decide how many to bring next time.
             RM4 patches include any taken with &ldquo;Free 1 Set Patch&rdquo;.
           </p>
+          <ResponsiveTable stickyFirstColumn>
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-gray-100 text-xs text-gray-500">
@@ -588,6 +592,7 @@ export default function EventDetailPage() {
               </tr>
             </tbody>
           </table>
+          </ResponsiveTable>
         </div>
       )}
 
@@ -601,6 +606,38 @@ export default function EventDetailPage() {
         {items.length === 0 ? (
           <p className="text-sm text-gray-400 py-8 text-center">No stock added yet</p>
         ) : (
+          <ResponsiveTable cards={
+            <MobileCardList className="p-3">
+              {items.map((item) => (
+                <MobileCard key={item.product_id}
+                  title={item.product?.name}
+                  subtitle={<span className="font-mono">{item.product?.sku}</span>}
+                  badge={<span className="text-sm font-semibold tabular-nums">{item.quantity_left} left</span>}
+                  fields={[
+                    { label: 'Added', value: item.quantity_added },
+                    { label: 'Sold (POS)', value: <>{item.quantity_sold_pos}{item.quantity_sold_outside > 0 && <span className="block text-[10px] text-gray-400">+{item.quantity_sold_outside} outside POS</span>}</> },
+                  ]}
+                  more={[
+                    { label: 'Removed / returned / written off', value: <>
+                      {item.quantity_removed + item.quantity_returned + (item.quantity_written_off ?? 0)}
+                      {[item.quantity_removed, item.quantity_returned, item.quantity_written_off ?? 0].filter((n) => n > 0).length > 1 || (item.quantity_written_off ?? 0) > 0 ? (
+                        <span className="block text-[10px] text-gray-400">
+                          {[item.quantity_removed > 0 && `${item.quantity_removed} removed`, item.quantity_returned > 0 && `${item.quantity_returned} at close`,
+                            (item.quantity_written_off ?? 0) > 0 && `${item.quantity_written_off} written off`].filter(Boolean).join(' · ')}
+                        </span>
+                      ) : null}
+                    </> },
+                    ...(!isActive && hasCloseCounts ? [
+                      { label: 'Counted back', value: item.close_count ? <>{item.close_count.returned}<span className="block text-[10px] text-gray-400">expected {item.close_count.expected_left}</span></> : '—' },
+                      { label: 'Variance', value: !item.close_count ? '—' : item.close_count.variance === 0
+                        ? <span className="text-green-600 text-xs font-semibold">Tallies</span>
+                        : <span className="text-red-600 text-xs font-semibold">{item.close_count.variance > 0 ? `+${item.close_count.variance}` : item.close_count.variance}</span> },
+                    ] : []),
+                  ]}
+                />
+              ))}
+            </MobileCardList>
+          }>
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-gray-100 bg-gray-50">
@@ -680,19 +717,19 @@ export default function EventDetailPage() {
               ))}
             </tbody>
           </table>
+          </ResponsiveTable>
         )}
       </div>
 
       {/* Close Event modal */}
       {closeModal && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col">
-            <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between shrink-0">
+        <Modal className="max-w-2xl max-h-[85vh] flex flex-col" scrollInside={false} label="Close event">
+            <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between gap-2 shrink-0">
               <div>
                 <h3 className="text-base font-semibold text-gray-900">Close Event — Review &amp; Tally</h3>
                 <p className="text-xs text-gray-500 mt-0.5">Confirm units sold and enter what physically came back. This is the record of the event — leftover event stock is cleared when you close.</p>
               </div>
-              <button onClick={() => !closing && setCloseModal(false)}><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
+              <button onClick={() => !closing && setCloseModal(false)} aria-label="Close"><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
             </div>
 
             <div className="flex-1 overflow-y-auto px-5 py-4">
@@ -741,8 +778,8 @@ export default function EventDetailPage() {
                 {items.map((item) => {
                   const row = closeRows[item.product_id] ?? { sold: 0, returned: 0 }
                   return (
-                    <div key={item.product_id} className="flex items-center gap-3 border border-gray-100 rounded-lg px-3 py-2.5">
-                      <div className="flex-1 min-w-0">
+                    <div key={item.product_id} className="flex flex-wrap sm:flex-nowrap items-center gap-3 border border-gray-100 rounded-lg px-3 py-2.5">
+                      <div className="w-full sm:w-auto sm:flex-1 min-w-0">
                         <p className="text-xs font-mono text-gray-400">{item.product?.sku}</p>
                         <p className="text-sm text-gray-800 truncate">{item.product?.name}</p>
                         <p className="text-[10px] text-gray-400 mt-0.5">Added: {item.quantity_added} · Left now: {item.quantity_left} · Expected back: {expectedRemaining(item)}</p>
@@ -776,7 +813,7 @@ export default function EventDetailPage() {
               </div>
             </div>
 
-            <div className="px-5 py-4 border-t border-gray-100 flex gap-3 shrink-0">
+            <div className="px-5 py-4 border-t border-gray-100 flex flex-wrap sm:flex-nowrap gap-2 sm:gap-3 shrink-0">
               <button onClick={openCloseModal} disabled={closing || fetchingShopify}
                 className="px-3 py-2.5 border border-gray-200 rounded-lg text-sm hover:bg-gray-50 disabled:opacity-50 flex items-center gap-1.5">
                 <RefreshCcw size={13} /> Refetch
@@ -790,8 +827,7 @@ export default function EventDetailPage() {
                 {closing ? 'Closing…' : 'Confirm &amp; Close Event'}
               </button>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
 
       {closeResult && (

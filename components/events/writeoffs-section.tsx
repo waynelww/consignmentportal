@@ -65,7 +65,7 @@ function VoidForm({ eventId, id, onDone }: { eventId: string; id: string; onDone
   }
   if (!open) return <button onClick={() => setOpen(true)} className="text-xs text-red-600 hover:underline">Void</button>
   return (
-    <form onSubmit={submit} className="flex flex-col gap-1.5 min-w-[200px]">
+    <form onSubmit={submit} className="flex flex-col gap-1.5 min-w-[180px] sm:min-w-[200px]">
       <input autoFocus value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason for the void"
         className="border border-gray-200 rounded-lg px-2 py-1.5 text-sm" />
       <p className="text-[11px] text-gray-500 whitespace-normal">Puts the pairs back into this event&apos;s stock.</p>

@@ -53,6 +53,7 @@ const ADD_NEW = '__add_new__' // opens the inline "add a new location" form
 
 import { describeCode, embedded } from '@/lib/restock/low-stock'
 import { loadLowStockSettings } from '@/lib/restock/low-stock-settings'
+import { Modal, ResponsiveTable } from '@/components/shared/mobile'
 export default function StockPage() {
   const [rows, setRows] = useState<ProductStockRow[]>([])
   const [loading, setLoading] = useState(true)
@@ -315,13 +316,13 @@ export default function StockPage() {
   return (
     <div className="space-y-6">
       {/* Summary cards */}
-      <div className="grid grid-cols-3 gap-4">
+      <div className="grid grid-cols-3 gap-4 max-sm:gap-2">
         {[
           { label: 'Total Pairs Deployed', value: loading ? '—' : totalDeployed.toLocaleString(), color: 'bg-blue-500' },
           { label: 'Stores Low Stock', value: loading ? '—' : lowStockStores.toString(), color: 'bg-amber-500' },
           { label: 'Total Active SKUs', value: loading ? '—' : totalSKUs.toString(), color: 'bg-green-500' },
         ].map((card) => (
-          <div key={card.label} className="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
+          <div key={card.label} className="bg-white rounded-xl shadow-sm border border-gray-100 p-5 max-sm:p-3 min-w-0">
             <div className={cn('w-2 h-6 rounded-full mb-3', card.color)} />
             <p className="text-2xl font-bold text-gray-900">{card.value}</p>
             <p className="text-xs text-gray-500 mt-1">{card.label}</p>
@@ -346,14 +347,14 @@ export default function StockPage() {
               className="w-full h-9 pl-9 pr-8 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFD700]"
             />
             {search && (
-              <button type="button" onClick={() => setSearch('')}
+              <button type="button" onClick={() => setSearch('')} aria-label="Clear search"
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
                 <X size={14} />
               </button>
             )}
           </div>
         </div>
-        <div className="overflow-x-auto">
+        <ResponsiveTable stickyFirstColumn>
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-gray-100 bg-gray-50">
@@ -516,7 +517,7 @@ export default function StockPage() {
                   ))}
             </tbody>
           </table>
-        </div>
+        </ResponsiveTable>
       </div>
 
       {/* Other Locations — Central Market, IOI, Custom Printing, active events */}
@@ -548,11 +549,10 @@ export default function StockPage() {
 
       {/* ── Transfer Modal ───────────────────────────────────────────────────── */}
       {transferModal && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4" onClick={() => !transferSaving && setTransferModal(null)}>
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm p-6" onClick={(e) => e.stopPropagation()}>
+        <Modal className="max-w-sm p-6" onBackdrop={() => !transferSaving && setTransferModal(null)}>
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-semibold text-gray-900">Confirm Stock Transfer</h3>
-              <button onClick={() => !transferSaving && setTransferModal(null)}><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
+              <button onClick={() => !transferSaving && setTransferModal(null)} aria-label="Close"><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
             </div>
 
             <div className="flex items-center justify-center gap-2 mb-4 bg-gray-50 rounded-lg py-3">
@@ -632,17 +632,15 @@ export default function StockPage() {
                 Confirm
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
 
       {/* ── History Modal ───────────────────────────────────────────────────────── */}
       {historyModal && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4" onClick={() => setHistoryModal(null)}>
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg max-h-[80vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+        <Modal className="max-w-lg max-h-[80vh] flex flex-col" scrollInside={false} onBackdrop={() => setHistoryModal(null)}>
             <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between shrink-0">
               <h3 className="text-base font-semibold text-gray-900">{historyModal.productName} — Transfer History</h3>
-              <button onClick={() => setHistoryModal(null)}><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
+              <button onClick={() => setHistoryModal(null)} aria-label="Close"><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
             </div>
             <div className="flex-1 overflow-y-auto px-5 py-4">
               {historyItems === null ? (
@@ -669,8 +667,7 @@ export default function StockPage() {
                 </div>
               )}
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
     </div>
   )

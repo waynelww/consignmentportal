@@ -83,8 +83,8 @@ export function PartTimersSection({ eventId, isActive, onChange }: { eventId: st
 
   return (
     <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
-      <div className="flex items-center justify-between mb-3">
-        <div>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div className="min-w-0">
           <h3 className="text-sm font-semibold text-gray-900">Part-timers</h3>
           <p className="text-xs text-gray-500">Who can sell on this event&apos;s POS link. Each signs in with their own 4-digit PIN.</p>
         </div>
@@ -96,11 +96,11 @@ export function PartTimersSection({ eventId, isActive, onChange }: { eventId: st
       </div>
 
       {shownPin && (
-        <div className="mb-3 rounded-lg bg-yellow-50 border border-yellow-200 px-4 py-3 text-sm flex items-center justify-between gap-3">
+        <div className="mb-3 rounded-lg bg-yellow-50 border border-yellow-200 px-4 py-3 text-sm flex flex-wrap items-center justify-between gap-3">
           <span><b>{shownPin.name}</b>&apos;s PIN: <span className="font-mono text-lg font-bold tracking-widest">{shownPin.pin}</span> <span className="text-xs text-gray-500">— shown once, send it to them now</span></span>
           <div className="flex items-center gap-1 shrink-0">
-            <button onClick={() => navigator.clipboard.writeText(`Your Xocks POS PIN: ${shownPin.pin}`).then(() => toast.success('Copied'))} className="p-1.5 text-gray-500 hover:text-gray-900"><Copy size={15} /></button>
-            <button onClick={() => setShownPin(null)} className="p-1.5 text-gray-400 hover:text-gray-700"><X size={15} /></button>
+            <button onClick={() => navigator.clipboard.writeText(`Your Xocks POS PIN: ${shownPin.pin}`).then(() => toast.success('Copied'))} aria-label="Copy PIN message" className="p-1.5 text-gray-500 hover:text-gray-900"><Copy size={15} /></button>
+            <button onClick={() => setShownPin(null)} aria-label="Hide PIN" className="p-1.5 text-gray-400 hover:text-gray-700"><X size={15} /></button>
           </div>
         </div>
       )}
@@ -122,7 +122,7 @@ export function PartTimersSection({ eventId, isActive, onChange }: { eventId: st
               </div>
             )}
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div><label className="text-xs font-medium text-gray-600 block mb-1">Phone</label>
               <input value={phone} onChange={(e) => setPhone(e.target.value)} className={inputCls} placeholder="Optional" inputMode="tel" /></div>
             <div><label className="text-xs font-medium text-gray-600 block mb-1">4-digit PIN</label>
@@ -144,7 +144,7 @@ export function PartTimersSection({ eventId, isActive, onChange }: { eventId: st
       ) : (
         <div className="divide-y divide-gray-50">
           {staff.map((s) => (
-            <div key={s.id} className={cn('py-2.5 flex items-center justify-between gap-3', s.hidden && 'opacity-60')}>
+            <div key={s.id} className={cn('py-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5', s.hidden && 'opacity-60')}>
               <div className="min-w-0">
                 <p className="text-sm font-medium text-gray-900">{s.name} {s.hidden && <span className="text-[10px] font-bold uppercase text-gray-500 bg-gray-100 rounded px-1.5 py-0.5 ml-1">hidden</span>}</p>
                 <p className="text-xs text-gray-400">{[s.phone, `${s.sales} sale${s.sales === 1 ? '' : 's'}`, s.has_pin ? 'PIN set' : 'no PIN'].filter(Boolean).join(' · ')}</p>
@@ -157,7 +157,7 @@ export function PartTimersSection({ eventId, isActive, onChange }: { eventId: st
                       {s.hidden ? <><Eye size={13} /> Show on POS</> : <><EyeOff size={13} /> Hide from POS</>}
                     </button>
                   ) : (
-                    <button onClick={() => remove(s)} title="Remove" className="p-1.5 text-gray-400 hover:text-red-600"><Trash2 size={15} /></button>
+                    <button onClick={() => remove(s)} title="Remove" aria-label="Remove" className="p-1.5 text-gray-400 hover:text-red-600"><Trash2 size={15} /></button>
                   )}
                 </div>
               )}

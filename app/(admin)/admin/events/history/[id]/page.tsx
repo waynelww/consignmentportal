@@ -59,7 +59,7 @@ export default async function EventHistoryDetail({ params }: { params: Promise<{
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <Link href="/admin/events/history" className="text-sm text-gray-500 hover:underline">← Event history</Link>
+          <Link href="/admin/events/history" className="tap text-sm text-gray-500 hover:underline">← Event history</Link>
           <h2 className="text-lg font-semibold text-gray-900 mt-1">{row.name}</h2>
           <p className="text-xs text-gray-500">{row.start_date} – {row.end_date} · {row.days} days · {normalizeCategory(row.category)} · source {row.source}</p>
         </div>

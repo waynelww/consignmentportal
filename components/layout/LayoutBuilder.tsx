@@ -1057,7 +1057,7 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
               <button type="button" onClick={() => setZoom((z) => Math.min(3, +(z + 0.2).toFixed(1)))} className="p-2 rounded-lg bg-gray-100 hover:bg-gray-200" aria-label="Zoom in"><ZoomIn size={14} /></button>
             </div>
           </div>
-          <div ref={wrapRef} className="overflow-auto rounded-lg bg-gray-50 p-3" style={{ maxHeight: '70vh' }}>
+          <div ref={wrapRef} className="touch-exempt overflow-auto rounded-lg bg-gray-50 p-3 max-lg:max-h-[60dvh]" style={{ maxHeight: '70vh' }}>
             {gridBad ? (
               <div className="p-6 text-sm text-red-700">The grid is too big ({grid.w} × {grid.h}). Use a bigger grid cell: the limit is {MAX_GRID_CELLS} per side.</div>
             ) : (
@@ -1110,7 +1110,7 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
       </div>
 
       {/* Save bar */}
-      <div className="lg:sticky lg:bottom-0 z-10 bg-white rounded-xl shadow-lg border border-gray-200 p-3 space-y-3">
+      <div className="sticky bottom-0 z-10 bg-white rounded-xl shadow-lg border border-gray-200 p-3 space-y-3">
         {reasonOpen && (
           <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2">
             <p className="text-xs font-semibold text-amber-900">This layout is Final. Say briefly why it changed.</p>

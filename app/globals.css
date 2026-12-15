@@ -37,3 +37,44 @@ html {
   outline: 2px solid #FFD700;
   outline-offset: 2px;
 }
+
+/* ── Phone and tablet touch layer (admin shell: .xcms-touch) ─────────────────────────────────
+   Below 1024 px only, so the desktop layout does not change. Unlayered on purpose: it must win
+   over Tailwind's text-sm / h-7 utilities. See "Phone layout rules" in docs/OPERATOR_HANDBOOK.md.
+   - Inputs are 16 px (iOS zooms the page on anything smaller) and at least 40 px tall.
+   - Buttons, button-like links, summaries and checkbox labels are at least 40 px to tap.
+     (min-height has no effect on inline links inside a sentence, which stay as they are.)
+   - .touch-exempt opts a drawing surface (layout canvas, 3D view) out. */
+@media (max-width: 1023.98px) {
+  .xcms-touch :where(input:not([type=checkbox], [type=radio], [type=range], [type=color], [type=file], [type=hidden]), select, textarea) {
+    font-size: 16px;
+  }
+  .xcms-touch :where(input:not([type=checkbox], [type=radio], [type=range], [type=color], [type=file], [type=hidden]), select) {
+    min-height: 40px;
+  }
+  .xcms-touch :where(button, [role=button], summary, a[href]) {
+    min-height: 40px;
+  }
+  .xcms-touch :where(button, [role=button]) {
+    min-width: 40px;
+  }
+  .xcms-touch :where(label:has(> input[type=checkbox], > input[type=radio])) {
+    min-height: 40px;
+  }
+  .xcms-touch :where(input[type=checkbox], input[type=radio]) {
+    width: 20px;
+    height: 20px;
+  }
+  /* A standalone link written inline (Back links, sort headers, table links): give it a 40 px row. */
+  .xcms-touch .tap {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    min-width: 40px;
+  }
+  .xcms-touch .touch-exempt,
+  .xcms-touch .touch-exempt :where(button, [role=button], summary, a[href], input, select, label) {
+    min-height: 0;
+    min-width: 0;
+  }
+}

@@ -130,8 +130,11 @@ export default function AiAssistant() {
         onClick={() => setOpen(o => !o)}
         className={cn(
           'fixed bottom-6 right-6 z-50 w-14 h-14 rounded-full shadow-xl flex items-center justify-center transition-all',
+          // Phones: smaller and above a sticky Save bar, so it never covers the main button.
+          'max-lg:bottom-20 max-lg:right-3 max-lg:w-11 max-lg:h-11',
           open ? 'bg-gray-800 rotate-0' : 'bg-[#0A0A0A] hover:scale-105'
         )}
+        aria-label={open ? 'Close assistant' : 'Open assistant'}
       >
         {open
           ? <ChevronDown size={22} className="text-white" />
@@ -141,7 +144,7 @@ export default function AiAssistant() {
 
       {/* Chat panel */}
       {open && (
-        <div className="fixed bottom-24 right-6 z-50 w-[420px] max-w-[calc(100vw-24px)] bg-white rounded-2xl shadow-2xl border border-gray-100 flex flex-col overflow-hidden" style={{ height: '560px' }}>
+        <div className="fixed bottom-24 right-6 z-50 w-[420px] max-w-[calc(100vw-24px)] max-lg:bottom-[8.5rem] max-lg:right-3 max-lg:max-h-[calc(100dvh-10rem)] bg-white rounded-2xl shadow-2xl border border-gray-100 flex flex-col overflow-hidden" style={{ height: '560px' }}>
           {/* Header */}
           <div className="bg-[#0A0A0A] px-5 py-4 flex items-center justify-between flex-shrink-0">
             <div className="flex items-center gap-2.5">

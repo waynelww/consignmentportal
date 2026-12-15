@@ -4,6 +4,7 @@ import { requireHistoryAdmin } from '@/lib/event-history/page-access'
 import { summarise } from '@/lib/event-history/summary'
 import { loadTestEventIds, withoutTestRows } from '@/lib/events/test-events'
 import { CATEGORIES, profit, salesPerDay, normalizeCategory } from '@/lib/event-history/rules'
+import { FiltersToggle, ResponsiveTable, MobileCard, MobileCardList } from '@/components/shared/mobile'
 
 export const dynamic = 'force-dynamic'
 
@@ -62,19 +63,20 @@ export default async function EventHistoryPage({ searchParams }: { searchParams:
     return `?${q.toString()}`
   }
   const th = (col: Sort, label: string) => (
-    <th className="py-2 px-2 text-left font-medium"><Link href={link(col)} className="hover:underline">{label}{sort === col ? (dir === 'asc' ? ' ↑' : ' ↓') : ''}</Link></th>
+    <th className="py-2 px-2 text-left font-medium"><Link href={link(col)} className="tap hover:underline">{label}{sort === col ? (dir === 'asc' ? ' ↑' : ' ↓') : ''}</Link></th>
   )
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
           <h2 className="text-lg font-semibold text-gray-900">Event history</h2>
           <p className="text-xs text-gray-500">Sheet figures are the reference for profit. Shopify figures are read-only and shown for comparison.</p>
         </div>
-        <Link href="/admin/events" className="text-sm text-gray-600 hover:underline">← Events</Link>
+        <Link href="/admin/events" className="tap text-sm text-gray-600 hover:underline">← Events</Link>
       </div>
 
+      <FiltersToggle active={(year !== 'all' ? 1 : 0) + (category !== 'all' ? 1 : 0)}>
       <form className="flex flex-wrap items-end gap-3 text-sm">
         <label className="flex flex-col gap-1">Year
           <select name="year" defaultValue={year} className="border border-gray-200 rounded-lg px-2 py-1.5 bg-white">
@@ -87,6 +89,7 @@ export default async function EventHistoryPage({ searchParams }: { searchParams:
         <input type="hidden" name="sort" value={sort} /><input type="hidden" name="dir" value={dir} />
         <button className="border border-gray-200 rounded-lg px-3 py-1.5 hover:bg-gray-50">Apply</button>
       </form>
+      </FiltersToggle>
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <Stat label="Total sales" value={fmt(s.totalSales)} />
@@ -103,7 +106,38 @@ export default async function EventHistoryPage({ searchParams }: { searchParams:
         </div>
       </div>
 
-      <div className="bg-white border border-gray-200 rounded-xl overflow-x-auto">
+      {/* Phones: sort chips + one card per event; the table from 768 px. */}
+      <div className="md:hidden flex flex-wrap items-center gap-1.5 text-xs">
+        <span className="text-gray-500 mr-1">Sort:</span>
+        {([['start_date', 'Dates'], ['name', 'Event'], ['sales', 'Sales'], ['profit', 'Profit'], ['sales_per_day', 'Sales/day'], ['pairs', 'Pairs']] as Array<[Sort, string]>).map(([col, label]) => (
+          <Link key={col} href={link(col)}
+            className={`px-3 py-1.5 rounded-full border ${sort === col ? 'bg-[#0A0A0A] text-white border-[#0A0A0A]' : 'bg-white border-gray-200 text-gray-600'}`}>
+            {label}{sort === col ? (dir === 'asc' ? ' ↑' : ' ↓') : ''}
+          </Link>
+        ))}
+      </div>
+      <ResponsiveTable className="bg-white border border-gray-200 rounded-xl" cards={
+        <MobileCardList>
+          {rows.map((r) => (
+            <MobileCard key={r.id}
+              title={<Link href={`/admin/events/history/${r.id}`} className="tap text-blue-700 hover:underline">{r.name}</Link>}
+              subtitle={<span className="capitalize">{r.start_date} · {r.days} day{r.days === 1 ? '' : 's'} · {r.category}</span>}
+              fields={[
+                { label: 'Sheet sales', value: <span className="tabular-nums">{fmt2(r.sales)}</span> },
+                { label: 'Profit', value: <span className={`tabular-nums ${r.profit < 0 ? 'text-red-600' : ''}`}>{fmt2(r.profit)}</span> },
+              ]}
+              more={[
+                { label: 'Shopify sales', value: r.shopify_sales == null ? '–' : fmt2(r.shopify_sales) },
+                { label: 'Diff', value: <span className={r.diff != null && Math.abs(r.diff) > 1 ? 'text-amber-700 font-semibold' : ''}>{r.diff == null ? '–' : (r.diff > 0 ? '+' : '') + fmt2(r.diff)}</span> },
+                { label: 'Sales/day', value: fmt2(r.spd) },
+                { label: 'Pairs', value: r.pairs },
+                { label: 'Source', value: r.source },
+              ]}
+            />
+          ))}
+          {rows.length === 0 && <p className="py-6 text-center text-sm text-gray-400">No events match.</p>}
+        </MobileCardList>
+      }>
         <table className="w-full text-sm">
           <thead className="bg-gray-50 text-xs text-gray-500">
             <tr>
@@ -137,7 +171,7 @@ export default async function EventHistoryPage({ searchParams }: { searchParams:
             {rows.length === 0 && <tr><td colSpan={11} className="py-6 text-center text-gray-400">No events match.</td></tr>}
           </tbody>
         </table>
-      </div>
+      </ResponsiveTable>
       <p className="text-xs text-gray-400">Amber difference = Shopify and sheet differ by more than RM1. Profit uses the sheet figure.</p>
     </div>
   )

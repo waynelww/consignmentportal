@@ -18,6 +18,7 @@ import {
 } from '@/lib/layout/types'
 import { PART_VARIANTS, PART_VARIANT_LABELS, type PartDef } from '@/lib/layout/parts'
 import { checkRecipe } from '@/lib/layout/recipes'
+import { StickyActionBar } from '@/components/shared/mobile'
 
 type Body = Record<string, unknown>
 
@@ -410,7 +411,7 @@ export function FixtureLibrary() {
 
       {form && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true">
-          <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-2xl bg-white p-5 shadow-xl sm:rounded-2xl">
+          <div className="max-h-[92vh] max-sm:max-h-[calc(100dvh-0.75rem)] w-full max-w-lg overflow-y-auto overscroll-contain rounded-t-2xl bg-white p-5 pb-[max(env(safe-area-inset-bottom),1.25rem)] shadow-xl sm:rounded-2xl">
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-base font-bold text-gray-900">{form.id ? 'Edit fixture' : 'Add fixture'}</h3>
               <button type="button" onClick={() => setForm(null)} aria-label="Close" className="p-1 text-gray-500 hover:text-gray-900"><X size={18} /></button>
@@ -548,13 +549,13 @@ export function FixtureLibrary() {
               />
             </div>
 
-            <div className="mt-5 flex justify-end gap-2">
+            <StickyActionBar className="mt-5 flex justify-end gap-2">
               <button type="button" onClick={() => setForm(null)} className="px-4 py-2 text-xs font-semibold text-gray-600">Cancel</button>
               <button type="button" disabled={saving || uploading || !form.name.trim()} onClick={save}
                 className="rounded-lg bg-[#0A0A0A] px-4 py-2 text-xs font-semibold text-[#FFD700] disabled:opacity-40">
                 {saving ? 'Saving…' : 'Save fixture'}
               </button>
-            </div>
+            </StickyActionBar>
           </div>
         </div>
       )}

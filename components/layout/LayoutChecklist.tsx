@@ -19,6 +19,7 @@ import { clearPackOverride, reasonOk, setPackOverride } from '@/lib/layout/pack-
 import type { PackOverride } from '@/lib/layout/types'
 import { PackPhotos, type PackPhotoItem } from '@/components/layout/PackPhotos'
 import { photoCountLine } from '@/lib/layout/pack-photos'
+import { ResponsiveTable } from '@/components/shared/mobile'
 
 type Props = { view: AdminLayoutView; eventId: string; onChanged: () => void; /** The Plan has unsaved changes: amounts can wait (a reload would drop them). */ planDirty?: boolean }
 
@@ -200,7 +201,7 @@ export function LayoutChecklist({ view, eventId, onChanged, planDirty = false }:
         {list.lines.length === 0 ? (
           <p className="py-4 text-center text-xs text-gray-400">No parts needed yet. Place fixtures or add extras on the Plan tab.</p>
         ) : (
-          <table className="w-full text-sm">
+          <ResponsiveTable stickyFirstColumn><table className="w-full text-sm">
             <thead>
               <tr className="border-b border-gray-100 text-xs text-gray-500">
                 <th className="py-2 text-left font-semibold">Part</th>
@@ -232,7 +233,7 @@ export function LayoutChecklist({ view, eventId, onChanged, planDirty = false }:
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></ResponsiveTable>
         )}
       </section>
 
@@ -291,7 +292,7 @@ export function LayoutChecklist({ view, eventId, onChanged, planDirty = false }:
           <p className="text-xs text-gray-500">Nothing outstanding. There is no loss to confirm.</p>
         ) : (
           <>
-            <table className="w-full text-sm">
+            <ResponsiveTable stickyFirstColumn><table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-gray-100 text-xs text-gray-500">
                   <th className="py-2 text-left font-semibold">Part</th>
@@ -310,7 +311,7 @@ export function LayoutChecklist({ view, eventId, onChanged, planDirty = false }:
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></ResponsiveTable>
             <p className="mt-2 text-xs font-semibold text-gray-800">{outLines.length} part{outLines.length === 1 ? '' : 's'}, {outQty} in total outstanding.</p>
           </>
         )}

@@ -194,7 +194,7 @@ export default function ImportProductsPage() {
     <div className="max-w-5xl space-y-6">
       {/* Header */}
       <div className="flex items-center gap-3">
-        <Link href="/admin/products" className="text-gray-400 hover:text-gray-600 transition-colors">
+        <Link href="/admin/products" aria-label="Back to products" className="tap max-lg:w-10 max-lg:justify-center text-gray-400 hover:text-gray-600 transition-colors">
           <ArrowLeft size={20} />
         </Link>
         <div>
