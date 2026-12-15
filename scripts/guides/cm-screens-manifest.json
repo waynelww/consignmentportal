@@ -88,7 +88,7 @@
       "tap_path": "screens/01-sign-in/01-3-tap.png",
       "width": 780,
       "height": 1688,
-      "tap_target": "number key 5",
+      "tap_target": "the number keys as you type",
       "tap_found": true
     },
     {
@@ -138,7 +138,7 @@
       "tap_path": "screens/02-start-shift/02-4-tap.png",
       "width": 780,
       "height": 1688,
-      "tap_target": "the Offline badge at the top",
+      "tap_target": "the offline banner at the top",
       "tap_found": true
     },
     {

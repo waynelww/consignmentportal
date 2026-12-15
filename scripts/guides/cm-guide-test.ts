@@ -159,6 +159,22 @@ async function openHelp(page: any) {
   await page.waitForSelector('[role=dialog]', { timeout: 5000 })
 }
 
+/** Blind count: every DISPLAY box starts empty, shows only a grey "target" hint, and submit stays blocked. */
+async function blindCountCheck(c: Ctx, area: string, submitName: RegExp | null) {
+  // SKU boxes only ("Count A27"): the first box for each SKU is DISPLAY, the second (end of day) is BACK.
+  // Cash boxes ("Count of RM 10") are not part of this check.
+  const rows: { name: string; value: string; hint: string }[] = await c.page.locator('input[aria-label^="Count "]')
+    .evaluateAll((els: any[]) => els.map((e) => ({ name: e.getAttribute('aria-label') ?? '', value: e.value, hint: e.placeholder })))
+  const seen = new Set<string>()
+  const display = rows.filter((r) => /^Count [A-Z]{1,2}\d+$/.test(r.name) && !seen.has(r.name) && seen.add(r.name))
+  const n = display.length
+  record(area, `every DISPLAY box starts empty (${n} boxes)`, c.vp, n > 0 && display.every((r) => r.value === ''), display.filter((r) => r.value !== '').map((r) => r.name).join(',') || 'all blank')
+  record(area, 'each DISPLAY box shows a grey "target" hint', c.vp, n > 0 && display.every((r) => /^target \d+$/.test(r.hint)), display.slice(0, 3).map((r) => r.hint).join(' | '))
+  const submit = submitName ? c.page.getByRole('button', { name: submitName }) : c.page.locator('div.fixed.bottom-0 button').last()
+  const disabled = await submit.isDisabled()
+  record(area, 'submit stays disabled while boxes are blank', c.vp, disabled, '')
+}
+
 /** Overflow, button sizes and cover, measured on the page as it is now.
  *  guideSmall: guide controls (Help button, sheet buttons) under 40 px. tillSmall: the till's own buttons under 40 px.
  *  guideCovered: a guide control on top of a till button (only the guide is in scope for the cover rule). */
@@ -394,11 +410,13 @@ async function run() {
         // Handover (outgoing): count, share screen, then cancel.
         await c.page.getByRole('button', { name: /^Handover/ }).click()
         await checkScreen(c, '9 Handover (outgoing)', 9)
+        await blindCountCheck(c, '9 Handover (outgoing)', /^Count DISPLAY/)
         await c.page.getByRole('button', { name: 'Back' }).first().click().catch(() => {})
 
         // End of day: count, submit, result.
         await c.page.getByRole('button', { name: /^End of day/ }).click()
         await checkScreen(c, '11 End of day', 11)
+        await blindCountCheck(c, '11 End of day', /^Count every SKU/)
         const qtyInputs = c.page.locator('input[aria-label^="Count "]')
         const n = await qtyInputs.count()
         for (let i = 0; i < n; i++) await qtyInputs.nth(i).fill('1')

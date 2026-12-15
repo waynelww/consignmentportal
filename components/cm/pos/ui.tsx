@@ -159,11 +159,13 @@ export function QtyGroup({ title, children }: { title: string; children: ReactNo
  * One number per SKU, typed or stepped. `value` is the text in the box: blank means
  * not entered. There is no default and no maximum, so nothing on screen hints at stock.
  */
-export function QtyRow({ item, value, onChange, subline }: {
+export function QtyRow({ item, value, onChange, subline, hint }: {
   item: QtyItem
   value: string
   onChange: (next: string) => void
   subline?: ReactNode
+  /** Grey text shown only while the box is empty. It is never a value. */
+  hint?: string
 }) {
   const n = parseCount(value)
   const set = (next: number) => onChange(String(Math.max(0, next)))
@@ -179,11 +181,11 @@ export function QtyRow({ item, value, onChange, subline }: {
       <div className="flex items-center gap-1.5 shrink-0">
         <button type="button" onClick={() => set((n ?? 0) - 1)}
           className="w-11 h-11 rounded-full border border-gray-300 bg-white text-xl font-semibold active:bg-gray-100" aria-label={`Less ${item.sku}`}>−</button>
-        <input inputMode="numeric" value={value} placeholder="—"
+        <input inputMode="numeric" value={value} placeholder={hint ?? '—'}
           onFocus={(e) => e.currentTarget.select()}
           onChange={(e) => onChange(e.target.value.replace(/\D/g, '').slice(0, 5))}
           aria-label={`Count ${item.sku}`}
-          className="w-16 h-11 rounded-lg border border-gray-300 text-center text-xl font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#008060]" />
+          className="w-16 h-11 rounded-lg border border-gray-300 text-center text-xl font-bold tabular-nums placeholder:text-xs placeholder:font-normal placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-[#008060]" />
         <button type="button" onClick={() => set((n ?? 0) + 1)}
           className="w-11 h-11 rounded-full border border-gray-300 bg-white text-xl font-semibold active:bg-gray-100" aria-label={`More ${item.sku}`}>+</button>
       </div>

@@ -192,7 +192,7 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
         <div className="flex gap-2 overflow-x-auto px-3 pb-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {CHIPS.map((c) => (
             <button key={c.key} onClick={() => setChip(c.key)}
-              className={cn('shrink-0 h-9 px-3.5 rounded-full text-sm font-medium border',
+              className={cn('shrink-0 h-10 px-3.5 rounded-full text-sm font-medium border',
                 chip === c.key ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 border-gray-200')}>
               {c.label}
             </button>
@@ -255,7 +255,7 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
 
       {cartOpen && (
         <FullScreen title="Cart" onBack={() => setCartOpen(false)}
-          right={itemCount > 0 ? <button onClick={() => { if (confirm('Clear the cart?')) clearCart() }} className="text-sm font-medium text-red-600 px-2">Clear</button> : null}>
+          right={itemCount > 0 ? <button onClick={() => { if (confirm('Clear the cart?')) clearCart() }} className="h-10 text-sm font-medium text-red-600 px-2">Clear</button> : null}>
           {itemCount === 0 ? <p className="text-center text-gray-400 text-sm py-16">The cart is empty</p> : (
             <>
               {priced && !priced.ok && <div className="p-3"><Banner tone="bad">{priced.error}</Banner></div>}

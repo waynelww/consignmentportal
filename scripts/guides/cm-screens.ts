@@ -216,6 +216,20 @@ async function takePhoto(page: any): Promise<void> {
   await page.getByRole('img', { name: 'Photo taken' }).waitFor()
 }
 
+/** Type a test count into every DISPLAY box. The till starts them blank (blind count); the DISPLAY
+ *  box is the first box for each SKU, since DISPLAY comes before BACK. */
+async function fillDisplayCounts(page: any, value: string): Promise<void> {
+  // SKU boxes only ("Count A27"). Cash boxes are "Count of RM 10" and are left alone.
+  const boxes = page.locator('input[aria-label^="Count "]')
+  const names: string[] = await boxes.evaluateAll((els: any[]) => els.map((e) => e.getAttribute('aria-label') ?? ''))
+  const seen = new Set<string>()
+  for (let i = 0; i < names.length; i++) {
+    if (!/^Count [A-Z]{1,2}\d+$/.test(names[i]) || seen.has(names[i])) continue
+    seen.add(names[i])
+    await boxes.nth(i).fill(value)
+  }
+}
+
 /** End of day or handover count: fill every BACK box with a test count (the till never prefills BACK). */
 async function fillBackCounts(page: any, skus: string[], value: string): Promise<void> {
   for (const sku of skus) {
@@ -473,6 +487,7 @@ async function topic9(browser: any, errors: string[], run: Run): Promise<void> {
   await homeBtn(pa, 'Handover').click()
   await run.shot('09-2', () => pa.getByRole('textbox', { name: 'Count A27' }))
   await pa.getByRole('textbox', { name: 'Count A27' }).click()
+  await fillDisplayCounts(pa, '6')
   await run.shot('09-3', () => named(pa, 'More RM 10'))
   await named(pa, 'More RM 10').click()
   await run.shot('09-4', () => pa.getByLabel(/Card terminal settlement total/))
@@ -563,6 +578,7 @@ async function topic11(browser: any, errors: string[], run: Run): Promise<void> 
   await page.getByRole('textbox', { name: 'Count A27' }).first().waitFor()
   await run.shot('11-2', () => page.getByRole('textbox', { name: 'Count A27' }).first())
   await page.getByRole('textbox', { name: 'Count A27' }).first().click()
+  await fillDisplayCounts(page, '6')
   await run.shot('11-3', () => page.getByRole('textbox', { name: 'Count A27' }).nth(1))
   await page.getByRole('textbox', { name: 'Count A27' }).nth(1).click()
   await run.shot('11-4', () => named(page, 'More RM 10'))
@@ -594,6 +610,7 @@ async function topic12(browser: any, errors: string[], run: Run): Promise<void> 
   await home(page)
   await homeBtn(page, 'End of day').click()
   await page.getByRole('textbox', { name: 'Count A27' }).first().waitFor()
+  await fillDisplayCounts(page, '6')
   await named(page, 'More RM 10').click()
   await page.getByLabel(/Card terminal settlement total/).fill('10.00')
   await fillBackCounts(page, ZONE_SKUS, '2')
@@ -626,6 +643,7 @@ async function walkthrough(browser: any, errors: string[], run: Run): Promise<vo
   await named(page, '← Home').click().catch(async () => exactRe(page, /^← Home/).click())
   await home(page)
   await homeBtn(page, 'Handover').click()
+  await fillDisplayCounts(page, '6')
   await named(page, 'More RM 10').click()
   await page.getByLabel(/Card terminal settlement total/).fill('10.00')
   await page.getByRole('button', { name: /Stay as helper/ }).click()
