@@ -1539,6 +1539,7 @@ and types go on each, and the stock list that comes out of it.
   closed, or whose end date is before today (MYT), and that has POS sales. If a colour has no history,
   use the average over that type's colours with history. The multiplier
   defaults to 1.0 and is shown with the formula.
+- **Packing round-up (15 Dec 2026):** each colour's total (display + backup) is rounded up to the nearest 10 pairs (37 → 40, 40 stays 40, 0 stays 0). Display is never changed; the extra pairs are added to Backup. `roundPackTotal` / `PACK_ROUND_PAIRS` in `lib/layout/outputs.ts`; rows also carry `backup_estimate` (history only) and `round_up`.
 - **Draft and Final:** a layout is Draft until an admin or ops manager presses
   **Mark as final** (card at the top of the layout page, with a confirm). There
   is no automatic switch by date. Marking needs a saved layout and no unsaved

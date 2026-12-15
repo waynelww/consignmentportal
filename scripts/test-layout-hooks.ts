@@ -254,8 +254,11 @@ test('Outputs: display pairs = hooks × pairs per hook, summed over racks; backu
   assert.equal(row('b').display, 48) // 5 + 1 hooks × 8
   assert.equal(row('a').display, 12) // 2 hooks × 6
   assert.equal(out.totals.display, 60)
-  assert.equal(out.totals.backup, 0)
-  assert.equal(out.totals.total, 60)
+  // No history: no estimated backup; totals are rounded up to whole tens for packing.
+  assert.ok(out.stock.flatMap((g) => g.rows).every((r) => r.backup_estimate === 0))
+  assert.equal(row('b').total, 50) // 48 → 50
+  assert.equal(row('a').total, 20) // 12 → 20
+  assert.equal(out.totals.total, 70)
 })
 
 test('Outputs: the rack line says hooks given out and the pairs they hold', () => {
