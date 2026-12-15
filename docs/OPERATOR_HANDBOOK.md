@@ -1923,6 +1923,39 @@ Three display props. They hold no sock stock.
   bottom segments read sideways). The 3D view was checked in a headless browser with mock data,
   not on a phone with live data.
 
+#### Stacked Stock boxes (stack)
+
+One placed Stock box can stand for a stack of 1–6 boxes on top of each other. Stored as
+`stack` on the placed fixture in the layout content (no table, no migration).
+
+- **Who can stack:** only a box fixture with `no_stock = true` (the Stock box; a missing style
+  counts as a box). Any other fixture, including the wheel, the drop ball and the Table, has
+  no `stack`: `withoutStrayStacks()` (`lib/layout/stacks.ts`) strips it on save, and `stackOf()`
+  reads it as 1 anyway.
+- **Stored value:** `stack` is a whole number 1–6 (`lib/layout/validate.ts`, zod). A value of 1
+  is saved as missing, so an unstacked box saves exactly as before. Missing = 1 everywhere.
+- **Inspector (Plan tab):** tap a Stock box. Under Rotate / Duplicate / Delete is **Stacked**
+  with − N + buttons (40 px, phone-friendly), default 1, min 1, max 6. The footprint stays the
+  same, and the change is saved with the layout like any other edit.
+- **Plan:** the label reads "Stock box ×3" when stacked; the footprint is one box.
+- **Used vs owned and the over-owned warning:** a stack of N counts as N Stock boxes used
+  (`buildOutputs`). The accessories of the Stock box are counted N times as well. "Stock box:
+  5 used, only 4 owned" is the same warning as before, with the stacked count.
+- **Checklist:** the Stock box's recipe × N (if it ever gets a recipe). A stack of 3 with a
+  recipe of 2 crates needs 6 crates.
+- **3D view:** N boxes of the Stock box's height on top of each other, same footprint and
+  rotation, with a dark edge on each box so the boxes read as separate. The name sits above the
+  top box. The camera frames the whole stack. The shared rule is `stackLevels()` in
+  `lib/layout/stacks.ts`, used by `components/layout/View3DScene.tsx`.
+- **History:** "Stock box 1: stacked 1 → 3" (the copy number is the order placed, as for every
+  fixture line). Unstacking reads "stacked 3 → 1".
+- **Stock and backup:** unchanged. A Stock box is a prop and holds no stock, stacked or not.
+- **Old layouts** (no `stack` anywhere) behave exactly as before. Covered by
+  `npx tsx scripts/test-layout-stacks.ts` (saves and loads, limits 1–6, stripping, used count and
+  the warning, parts × stack, 3D heights, history line, old layouts).
+- **Not checked in a browser:** the stepper and the 3D stack were not run on a phone with live
+  data. Check them on the deployed site before relying on them at an event.
+
 ### Sidebar (admin)
 
 The admin sidebar is grouped as: Overview · Consignment · Events · Central Market ·

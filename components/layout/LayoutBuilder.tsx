@@ -13,6 +13,7 @@ import { LayoutCanvas, type CanvasGhost, type CanvasItem, type CanvasZone } from
 import { canPlace, firstFreeSpot, gridSize, insideGrid, rectOf, type Rect } from '@/lib/layout/geometry'
 import { defaultPairsEach, pairsFor, pegboardPanels, planPairsFor } from '@/lib/layout/outputs'
 import { pruneBoards } from '@/lib/layout/boards'
+import { STACK_MAX, STACK_MIN, isStackable, stackOf, storedStack } from '@/lib/layout/stacks'
 import { checkLayoutGeometry } from '@/lib/layout/validate'
 import { diffLayout } from '@/lib/layout/diff'
 import { formatMeasure } from '@/lib/layout/format'
@@ -423,6 +424,15 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
     setDraft((prev) => ({ ...prev, items: prev.items.map((i) => (i.id === id ? fn(i) : i)) }))
   }
 
+  /** Stock box: how many are stacked here (1–6). 1 is stored as missing, so an unstacked box saves as before. */
+  function setStack(id: string, n: number) {
+    updateItem(id, (it) => {
+      const { stack: _previous, ...rest } = it
+      const next = storedStack(n)
+      return next === undefined ? (rest as PlacedFixture) : { ...rest, stack: next }
+    })
+  }
+
   // Keyboard on desktop: Delete removes the selected fixture, R turns it.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -552,7 +562,7 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
     return [{
       id: it.id, x: r.x, y: r.y, w: r.w, h: r.h,
       name: def.name, color: def.color, photo_url: def.photo_url,
-      pairs, colours: it.product_ids.length, patches: it.patches, selected: it.id === selectedId,
+      pairs, colours: it.product_ids.length, patches: it.patches, selected: it.id === selectedId, stack: stackOf(it, def),
     }]
   })
   const canvasZones: CanvasZone[] = draft.zones.map((z) => {
@@ -604,6 +614,25 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
             <button type="button" onClick={() => duplicate(item.id)} className={buttonClass}><Copy size={14} /> Duplicate</button>
             <button type="button" onClick={deleteFixture} className={cn(buttonClass, 'bg-red-50 text-red-600 hover:bg-red-100')}><Trash2 size={14} /> Delete</button>
           </div>
+          {isStackable(def) && (() => {
+            const stack = stackOf(item, def)
+            const stepClass = 'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white text-lg font-bold text-gray-800 shadow-sm hover:bg-gray-100 disabled:opacity-40'
+            return (
+              <div className="flex items-center justify-between gap-2 rounded-lg bg-gray-50 p-2">
+                <div>
+                  <p className="text-xs font-semibold text-gray-800">Stacked</p>
+                  <p className="text-[11px] text-gray-500">Boxes on top of each other ({STACK_MIN} to {STACK_MAX})</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button type="button" aria-label="One box fewer" disabled={stack <= STACK_MIN}
+                    onClick={() => setStack(item.id, stack - 1)} className={stepClass}>−</button>
+                  <span className="w-6 text-center text-base font-bold tabular-nums" aria-live="polite">{stack}</span>
+                  <button type="button" aria-label="One box more" disabled={stack >= STACK_MAX}
+                    onClick={() => setStack(item.id, stack + 1)} className={stepClass}>+</button>
+                </div>
+              </div>
+            )
+          })()}
         </div>
       )
     }

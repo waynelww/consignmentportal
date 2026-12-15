@@ -5,6 +5,7 @@
 import type { LayoutContent, LayoutExtra, PackOverride, PlacedFixture, HookType, HooksPerBoard } from './types'
 import { HOOK_TYPE_LABELS, PRODUCT_TYPE_LABELS, type LayoutProductType } from './types'
 import { layoutHooks } from './hooks'
+import { DEFAULT_STACK } from './stacks'
 import { boardLabel } from './boards'
 
 export interface DiffNames {
@@ -83,6 +84,12 @@ function fixtureLines(prev: PlacedFixture, next: PlacedFixture, names: DiffNames
   }
   if (prev.patches !== next.patches) {
     out.push(`${copyLabel}: patches ${next.patches ? 'on' : 'off'}`)
+  }
+  // Stock box stacks: "Stock box 1: stacked 1 → 3". A missing stack reads as 1.
+  const prevStack = prev.stack ?? DEFAULT_STACK
+  const nextStack = next.stack ?? DEFAULT_STACK
+  if (prevStack !== nextStack) {
+    out.push(`${copyLabel}: stacked ${prevStack} → ${nextStack}`)
   }
   const prevPatchMachines = prev.bring_patch_machines !== false
   const nextPatchMachines = next.bring_patch_machines !== false

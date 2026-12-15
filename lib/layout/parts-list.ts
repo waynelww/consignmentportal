@@ -8,6 +8,7 @@ import { effectiveNeeded } from './pack-overrides'
 import { HOOK_PART_NAME, partNameKey, PART_VARIANT_LABELS, type PartDef, type PartKind, type PartVariant } from './parts'
 import { itemHooks, layoutHooks } from './hooks'
 import { findStandRuns, rackInputs, totalStands } from './racks'
+import { stackOf } from './stacks'
 
 export interface PartsListLine {
   part_id: string
@@ -80,6 +81,8 @@ export function buildPartsList(input: { content: LayoutContent; fixtures: Fixtur
     const def = defById.get(item.fixture_id)
     if (!def) continue
     const recipe = def.recipe ?? []
+    // A stack of N Stock boxes needs N copies of the recipe (see stacks.ts). Any other fixture is 1.
+    const copies = stackOf(item, def)
     // Optional lines (the Table's patch machines) are left out when this placed fixture has them off.
     const optionalOn = item.bring_patch_machines !== false
     for (const line of recipe) {
@@ -88,12 +91,12 @@ export function buildPartsList(input: { content: LayoutContent; fixtures: Fixtur
         continue
       }
       if (line.optional && !optionalOn) continue
-      if (line.role !== 'stand') add(line.part_id, 'fixtures', line.qty)
+      if (line.role !== 'stand') add(line.part_id, 'fixtures', line.qty * copies)
     }
     const panels = recipe.filter((l) => l.role === 'pegboard').reduce((s, l) => s + l.qty, 0)
     if (panels > 0) {
       const hooks = itemHooks(item, layout)
-      const count = panels * hooks.perBoard
+      const count = panels * hooks.perBoard * copies
       const hookName = HOOK_PART_NAME[hooks.type]
       const hookPart = partByKey.get(partNameKey(hookName))
       if (hookPart) {
@@ -108,7 +111,7 @@ export function buildPartsList(input: { content: LayoutContent; fixtures: Fixtur
         hook_type: hooks.type,
         hooks: count,
         part: hookName,
-        text: `${def.name}: ${fmtPanels(panels)} × ${hooks.perBoard} hooks = ${count} ${hookName}`,
+        text: `${def.name}: ${fmtPanels(panels)} × ${hooks.perBoard} hooks${copies > 1 ? ` × ${copies} stacked` : ''} = ${count} ${hookName}`,
       })
     }
   }

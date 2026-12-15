@@ -133,6 +133,12 @@ export interface PlacedFixture {
   hooks?: Record<string, number>
   /** Patches are listed with no count, as on the POS. */
   patches: boolean
+  /**
+   * Stock box only (see isStackable in stacks.ts): how many boxes are stacked on top of each other
+   * in this one place, 1–6. Missing = 1. Counts as that many Stock boxes in used vs owned, the stock
+   * boxes' parts and the 3D view. Stripped on save for any other fixture.
+   */
+  stack?: number
   /** Per-fixture override of the layout's hooks per board (null / missing = layout default). */
   hooks_per_board?: HooksPerBoard | null
   /** Per-fixture override of the layout's hook type (null / missing = layout default). */

@@ -9,6 +9,7 @@ import { diffLayout } from './diff'
 import { materialiseHooks } from './rack-hooks'
 import { enforceManualSwitch } from './colour-mode'
 import { checkLayoutGeometry, isLayoutColour } from './validate'
+import { withoutStrayStacks } from './stacks'
 import { eventDays, layoutStatus, finalReminder, changesSinceFinal, mytToday } from './status'
 import { DEFAULT_LAYOUT_CONTENT, FIXTURE_STYLES, type Accessory, type FixtureDef, type FixtureStyle, type LayoutContent, type LayoutUnit } from './types'
 import { cellSizeMetres } from './geometry'
@@ -356,6 +357,8 @@ export async function saveLayout(svc: Svc, input: SaveInput): Promise<SaveResult
   if (badColour) throw new LayoutError(400, 'A colour in this layout is not in the product list any more. Remove it and save again.')
   const unknownFixture = input.content.items.find((i) => !fixtureById.has(i.fixture_id))
   if (unknownFixture) throw new LayoutError(400, 'A fixture in this layout is no longer in the library.')
+  // A stack count is only kept on a Stock box: any other fixture's value is dropped before the save.
+  input = { ...input, content: withoutStrayStacks(input.content, fixtureById) }
 
   const geometry = checkLayoutGeometry(input.content, fixtures, { fixtureName: (id) => fixtureById.get(id)?.name ?? 'A fixture' })
   if (geometry.length) throw new LayoutError(400, geometry[0])

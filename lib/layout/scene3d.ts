@@ -15,6 +15,7 @@ import { fixtureHeightMetres, defaultFor, metresPerUnit } from './heights'
 import { rackHeightMetres } from './racks'
 import { counterHeightMetres } from './counter-view'
 import { propHeightMetres, propKindOf } from './special-view'
+import { stackHeight, stackOf } from './stacks'
 import type { FixtureDef, LayoutContent, PlacedFixture } from './types'
 
 export type Edge = 'north' | 'south' | 'east' | 'west'
@@ -36,8 +37,10 @@ export interface SceneBox {
   /** Footprint, metres (after rotation). */
   w: number
   d: number
-  /** Height, metres. */
+  /** Height of one box, metres. */
   h: number
+  /** Boxes stacked on top of each other (Stock box only; 1 otherwise). The stack is `stack × h` tall. */
+  stack: number
   /** Library colour (or a neutral grey). */
   color: string
   heightIsDefault: boolean
@@ -158,6 +161,7 @@ export function buildScene3D(
       w: r.w * cellX,
       d: r.h * cellZ,
       h: h.metres,
+      stack: stackOf(item, def),
       color: def.color ?? NEUTRAL,
       heightIsDefault: h.isDefault,
       photoKind: defaultFor(name).kind,
@@ -166,7 +170,8 @@ export function buildScene3D(
     })
   }
 
-  const maxHeight = boxes.reduce((m, b) => Math.max(m, b.h), 0)
+  // A stack is as tall as all its boxes, so the camera frames the whole stack.
+  const maxHeight = boxes.reduce((m, b) => Math.max(m, stackHeight(b.h, b.stack)), 0)
   const size = Math.max(width, depth, maxHeight, 1)
   const dist = (size / 2 / FIELD_OF_VIEW_HALF_TAN) * 1.15
   const n = outward(front)

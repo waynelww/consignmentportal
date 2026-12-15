@@ -14,6 +14,7 @@ import { Download, Maximize, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { formatMeasure } from '@/lib/layout/format'
 import { buildScene3D, type ColourRef, type Edge, type SceneBox, type Scene3DModel, type CameraPreset } from '@/lib/layout/scene3d'
+import { stackHeight, stackLevels } from '@/lib/layout/stacks'
 import {
   PEG_HOLE_PITCH_M,
   PEG_HOOK_OUT_M,
@@ -770,6 +771,7 @@ function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, reques
 
   function addNameLabel(b: SceneBox, pegboard: boolean, extraTop = 0) {
     // Name above the fixture (always faces the camera). Racks hang their photos on the front, so no top offset.
+    // A stack's name sits above its top box (extraTop is the height of the boxes below it).
     const label = nameSprite(b.name)
     track(label.texture)
     track(label.sprite.material)
@@ -779,13 +781,21 @@ function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, reques
   }
 
   function addBox(b: SceneBox) {
+    // A stack of N Stock boxes: N boxes of the same footprint, one on top of the other. Each has its own
+    // outline, so the dark edge between two boxes shows where one ends and the next begins.
+    const levels = stackLevels(b.h, b.stack)
     const geo = track(new THREE.BoxGeometry(b.w, b.h, b.d))
-    const mesh = add(new THREE.Mesh(geo, track(new THREE.MeshLambertMaterial({ color: b.color }))))
-    mesh.position.set(b.x, b.h / 2, b.z)
-    const edges = new THREE.LineSegments(track(new THREE.EdgesGeometry(geo)), track(new THREE.LineBasicMaterial({ color: '#0A0A0A', transparent: true, opacity: 0.5 })))
-    mesh.add(edges)
+    const mat = track(new THREE.MeshLambertMaterial({ color: b.color }))
+    const edgeGeo = track(new THREE.EdgesGeometry(geo))
+    const edgeMat = track(new THREE.LineBasicMaterial({ color: '#0A0A0A', transparent: true, opacity: 0.5 }))
+    for (const level of levels) {
+      const mesh = add(new THREE.Mesh(geo, mat))
+      mesh.position.set(b.x, (level.bottom + level.top) / 2, b.z)
+      mesh.add(new THREE.LineSegments(edgeGeo, edgeMat))
+    }
+    const topY = stackHeight(b.h, b.stack)
 
-    addNameLabel(b, false)
+    addNameLabel(b, false, topY - b.h)
 
     if (!photos || b.skus.length === 0) return
     const n = Math.min(b.skus.length, MAX_TILES)
@@ -797,7 +807,7 @@ function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, reques
       const size = Math.min(b.w / cols * 0.86, b.d / rows * 0.86, TILE_MAX_M)
       if (size < 0.02) return
       const group = add(new THREE.Group())
-      group.position.set(b.x, b.h + 0.004, b.z)
+      group.position.set(b.x, topY + 0.004, b.z)
       group.rotation.x = -Math.PI / 2
       tiles.forEach((t, i) => {
         const c = i % cols
@@ -815,7 +825,7 @@ function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, reques
     const faceW = horizontal ? b.w : b.d
     const cols = Math.max(1, Math.min(n, Math.floor(faceW / 0.18)))
     const rows = Math.ceil(n / cols)
-    const size = Math.min(faceW / cols * 0.86, (b.h * 0.8) / rows, TILE_MAX_M)
+    const size = Math.min(faceW / cols * 0.86, (topY * 0.8) / rows, TILE_MAX_M)
     if (size < 0.02) return
     const group = add(new THREE.Group())
     const eps = 0.004
@@ -826,7 +836,7 @@ function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, reques
       const c = i % cols
       const r = Math.floor(i / cols)
       const u = -((cols - 1) / 2 - c) * (faceW / cols)
-      const v = b.h / 2 + ((rows - 1) / 2 - r) * (size * 1.02)
+      const v = topY / 2 + ((rows - 1) / 2 - r) * (size * 1.02)
       addTile(group, t, size, u, v, 0)
     })
   }
