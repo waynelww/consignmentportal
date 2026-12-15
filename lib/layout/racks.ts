@@ -139,7 +139,13 @@ export interface PegboardSpec {
   depth: number
   /** Height, metres. */
   height: number
+  /** Pegboard panels drawn (hooks are counted from these). */
   panels: number
+  /**
+   * Panel positions the rack has in its frame (the recipe's count). Equal to `panels` unless the rack
+   * runs with fewer panels, then the top positions are left empty. Missing = `panels`.
+   */
+  slots?: number
   bottomPanels: number
   hooksPerBoard: number
   bulbs: number
@@ -220,11 +226,13 @@ export function pegboardGeometry(spec: PegboardSpec): PegboardGeometry {
   boxes.push({ kind: 'stand', side: 'right', x0: W - PEG.stand, x1: W, y0: PEG.base, y1: H, z0: D / 2 - 0.015, z1: D / 2 + 0.015 })
 
   const panels = Math.max(0, Math.floor(spec.panels))
+  // Panels stand from the bottom; with fewer panels than positions, the top positions are left empty.
+  const slots = Math.max(panels, Math.floor(spec.slots ?? panels))
   const span = yHigh - yLow
   const hooks: PegPoint[] = []
   let panelCount = 0
   if (panels > 0 && span > 0) {
-    const slot = span / panels
+    const slot = span / slots
     const x0 = PEG.stand
     const x1 = W - PEG.stand
     const perBoard = Math.max(0, Math.floor(spec.hooksPerBoard))
@@ -248,6 +256,8 @@ export function pegboardSpecFor(args: {
   cellMetres: number
   hooksPerBoard: number
   partName: (partId: string) => string
+  /** Panels this placed rack runs with (rackPanels). Missing = the recipe's count. */
+  panels?: number
 }): PegboardSpec {
   const { def, cellMetres, hooksPerBoard, partName } = args
   const height = rackHeightMetres(def, cellMetres)
@@ -266,9 +276,11 @@ export function pegboardSpecFor(args: {
   if (lines.length === 0) return base
   const qtyOf = (test: (name: string, line: RecipeLine) => boolean) =>
     lines.filter((l) => test(partName(l.part_id).toLowerCase(), l)).reduce((s, l) => s + l.qty, 0)
+  const recipePanels = qtyOf((_n, l) => l.role === 'pegboard')
   return {
     ...base,
-    panels: qtyOf((_n, l) => l.role === 'pegboard'),
+    panels: args.panels ?? recipePanels,
+    slots: recipePanels,
     bottomPanels: qtyOf((n) => n.startsWith('bottom small panel')),
     bulbs: qtyOf((n) => n === 'bulb'),
   }

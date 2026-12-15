@@ -6,10 +6,10 @@
 // on the floor. It only rotates the frame (never mirrors it), so the left stand stays
 // on the left. Stands are chosen by the same runs that feed the parts list
 // (findStandRuns / standSides), so the picture and the checklist agree.
-import { allocateHooks, boardCountFor, boardOf, type BoardColour } from './boards'
+import { allocateHooks, boardOf, type BoardColour } from './boards'
 import { cellSizeMetres } from './geometry'
 import { DEFAULT_HOOK_PAIRS, itemHooks, layoutHooks, pairsPerHook, type HookPairs } from './hooks'
-import { rackHooks } from './rack-hooks'
+import { rackHooks, rackPanels } from './rack-hooks'
 import {
   PEG,
   findStandRuns,
@@ -187,7 +187,7 @@ export function buildPegRacks(args: {
     const depth = item.rotation === 0 ? box.d : box.w
     const hooksPerBoard = itemHooks(item, defaults).perBoard
     const spec = {
-      ...pegboardSpecFor({ def, cellMetres: cellM, hooksPerBoard, partName }),
+      ...pegboardSpecFor({ def, cellMetres: cellM, hooksPerBoard, partName, panels: rackPanels(item, def) }),
       frontWidth: width,
       depth,
       height: box.h,
@@ -200,7 +200,7 @@ export function buildPegRacks(args: {
     // Only the Plan's hooks are drawn, so no colour or hook appears here that the Plan does not have.
     const hooksNow = itemHooks(item, defaults)
     const held = rackHooks(item, def, defaults, hookPairs, categoryOf).hooks
-    const boardCount = boardCountFor(def, cellM)
+    const boardCount = rackPanels(item, def)
     const placed: BoardColour[] = item.product_ids.filter((pid) => colourById.has(pid)).map((pid) => ({
       id: pid,
       hooks: held[pid] ?? 0,

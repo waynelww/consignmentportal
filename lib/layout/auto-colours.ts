@@ -5,11 +5,15 @@
 //   - every colour gets at least 1 hook; the rest go to better sellers (allocateHooks)
 //   - never more hooks than the rack holds; a colour pinned to a board is capped by that board
 //   - pairs per hook are unchanged (rack-hooks.ts / hooks.ts)
+// A colour is on one rack only: a colour another pegboard rack already has (Manual, or an Auto rack that
+// is not being refreshed) is skipped, and Auto racks are filled in plan order (top-left first), so the
+// next best seller of that type is taken instead. See rack-colours.ts.
 // Manual racks, Final layouts and boxes/tables are never touched.
 import { allocateHooks, type TypeRankPick } from '../event-history/ranking'
 import { normaliseColourModes, colourModeOf, sameFill, fillOf } from './colour-mode'
 import { itemHooks, layoutHooks } from './hooks'
-import { fitHooks, hookUsage, maxHooksFor, pegboardPanels, validBoard, type HookSeat, type RackLimits } from './rack-hooks'
+import { fitHooks, hookUsage, maxHooksFor, pegboardPanels, rackPanels, validBoard, type HookSeat, type RackLimits } from './rack-hooks'
+import { racksInPlanOrder } from './rack-colours'
 import { PRODUCT_TYPE_LABELS, type FixtureDef, type HookType, type HooksPerBoard, type LayoutContent, type LayoutProductType, type PlacedFixture } from './types'
 
 export type Rankings = Map<LayoutProductType, TypeRankPick[]>
@@ -69,21 +73,22 @@ export function autoLine(label: string): string {
 /**
  * Plan for one Auto rack: the colours (best first, types interleaved so a mixed rack shows
  * each type), their hooks, and the boards they keep. Null when the rack has no pegboard panel
- * or no type yet.
+ * or no type yet. `exclude` = colours that another rack already has: they are never picked here.
  */
 export function planAutoRack(
   item: PlacedFixture,
   def: Pick<FixtureDef, 'recipe'>,
   layout: { perBoard: HooksPerBoard; type: HookType },
   rankings: Rankings,
+  exclude: Set<string> = new Set(),
 ): AutoRackPlan | null {
-  const panels = pegboardPanels(def)
+  const panels = rackPanels(item, def)
   if (panels === 0 || item.types.length === 0) return null
   const eff = itemHooks(item, layout)
   const limits: RackLimits = { panels, perBoard: eff.perBoard }
   const capacity = panels * eff.perBoard
 
-  const lists = item.types.map((t) => rankings.get(t) ?? [])
+  const lists = item.types.map((t) => (rankings.get(t) ?? []).filter((p) => !exclude.has(p.colour)))
   const picks: TypeRankPick[] = []
   const typeOf = new Map<string, LayoutProductType>()
   const seen = new Set<string>()
@@ -143,9 +148,13 @@ export interface AutoApplyResult {
 }
 
 /**
- * Refreshes Auto racks. `only` limits it to some racks (Back to auto, a new type). A Manual
+ * Refreshes Auto racks. `only` limits it to some racks (Back to auto, a new type, a panel change). A Manual
  * rack, a rack that is not a pegboard rack, or any rack in a Final layout is left as it is.
  * `content` must already be materialised (rack-hooks.ts).
+ *
+ * A colour is on one rack only. Colours on racks that are not refreshed here (Manual racks, and Auto racks
+ * left out by `only`) are taken. The refreshed Auto racks are then filled in plan order (top-left first),
+ * each skipping the colours already taken, so the next best seller of its type is used.
  */
 export function applyAutoRacks(
   content: LayoutContent,
@@ -156,28 +165,42 @@ export function applyAutoRacks(
   if (opts.final) return empty
 
   const layout = layoutHooks(base)
+  const isRack = (item: PlacedFixture) => pegboardPanels(opts.defs.get(item.fixture_id)) > 0
+  const refreshed = base.items.filter(
+    (item) => isRack(item) && colourModeOf(item) === 'auto' && (!opts.only || opts.only.has(item.id)),
+  )
+  const refreshIds = new Set(refreshed.map((i) => i.id))
+
+  const taken = new Set<string>()
+  for (const item of base.items) {
+    if (!isRack(item) || refreshIds.has(item.id)) continue
+    for (const pid of item.product_ids) taken.add(pid)
+  }
+
   const plans: Record<string, AutoRackPlan> = {}
   const changed: string[] = []
   const lines: string[] = []
-  const items = base.items.map((item) => {
+  const replaced = new Map<string, PlacedFixture>()
+  for (const item of racksInPlanOrder(refreshed)) {
     const def = opts.defs.get(item.fixture_id)
-    if (!def || pegboardPanels(def) === 0) return item
-    if (colourModeOf(item) !== 'auto') return item
-    if (opts.only && !opts.only.has(item.id)) return item
-    const plan = planAutoRack(item, def, layout, opts.rankings)
-    if (!plan) return item
+    const plan = def ? planAutoRack(item, def, layout, opts.rankings, taken) : null
+    if (!plan) {
+      // Nothing to plan (no type yet): the rack keeps its colours, so they stay taken.
+      for (const pid of item.product_ids) taken.add(pid)
+      continue
+    }
     plans[item.id] = plan
+    for (const pid of plan.product_ids) taken.add(pid)
     const next = { product_ids: plan.product_ids, hooks: plan.hooks, boards: plan.boards }
-    if (sameFill(fillOf(item), fillOf(next))) return item
+    if (sameFill(fillOf(item), fillOf(next))) continue
     changed.push(item.id)
     lines.push(autoLine(rackLabel(base, item, opts.defs)))
     const { pairs: _p, auto_pairs: _a, ...rest } = item
     const out: PlacedFixture = { ...rest, product_ids: plan.product_ids, hooks: plan.hooks, colour_mode: 'auto' }
     if (Object.keys(plan.boards).length > 0) out.boards = plan.boards
     else delete out.boards
-    return out
-  })
+    replaced.set(item.id, out)
+  }
   if (changed.length === 0) return { content: base, changed, plans, lines }
-  return { content: { ...base, items }, changed, plans, lines }
+  return { content: { ...base, items: base.items.map((i) => replaced.get(i.id) ?? i) }, changed, plans, lines }
 }
-

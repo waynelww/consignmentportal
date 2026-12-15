@@ -7,7 +7,7 @@
 import { useState } from 'react'
 import { X } from 'lucide-react'
 import type { HookPairs } from '@/lib/layout/hooks'
-import { maxHooksFor, pegboardPanels, rackHooks, seatsOf } from '@/lib/layout/rack-hooks'
+import { maxHooksFor, rackHooks, rackPanels, seatsOf } from '@/lib/layout/rack-hooks'
 import { colourName, stepRackHooks, toggleRackColour } from '@/lib/layout/rack-panel'
 import type { ColourMode } from '@/lib/layout/colour-mode'
 import type { ColourOption } from '@/lib/layout/view-types'
@@ -23,6 +23,8 @@ interface Props {
   categoryOf: (pid: string) => string
   /** The saved layout had this rack's pairs typed by hand; they were converted to hooks. Shown until saved. */
   converted: boolean
+  /** One-line warnings for colours another rack also has ("Aqua Blue is on 2 racks"). Not blocking. */
+  clashes: string[]
   onChange: (next: PlacedFixture) => void
   /** Auto or Manual colours (lib/layout/colour-mode.ts), the reasons for Auto colours, and Back to auto. */
   auto: { mode: ColourMode; final: boolean; reasons?: Record<string, string>; onBackToAuto: () => void }
@@ -33,9 +35,9 @@ interface Props {
 
 const STEP_BTN = 'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-white text-base font-semibold hover:bg-gray-50 disabled:opacity-40'
 
-export function RackHookEditor({ item, def, layout, hookPairs, colourOf, categoryOf, converted, onChange, auto, pickerOpen, onTogglePicker }: Props) {
+export function RackHookEditor({ item, def, layout, hookPairs, colourOf, categoryOf, converted, clashes, onChange, auto, pickerOpen, onTogglePicker }: Props) {
   const [showReasons, setShowReasons] = useState(false)
-  const panels = pegboardPanels(def)
+  const panels = rackPanels(item, def)
   const r = rackHooks(item, def, layout, hookPairs, categoryOf)
   const seats = seatsOf(item, panels).map((s) => ({ ...s, hooks: r.hooks[s.id] ?? 0 }))
   const isAuto = auto.mode === 'auto'
@@ -68,6 +70,7 @@ export function RackHookEditor({ item, def, layout, hookPairs, colourOf, categor
       )}
 
       {converted && <p className="text-[11px] font-semibold text-amber-800">Converted from typed pairs; check hooks.</p>}
+      {clashes.map((c) => <p key={c} className="text-[11px] font-semibold text-amber-800">{c}</p>)}
 
       {item.product_ids.map((pid) => {
         const c = colourOf(pid)

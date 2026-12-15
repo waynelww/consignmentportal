@@ -18,6 +18,16 @@ export function pegboardPanels(def: Pick<FixtureDef, 'recipe'> | undefined): num
   return (def?.recipe ?? []).filter((l) => l.role === 'pegboard').reduce((s, l) => s + l.qty, 0)
 }
 
+/**
+ * Panels a placed rack runs with. A recipe with 4 panels can run with 3 (PlacedFixture.panels); any other
+ * recipe uses its own count. Missing = the recipe's count.
+ */
+export function rackPanels(item: Pick<PlacedFixture, 'panels'>, def: Pick<FixtureDef, 'recipe'> | undefined): number {
+  const recipe = pegboardPanels(def)
+  if (recipe !== 4) return recipe
+  return item.panels === 3 ? 3 : 4
+}
+
 export interface RackLimits {
   /** Boards on the rack (board 1 is the top). */
   panels: number
@@ -123,6 +133,31 @@ export function startingHooks(seats: HookSeat[], hooks: Record<string, number>, 
 }
 
 /**
+ * Takes hooks off a Manual rack that no longer fits (fewer panels). One hook at a time from the colour
+ * with the most hooks, first in order on a tie, until every board and the rack are within their limits.
+ * Returns the new hooks and how many were taken off.
+ */
+export function trimToFit(seats: HookSeat[], hooks: Record<string, number>, limits: RackLimits): { hooks: Record<string, number>; trimmed: number } {
+  const out = { ...hooks }
+  let trimmed = 0
+  for (;;) {
+    const u = hookUsage(seats, out, limits)
+    const overBoards = new Set([...u.byBoard].filter(([, n]) => n > limits.perBoard).map(([b]) => b))
+    if (u.used <= u.total && overBoards.size === 0) break
+    let pick: HookSeat | null = null
+    for (const s of seats) {
+      if (overBoards.size > 0 && !(validBoard(s.board, limits.panels) && overBoards.has(s.board))) continue
+      if ((out[s.id] ?? 0) <= 0) continue
+      if (!pick || (out[s.id] ?? 0) > (out[pick.id] ?? 0)) pick = s
+    }
+    if (!pick) break
+    out[pick.id] = (out[pick.id] ?? 0) - 1
+    trimmed += 1
+  }
+  return { hooks: out, trimmed }
+}
+
+/**
  * The automatic split: the rack's hooks shared evenly between the colours, in order, with the
  * leftover hooks going to the first colours. A colour pinned to a board is capped by that board;
  * hooks the boards cannot take go to the Any-board colours, one each in turn. Whole hooks only.
@@ -152,13 +187,13 @@ export function autoSplitHooks(seats: HookSeat[], limits: RackLimits): Record<st
  * or — for an older layout — converted from its pairs.
  */
 export function rackHooks(
-  item: Pick<PlacedFixture, 'product_ids' | 'boards' | 'hooks' | 'pairs' | 'auto_pairs' | 'hooks_per_board' | 'hook_type'>,
+  item: Pick<PlacedFixture, 'product_ids' | 'boards' | 'hooks' | 'pairs' | 'auto_pairs' | 'hooks_per_board' | 'hook_type' | 'panels'>,
   def: Pick<FixtureDef, 'recipe'>,
   layout: { perBoard: HooksPerBoard; type: HookType },
   pairs: HookPairs,
   categoryOf: (pid: string) => string,
 ): RackHooks {
-  const panels = pegboardPanels(def)
+  const panels = rackPanels(item, def)
   const eff = itemHooks(item, layout)
   const limits: RackLimits = { panels, perBoard: eff.perBoard }
   const seats = seatsOf(item, panels)
@@ -202,4 +237,21 @@ export function materialiseHooks(
     return { ...rest, hooks: r.hooks }
   })
   return { content: { ...content, items }, typed }
+}
+
+/**
+ * Keeps `panels` only on a pegboard recipe with 4 panels (the only racks the toggle is offered on).
+ * Any other fixture's value is dropped before the save, as stack counts are (stacks.ts).
+ */
+export function withoutStrayPanels(content: LayoutContent, defs: Map<string, Pick<FixtureDef, 'recipe'>>): LayoutContent {
+  const stray = (i: PlacedFixture) => i.panels !== undefined && pegboardPanels(defs.get(i.fixture_id)) !== 4
+  if (!content.items.some(stray)) return content
+  return {
+    ...content,
+    items: content.items.map((i) => {
+      if (!stray(i)) return i
+      const { panels: _panels, ...rest } = i
+      return rest
+    }),
+  }
 }

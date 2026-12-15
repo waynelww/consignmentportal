@@ -77,6 +77,10 @@ export type HookType = (typeof HOOK_TYPES)[number]
 export const DEFAULT_HOOK_TYPE: HookType = 'medium'
 export const HOOK_TYPE_LABELS: Record<HookType, string> = { medium: 'Medium', short: 'Short' }
 
+/** Panels on a pegboard rack whose recipe has 4 panels: the owner can run it with 3 (see PlacedFixture.panels). */
+export const RACK_PANEL_OPTIONS = [3, 4] as const
+export type RackPanelCount = (typeof RACK_PANEL_OPTIONS)[number]
+
 /** A part used on the booth but not tied to a fixture (e.g. foamboard, extension cord). */
 export interface LayoutExtra {
   part_id: string
@@ -148,6 +152,11 @@ export interface PlacedFixture {
    * Off drops the recipe's optional lines from the parts list and the checklist.
    */
   bring_patch_machines?: boolean
+  /**
+   * Pegboard racks whose recipe has 4 panels only: 3 or 4 panels on this rack. Missing = the recipe's
+   * count (4). Hooks are counted from it (rack-hooks.ts rackPanels). Stripped on save for any other fixture.
+   */
+  panels?: RackPanelCount
   /**
    * Pegboard racks only: the board each colour hangs on, by products.id. 1 = the top
    * board. A colour with no entry (or a missing map, as in older layouts) is "Any board".

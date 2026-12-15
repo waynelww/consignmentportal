@@ -14,7 +14,7 @@ import { PRODUCT_TYPE_LABELS, PRODUCT_TYPES, holdsNoStock, type FixtureDef, type
 import { stackOf } from './stacks'
 import { gridSize } from './geometry'
 import { DEFAULT_HOOK_PAIRS, itemHooks, layoutHooks, pairsPerHook, type HookPairs } from './hooks'
-import { pegboardPanels, rackHooks } from './rack-hooks'
+import { pegboardPanels, rackHooks, rackPanels } from './rack-hooks'
 import { DEFAULT_SIZE_SETTINGS, estimateSizeRates, type EventSize, type PastEvent, type SizeMethod, type SizeSettings } from './event-size'
 
 export interface OutputProduct {
@@ -246,7 +246,8 @@ export function buildOutputs(input: {
     const def = defById.get(fixtureId)!
     const row = usage.get(fixtureId)
     if (!row) continue
-    const panels = pegboardPanels(def)
+    // Panels of every placed copy (a 4-panel rack can run with 3, see rack-hooks.ts rackPanels).
+    let panels = 0
     let total = 0
     let given = 0
     let capacity = 0
@@ -254,7 +255,9 @@ export function buildOutputs(input: {
     for (const item of placed) {
       const h = itemHooks(item, hookLayout)
       const r = rackHooks(item, def, hookLayout, hookPairs, categoryOf)
-      total += panels * h.perBoard
+      const itemPanels = rackPanels(item, def)
+      panels += itemPanels
+      total += itemPanels * h.perBoard
       perBoards.add(h.perBoard)
       for (const pid of item.product_ids) {
         const hooks = r.hooks[pid] ?? 0

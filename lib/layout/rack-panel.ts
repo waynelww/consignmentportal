@@ -5,9 +5,9 @@
 // rack-hooks.ts (limits, fitting) and colour-mode.ts (Auto/Manual). This file holds the small steps
 // the panel takes, so they can be tested without a browser.
 import { itemHooks, pairsPerHook, type HookPairs } from './hooks'
-import { hookUsage, maxHooksFor, pegboardPanels, rackHooks, seatsOf, startingHooks } from './rack-hooks'
+import { hookUsage, maxHooksFor, rackHooks, rackPanels, seatsOf, startingHooks, trimToFit } from './rack-hooks'
 import { pruneBoards } from './boards'
-import type { FixtureDef, HookType, HooksPerBoard, PlacedFixture } from './types'
+import type { FixtureDef, HookType, HooksPerBoard, PlacedFixture, RackPanelCount } from './types'
 
 /** Colour name without the SKU prefix: "Plain Series - Crew - Classic Black" → "Classic Black". */
 export function colourName(c: { name: string } | undefined): string {
@@ -33,7 +33,7 @@ export function rackSummary(
   hookPairs: HookPairs,
   categoryOf: (pid: string) => string,
 ): RackSummary {
-  const panels = pegboardPanels(def)
+  const panels = rackPanels(item, def)
   const eff = itemHooks(item, layout)
   const r = rackHooks(item, def, layout, hookPairs, categoryOf)
   const usage = hookUsage(seatsOf(item, panels), r.hooks, r.limits)
@@ -63,7 +63,7 @@ export function stepRackHooks(
   delta: 1 | -1,
 ): PlacedFixture {
   if (!item.product_ids.includes(pid)) return item
-  const panels = pegboardPanels(def)
+  const panels = rackPanels(item, def)
   const r = rackHooks(item, def, layout, hookPairs, categoryOf)
   const seats = seatsOf(item, panels).map((s) => ({ ...s, hooks: r.hooks[s.id] ?? 0 }))
   const current = r.hooks[pid] ?? 0
@@ -84,7 +84,7 @@ export function toggleRackColour(
   hookPairs: HookPairs,
   categoryOf: (pid: string) => string,
 ): PlacedFixture {
-  const panels = pegboardPanels(def)
+  const panels = rackPanels(it, def)
   const r = rackHooks(it, def, layout, hookPairs, categoryOf)
   const hooks = { ...r.hooks }
   let product_ids: string[]
@@ -99,4 +99,32 @@ export function toggleRackColour(
   delete next.pairs
   delete next.auto_pairs
   return next
+}
+
+export interface PanelChange {
+  item: PlacedFixture
+  /** Hooks taken off the rack's colours so they fit the new panel count. 0 when nothing had to go. */
+  trimmed: number
+}
+
+/**
+ * Sets a pegboard rack to 3 or 4 panels (only for a recipe with 4 panels). Hooks that no longer fit
+ * are trimmed from the colour with the most hooks first (trimToFit). Missing `panels` means the recipe's 4.
+ */
+export function setRackPanels(
+  item: PlacedFixture,
+  def: FixtureDef,
+  panels: RackPanelCount,
+  layout: { perBoard: HooksPerBoard; type: HookType },
+  hookPairs: HookPairs,
+  categoryOf: (pid: string) => string,
+): PanelChange {
+  const before = rackHooks(item, def, layout, hookPairs, categoryOf)
+  const { panels: _old, ...rest } = item
+  const next: PlacedFixture = panels === 3 ? { ...rest, panels: 3 } : rest
+  const count = rackPanels(next, def)
+  const seats = seatsOf(next, count).map((s) => ({ ...s, hooks: before.hooks[s.id] ?? 0 }))
+  const limits = { panels: count, perBoard: itemHooks(next, layout).perBoard }
+  const fit = trimToFit(seats, before.hooks, limits)
+  return { item: withRackHooks(next, fit.hooks), trimmed: fit.trimmed }
 }
