@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireHistoryAdmin } from '@/lib/event-history/page-access'
 import { summarise } from '@/lib/event-history/summary'
+import { loadTestEventIds, withoutTestRows } from '@/lib/events/test-events'
 import { CATEGORIES, profit, salesPerDay, normalizeCategory } from '@/lib/event-history/rules'
 
 export const dynamic = 'force-dynamic'
@@ -20,7 +21,10 @@ export default async function EventHistoryPage({ searchParams }: { searchParams:
   const dir = sp.dir === 'asc' ? 'asc' : 'desc'
 
   const svc = await createServiceClient()
-  const { data } = await svc.from('event_history').select('*')
+  const { data: hist } = await svc.from('event_history').select('*')
+  // Test events never appear in history (events.is_test).
+  const testIds = await loadTestEventIds(svc)
+  const data = withoutTestRows(hist ?? [], testIds)
   const all = (data ?? []).map((r) => ({
     ...r,
     sales: Number(r.sales), rental: Number(r.rental), pt_cost: Number(r.pt_cost), ft_cost: Number(r.ft_cost),

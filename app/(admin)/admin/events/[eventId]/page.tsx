@@ -18,6 +18,7 @@ import { StockListToggle, StockListPanel, type StockListLineIn } from '@/compone
 import { isExcludedFromPos, isPatchSku } from '@/lib/pos/catalog'
 import { EventSizeSelector } from '@/components/events/EventSizeSelector'
 import { EventCategorySelect } from '@/components/events/event-category-select'
+import { TestEventControls } from '@/components/events/test-event-controls'
 import { SimilarEventsCard } from '@/components/events/similar-events-card'
 import { normalizeCategory } from '@/lib/event-history/rules'
 import type { EventSize } from '@/lib/layout/event-size'
@@ -32,6 +33,7 @@ interface EventDetail {
   start_date: string
   end_date: string | null
   status: 'active' | 'closed'
+  is_test: boolean
   notes: string | null
   /** Small / Medium / Big: drives the layout's backup estimate. */
   event_size: EventSize
@@ -337,6 +339,9 @@ export default function EventDetailPage() {
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-lg font-semibold text-gray-900">{event.name}</h2>
+              {event.is_test && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-red-600 text-white">TEST</span>
+              )}
               <span className={cn(
                 'px-2 py-0.5 rounded-full text-[10px] font-bold uppercase',
                 isActive ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-500'
@@ -378,6 +383,7 @@ export default function EventDetailPage() {
         </div>
       </div>
 
+      <TestEventControls eventId={event.id} eventName={event.name} isTest={event.is_test} onChanged={fetchDetail} />
       <PosSalesSection eventId={event.id} eventName={event.name} isActive={isActive} refreshKey={salesKey} />
       <WriteoffsSection eventId={event.id} isActive={isActive} onChanged={fetchDetail} />
       <PartTimersSection eventId={event.id} isActive={isActive} />

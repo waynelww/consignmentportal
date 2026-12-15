@@ -1,6 +1,7 @@
 import { type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { shopifyFieldsForNewEvent } from '@/lib/events/test-events'
 
 const CreateEventSchema = z.object({
   name: z.string().trim().min(1).max(200),
@@ -10,6 +11,7 @@ const CreateEventSchema = z.object({
   start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
   notes: z.string().trim().max(1000).optional().nullable(),
+  is_test: z.boolean().optional().default(false),
 })
 
 async function requireAdmin() {
@@ -86,9 +88,15 @@ export async function POST(request: NextRequest) {
 
   // Event and its stock location reference each other — create in three
   // steps, cleaning up if a later step fails.
+  // A test event never talks to Shopify: no Shopify location is stored for it.
+  const { is_test, ...fields } = parsed.data
+  const shopify = shopifyFieldsForNewEvent(is_test, {
+    shopify_location_id: fields.shopify_location_id ?? null,
+    shopify_location_name: fields.shopify_location_name ?? null,
+  })
   const { data: event, error: eventErr } = await svc
     .from('events')
-    .insert({ ...parsed.data, created_by: user!.id })
+    .insert({ ...fields, ...shopify, is_test, created_by: user!.id })
     .select('id, name')
     .single()
 

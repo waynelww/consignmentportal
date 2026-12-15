@@ -7,6 +7,7 @@ import { costLines } from '@/lib/pos/goal'
 import { buildSimilarView } from '@/lib/event-history/card'
 import { normalizeCategory, inclusiveDays } from '@/lib/event-history/rules'
 import type { HistoryRow } from '@/lib/event-history/similar'
+import { loadTestEventIds, isTestEvent, withoutTestRows } from '@/lib/events/test-events'
 
 export async function GET(request: NextRequest) {
   const access = await requireEventsAccess()
@@ -17,6 +18,10 @@ export async function GET(request: NextRequest) {
   const supabase = await createServiceClient()
   const { data: ev } = await supabase.from('events').select('id, start_date, end_date, category').eq('id', eventId.data).maybeSingle()
   if (!ev) return Response.json({ error: 'Event not found' }, { status: 404 })
+
+  // Test events get no similar-event stats or crew check (events.is_test).
+  const testIds = await loadTestEventIds(supabase)
+  if (isTestEvent(testIds, ev.id)) return Response.json({ view: null, test_event: true })
 
   const { data: target } = await supabase
     .from('event_targets')
@@ -29,9 +34,10 @@ export async function GET(request: NextRequest) {
   const unlock = await loadProfitUnlockAmount()
   const { data: hist } = await supabase
     .from('event_history')
-    .select('id, name, category, days, sales, rental, pt_cost, pt_days, ft_cost, delivery, start_date')
+    .select('id, event_id, name, category, days, sales, rental, pt_cost, pt_days, ft_cost, delivery, start_date')
     .or(`event_id.is.null,event_id.neq.${eventId.data}`)
-  const history: HistoryRow[] = (hist ?? []).map((h) => ({
+  // Rows of test events are never history.
+  const history: HistoryRow[] = withoutTestRows(hist ?? [], testIds).map((h) => ({
     id: h.id, name: h.name, category: normalizeCategory(h.category), days: h.days, sales: Number(h.sales),
     rental: Number(h.rental), pt_cost: Number(h.pt_cost), pt_days: h.pt_days, ft_cost: Number(h.ft_cost),
     delivery: Number(h.delivery), start_date: h.start_date,

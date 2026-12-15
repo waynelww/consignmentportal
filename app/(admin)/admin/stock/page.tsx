@@ -82,15 +82,18 @@ export default function StockPage() {
   const fetchData = useCallback(async () => {
     setLoading(true)
 
-    const [{ data: productsData }, { data: invData }, { data: locations }] = await Promise.all([
+    const [{ data: productsData }, { data: invData }, { data: locations }, { data: testEvents }] = await Promise.all([
       supabase.from('products').select('*').eq('is_active', true).order('sku'),
       supabase.from('store_inventory').select('*, store:stores(id, store_name, city, pairs_per_code, on_stock_plan)'),
       supabase.from('stock_locations').select('id, name, type').eq('is_active', true),
+      // Test events' own locations: their stock is left out of every total here (events.is_test).
+      supabase.from('events').select('stock_location_id').eq('is_test', true),
     ])
 
     const products = (productsData || []) as Product[]
     setHqSyncedAt(products.reduce<string | null>((latest, p) => (p.hq_synced_at && (!latest || p.hq_synced_at > latest) ? p.hq_synced_at : latest), null))
-    const locationRows = (locations || []) as StockLocation[]
+    const testLocIds = new Set(((testEvents || []) as { stock_location_id: string }[]).map((e) => e.stock_location_id))
+    const locationRows = ((locations || []) as StockLocation[]).filter((l) => !testLocIds.has(l.id))
     const office = locationRows.find((l) => l.type === 'office')
     setOfficeLocationId(office?.id ?? null)
 

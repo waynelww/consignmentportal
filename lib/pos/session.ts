@@ -68,11 +68,11 @@ export async function setPosPin(db: SupabaseClient, staffId: string, pin: string
   if (error) throw new Error(`Could not save PIN: ${error.message}`)
 }
 
-export interface PosEvent { id: string; name: string; status: 'active' | 'closed'; start_date: string; end_date: string | null; stock_location_id: string | null }
+export interface PosEvent { id: string; name: string; status: 'active' | 'closed'; start_date: string; end_date: string | null; stock_location_id: string | null; is_test: boolean }
 
 export async function loadPosEvent(db: SupabaseClient, eventId: string): Promise<PosEvent | null> {
   if (!/^[0-9a-f-]{36}$/i.test(eventId)) return null
-  const { data } = await db.from('events').select('id, name, status, start_date, end_date, stock_location_id').eq('id', eventId).maybeSingle()
+  const { data } = await db.from('events').select('id, name, status, start_date, end_date, stock_location_id, is_test').eq('id', eventId).maybeSingle()
   return (data as PosEvent) ?? null
 }
 

@@ -388,6 +388,49 @@ and store page). Current test stores: AGK-001 (Wayne Store) and STR-009
   (`loadTestStoreIds` + `isTestStore`). Every report filters with it; do not
   add a second rule.
 
+## Test events (`events.is_test`)
+
+A test event is a practice event. It works normally (till, part-timer sign-in,
+its own stock location, targets, its sales list, part-timer table, MVP) but
+never counts anywhere else. Same idea as test stores.
+
+- **Flag:** `events.is_test`, set by `supabase/migrations/20261219_events_is_test.sql`.
+  That migration sets it for **"Office"** (`b097bd50-7c6f-4246-88e5-0bdaac50f1ff`) and
+  **"cm"** (`a8598a6c-25fa-49c4-a804-acf3405fd36a`). **Not applied yet**: the operator
+  applies it. Both ids were checked read-only before the migration was written.
+  **Apply it before deploying this code**: the till, the POS session and the event
+  pages now select `events.is_test`, so they fail until the column exists.
+- **Where you set it:** Create Event has a **Test event** checkbox (off by default).
+  The event page has a **Test event** switch (admins; a confirm both ways). Switching a
+  real event that already has sales to test needs a typed reason (at least 3 letters).
+  Every switch is logged in `event_test_changes` (append-only).
+- **Events list:** a red **TEST** badge, and **Hide test events** (on by default).
+- **One rule:** `lib/events/test-events.ts` (`loadTestEventIds`, `isTestEvent`,
+  `withoutTestRows`, `testStockMoveError`). The old name list (`TEST_EVENT_NAMES`) is gone.
+- **Left out** of: the event history snapshot (close and the daily run), the history
+  pages (the row is not shown), Similar past events and the crew check (the card says
+  "not compared with past events"), layout auto-colour ranking, the Performance
+  dashboard's events block and its targets, and the admin Stock page totals and
+  transfer history.
+- **Never Shopify.** A test event stores no Shopify location, and the Shopify sold
+  read (`/api/events/[id]/shopify-sold`) refuses it. Nothing is written to Shopify.
+- **Stock.** Adding stock to a test event moves it **from nowhere into the event's own
+  location** only. Removing moves it to nowhere. Anything else is refused
+  (`testStockMoveError`). Office and every real location are never named.
+  A test event's location is not offered as a transfer source or destination.
+- **Till:** a red strip, "Test event · sales don't count", on the part-timer till.
+- **Reset test data** (event page, **super admin only**, confirm dialog): calls
+  `event_reset_test_data(p_event_id)`. It refuses any event whose `is_test` is false. It
+  deletes that event's sales, sale items, sale audit rows, part-timer sign-ins, write-offs,
+  pack-checklist entries and loss confirms, and the ledger rows and stock lines of **its own
+  location only**. Office, other events and real locations are not touched. The reset is
+  logged in `event_test_changes`. Write-offs are included beyond the first list, so the
+  event's stock and its write-offs stay in step.
+- **Checks:** `npx tsx scripts/test-test-events.ts` (helper, switch reason, stock guard,
+  exclusion filter, Shopify rule, snapshot skip). The reset rules are in
+  `supabase/tests/event_test_reset_scenario.sql`: run it on a **scratch** Postgres after the
+  migration (stub tables, rolls back). It has not been run yet.
+
 ## Resend a store owner's login
 
 For a store owner who has forgotten their password or needs the welcome
@@ -2130,7 +2173,7 @@ final", with no reason needed.
 - Shopify mappings (31 rows) are seeded on the sheet rows. Shopify figures are read-only; this system never writes to Shopify.
 - Pure rules live in `lib/event-history/` (rules, similar events, crew check, snapshot builder, SKU matching, colour ranking). Tests: `npx tsx scripts/test-event-history.ts`.
 - Part-timers never see history, costs, profit or suggestions. Admin/ops only.
-- **XCMS snapshot.** Runs when an event is closed (`app/api/events/[eventId]/close`) and in the daily `sync-shopify-inventory` route as an extra step. It writes the row by `event_id` only (never name or dates). It skips test events named "Office" or "cm". Each run refreshes events ended in the last 7 days, plus any ended event with no history row yet. Pesta Kita Baik Baik (27–29 Nov 2026) gets its row on the first daily run after deploy. The sheet row "PestaKita" (26–28 Jun 2026) is a different event and is never touched.
+- **XCMS snapshot.** Runs when an event is closed (`app/api/events/[eventId]/close`) and in the daily `sync-shopify-inventory` route as an extra step. It writes the row by `event_id` only (never name or dates). It skips test events (`events.is_test`, see "Test events" below). Each run refreshes events ended in the last 7 days, plus any ended event with no history row yet. Pesta Kita Baik Baik (27–29 Nov 2026) gets its row on the first daily run after deploy. The sheet row "PestaKita" (26–28 Jun 2026) is a different event and is never touched.
 - **Shopify import (read-only).** Its own daily cron, `/api/cron/event-history-import`, runs at 04:30 MYT (20:30 UTC, `vercel.json`) and imports as many un-synced mapped rows as fit in about 50 s (up to 200 rows per run, `IMPORT_BUDGET_MS`). It uses the same CRON_SECRET check. The inventory sync still runs a small fallback step (up to 3 rows, within 12 s). A failed or unfinished read is recorded on the row (`shopify_import_attempts`, `shopify_import_error`). After 3 failed tries the row is skipped so it cannot block the queue; the per-row Re-sync button resets it. The import never overwrites a seeded `shopify_sales`; it only fills it when it is empty. Admins can re-sync one row from `/admin/events/history/[id]`.
 - **Daily extras are skipped** if the inventory sync has already used most of its 60 s limit. They run the next day.
 - **Pages (admin/ops only):** `/admin/events/history` (totals, medians, pair mix, sort, year and category filters, sheet vs Shopify with a RM1 flag) and `/admin/events/history/[id]` (edit with a reason, logged to `event_history_log`; top colours; unmatched SKUs; change log).

@@ -23,6 +23,7 @@ import {
 } from '@/lib/performance/channels'
 import { SAMPLE_ORGANIC } from '@/lib/performance/sample-data'
 import { aggMeta } from '@/lib/performance/meta'
+import { loadTestEventIds, isTestEvent } from '@/lib/events/test-events'
 
 export const maxDuration = 60
 
@@ -75,6 +76,7 @@ export async function GET(request: NextRequest) {
     const { data: eventRows, error: evErr } = await db
       .from('events')
       .select('id, name, start_date, end_date, status, shopify_location_id')
+      .eq('is_test', false) // test events are never counted (events.is_test)
       .lte('start_date', end)
       .or(`end_date.gte.${start},end_date.is.null`)
     if (evErr) throw new Error(evErr.message)
@@ -91,8 +93,9 @@ export async function GET(request: NextRequest) {
     // exact start_date. A miss renders "no target linked".
     const { data: targetRows } = await db
       .from('event_targets')
-      .select('id, name, start_date, tier2_total, cover_ratio, actual_sales')
-    const targets = targetRows ?? []
+      .select('id, event_id, name, start_date, tier2_total, cover_ratio, actual_sales')
+    const testIds = await loadTestEventIds(db)
+    const targets = (targetRows ?? []).filter((t) => !isTestEvent(testIds, t.event_id as string | null))
     const findTarget = (ev: EventRef) =>
       targets.find((t) => t.name.trim().toLowerCase() === ev.name.trim().toLowerCase()) ??
       targets.find((t) => t.start_date === ev.start_date) ??

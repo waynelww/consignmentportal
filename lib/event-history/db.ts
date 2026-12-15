@@ -1,13 +1,11 @@
 // Database side of event history. Server only. Pure rules live in the sibling files.
-// Rules: snapshots match on event_id only. Test events are skipped by name. Sheet rows (event_id null) are never touched by snapshots.
+// Rules: snapshots match on event_id only. Test events (events.is_test) are never snapshotted. Sheet rows (event_id null) are never touched by snapshots.
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { todayMYT } from '@/lib/sales/last-sale'
 import { fetchNetSalesAtLocation } from '@/lib/shopify/event-sales'
 import { buildSnapshot, type SnapshotItem } from './snapshot'
 import { buildImportItems, isQueued, importSuccessPatch, importFailurePatch, resyncResetPatch } from './import'
 import { normalizeCategory, type SockType } from './rules'
-
-export const TEST_EVENT_NAMES = ['office', 'cm']
 
 const SOCK_BY_CATEGORY: Record<string, SockType> = {
   ankle: 'ankle', half: 'half', crew: 'crew', no_show: 'no_show', kids: 'kids', design: 'designed',
@@ -26,12 +24,12 @@ export type SnapshotOutcome =
 export async function snapshotEvent(svc: Svc, eventId: string): Promise<SnapshotOutcome> {
   const { data: ev, error: evErr } = await svc
     .from('events')
-    .select('id, name, start_date, end_date, category')
+    .select('id, name, start_date, end_date, category, is_test')
     .eq('id', eventId)
     .maybeSingle()
   if (evErr) return { eventId, status: 'error', error: evErr.message }
   if (!ev) return { eventId, status: 'skipped', reason: 'event not found' }
-  if (TEST_EVENT_NAMES.includes(ev.name.trim().toLowerCase())) return { eventId, status: 'skipped', reason: 'test event' }
+  if (ev.is_test) return { eventId, status: 'skipped', reason: 'test event' }
 
   const { data: sales, error: sErr } = await svc
     .from('pos_sales')
@@ -89,12 +87,13 @@ export async function snapshotDueEvents(svc: Svc, budgetMs: number) {
   const weekAgo = shiftDate(today, -7)
   const { data: events, error } = await svc
     .from('events')
-    .select('id, status, start_date, end_date')
+    .select('id, status, start_date, end_date, is_test')
   if (error) throw new Error(error.message)
   const { data: existing } = await svc.from('event_history').select('event_id').not('event_id', 'is', null)
   const have = new Set((existing ?? []).map((r) => r.event_id as string))
 
   const due = (events ?? []).filter((e) => {
+    if (e.is_test) return false
     const end = e.end_date ?? e.start_date
     const ended = e.status === 'closed' || end < today
     if (!ended) return false

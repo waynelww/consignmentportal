@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireHistoryAdmin } from '@/lib/event-history/page-access'
 import { editableFields } from '@/lib/event-history/edit'
+import { loadTestEventIds, isTestEvent } from '@/lib/events/test-events'
 import { profit, salesPerDay, normalizeCategory, round2 } from '@/lib/event-history/rules'
 import { HistoryEditForm } from '@/components/events/history-edit-form'
 import { HistoryResyncButton } from '@/components/events/history-resync-button'
@@ -16,6 +17,8 @@ export default async function EventHistoryDetail({ params }: { params: Promise<{
   const svc = await createServiceClient()
   const { data: row } = await svc.from('event_history').select('*').eq('id', id).maybeSingle()
   if (!row) notFound()
+  // A test event's row is not history: it is not shown here (events.is_test).
+  if (isTestEvent(await loadTestEventIds(svc), row.event_id)) notFound()
 
   const { data: items } = await svc
     .from('event_history_items')

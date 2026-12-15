@@ -6,7 +6,7 @@
 import { createServiceClient } from '@/lib/supabase/server'
 import { todayMYT } from '@/lib/sales/last-sale'
 import { loadTestStoreIds } from '@/lib/stores/test-accounts'
-import { TEST_EVENT_NAMES } from '@/lib/event-history/db'
+import { loadTestEventIds, withoutTestRows } from '@/lib/events/test-events'
 import { rankTypeColours, MIN_COLOURS, SALES_TOPUP_DAYS, type HistoryEventColours, type TypeRankPick } from '@/lib/event-history/ranking'
 import { loadColours, loadEvent, loadFixtures, loadLayoutRow, saveLayout, LayoutError } from './server'
 import { loadHookPairs } from './parts-server'
@@ -46,7 +46,8 @@ async function loadHistory(svc: Svc, eventId: string): Promise<HistoryEventColou
       .order('id')
       .range(from, to))
   // The event being laid out is never its own history.
-  const events = rows.filter((r) => r.event_id !== eventId && !TEST_EVENT_NAMES.includes(r.name.trim().toLowerCase()))
+  const testIds = await loadTestEventIds(svc)
+  const events = withoutTestRows(rows, testIds).filter((r) => r.event_id !== eventId)
   const ids = new Set(events.map((e) => e.id))
 
   const itemRows = await pageAll<{ history_id: string; product_id: string; qty: number }>((from, to) =>
