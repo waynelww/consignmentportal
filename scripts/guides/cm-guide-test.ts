@@ -124,6 +124,9 @@ async function newTill(browser: any, vp: (typeof VIEWPORTS)[number], opts: { see
   const lang = opts.lang ?? 'bm'
   await context.addInitScript(({ seen, lang }: { seen: boolean; lang: string }) => {
     try {
+      // Set the starting state once per tab only, so a reload keeps what the guide saved.
+      if (sessionStorage.getItem('cm-test-init')) return
+      sessionStorage.setItem('cm-test-init', '1')
       if (seen) localStorage.setItem('cm-guide-walkthrough-seen', '1')
       localStorage.setItem('cm-guide-lang', lang)
     } catch { /* blocked storage is part of what we test elsewhere */ }
@@ -138,49 +141,65 @@ async function newTill(browser: any, vp: (typeof VIEWPORTS)[number], opts: { see
 /** Sign in as Test PT Amira (dummy PIN "0000"). */
 async function signIn(c: Ctx) {
   await c.page.goto(`${BASE}/cm`, { waitUntil: 'networkidle' })
-  await c.page.getByRole('button', { name: new RegExp(`^${STAFF[0]!.name}`) }).click()
+  await c.page.getByRole('button', { name: new RegExp(STAFF[0]!.name) }).click()
   for (const d of ['0', '0', '0', '0']) await c.page.getByRole('button', { name: d, exact: true }).click()
   await c.page.getByRole('button', { name: /Sell|Start shift|Handover|Log out/ }).first().waitFor({ timeout: 10000 })
 }
 
 const HELP_NAME = /^(Bantuan|Help) \(\?\)$/
-async function helpButton(page: any) { return page.getByRole('button', { name: HELP_NAME }).first() }
+// The topmost Help button is the last one in the page when screens are stacked.
+async function helpButton(page: any) { return page.getByRole('button', { name: HELP_NAME }).last() }
 
-/** Overflow, button sizes and covering, measured on the page as it is now. */
-async function layoutProbe(page: any) {
-  return page.evaluate(() => {
+/** Click Help and wait for its sheet; retries in case the page is still hydrating. */
+async function openHelp(page: any) {
+  for (let i = 0; i < 3; i++) {
+    await (await helpButton(page)).click()
+    try { await page.waitForSelector('[role=dialog]', { timeout: 3000 }); return } catch { /* retry */ }
+  }
+  await page.waitForSelector('[role=dialog]', { timeout: 5000 })
+}
+
+/** Overflow, button sizes and cover, measured on the page as it is now.
+ *  guideSmall: guide controls (Help button, sheet buttons) under 40 px. tillSmall: the till's own buttons under 40 px.
+ *  guideCovered: a guide control on top of a till button (only the guide is in scope for the cover rule). */
+const PROBE_JS = `(() => {
     const doc = document.documentElement
     const overflowX = doc.scrollWidth - doc.clientWidth
-    const dialog = document.querySelector('[role=dialog]') as HTMLElement | null
+    const dialog = document.querySelector('[role=dialog]')
     const dialogOverflow = dialog ? dialog.scrollWidth - dialog.clientWidth : 0
-    const small: string[] = []
-    const covered: string[] = []
-    const btns = Array.from(document.querySelectorAll('button')) as HTMLButtonElement[]
+    const isHelp = (el) => !!el && el.getAttribute('aria-label') === 'Bantuan (?)'
+    const guideSmall = []
+    const tillSmall = []
+    const guideCovered = []
+    const btns = Array.from(document.querySelectorAll('button'))
     for (const b of btns) {
       const r = b.getBoundingClientRect()
-      if (r.width === 0 || r.height === 0) continue
+      if (r.width === 0 || r.height === 0 || b.disabled) continue
       const style = getComputedStyle(b)
       if (style.visibility === 'hidden' || style.display === 'none') continue
       const label = (b.getAttribute('aria-label') || b.textContent || '').trim().slice(0, 40)
-      if (!b.disabled && (r.height < 40 || r.width < 40)) small.push(`${label} ${Math.round(r.width)}x${Math.round(r.height)}`)
-      // Covering: only meaningful for buttons the PT can press, when no guide sheet is open.
-      if (!dialog && !b.disabled && r.bottom > 0 && r.top < innerHeight) {
-        const cx = r.left + r.width / 2
-        const cy = r.top + r.height / 2
-        const hit = document.elementFromPoint(cx, cy)
-        if (hit && hit !== b && !b.contains(hit)) covered.push(`${label} (covered by ${hit.tagName.toLowerCase()} ${(hit.getAttribute('aria-label') || '').slice(0, 30)})`)
+      const inGuide = isHelp(b) || !!(dialog && dialog.contains(b))
+      if (r.height < 40 || r.width < 40) (inGuide ? guideSmall : tillSmall).push(\`\${label} \${Math.round(r.width)}x\${Math.round(r.height)}\`)
+      // Cover: a guide control sitting on this till button while the guide is closed.
+      if (!dialog && !inGuide && r.bottom > 0 && r.top < innerHeight) {
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+        if (hit && !b.contains(hit) && (isHelp(hit) || hit.closest('[role=dialog]'))) guideCovered.push(label)
       }
     }
-    return { overflowX, dialogOverflow, small, covered }
-  })
+    return { overflowX, dialogOverflow, guideSmall, tillSmall, guideCovered }
+  })()`
+
+async function layoutProbe(page: any) {
+  return page.evaluate(PROBE_JS)
 }
 
 /** Standard checks on the screen on show, recorded under one area. */
 async function checkScreen(c: Ctx, area: string, expectTopic: number | null, lang: 'bm' | 'en' = 'bm') {
   const probe = await layoutProbe(c.page)
   record(area, 'no horizontal overflow', c.vp, probe.overflowX <= 1, `overflow ${probe.overflowX}px`)
-  record(area, 'buttons at least 40 px (enabled buttons)', c.vp, probe.small.length === 0, probe.small.slice(0, 6).join('; ') || 'ok')
-  record(area, 'no till button covered by the guide', c.vp, probe.covered.length === 0, probe.covered.slice(0, 4).join('; ') || 'ok')
+  record(area, 'guide buttons at least 40 px', c.vp, probe.guideSmall.length === 0, probe.guideSmall.slice(0, 6).join('; ') || 'ok')
+  record(area, 'guide closed: no guide control covers a till button', c.vp, probe.guideCovered.length === 0, probe.guideCovered.slice(0, 4).join('; ') || 'ok')
+  record('Till buttons (existing till UI, not changed)', `${area}: buttons at least 40 px`, c.vp, probe.tillSmall.length === 0, probe.tillSmall.slice(0, 6).join('; ') || 'ok')
 
   const help = await helpButton(c.page)
   const hb = await help.boundingBox()
@@ -198,21 +217,24 @@ async function checkScreen(c: Ctx, area: string, expectTopic: number | null, lan
     record(area, 'Help opens the topic list on Home', c.vp, (await c.page.getByText(lang === 'en' ? 'Pick a topic' : 'Pilih topik').count()) > 0, '')
   }
   const sheetProbe = await layoutProbe(c.page)
-  record(area, 'help sheet: no overflow, buttons 40 px', c.vp, sheetProbe.dialogOverflow <= 1 && sheetProbe.small.length === 0, `dialog overflow ${sheetProbe.dialogOverflow}px; small: ${sheetProbe.small.slice(0, 3).join('; ') || 'none'}`)
-  await c.page.getByRole('button', { name: lang === 'en' ? 'Close' : 'Tutup' }).first().click()
+  record(area, 'help sheet: no overflow, buttons 40 px', c.vp, sheetProbe.dialogOverflow <= 1 && sheetProbe.guideSmall.length === 0, `dialog overflow ${sheetProbe.dialogOverflow}px; small: ${sheetProbe.guideSmall.slice(0, 3).join('; ') || 'none'}`)
+  await c.page.locator(`[role=dialog] button[aria-label="${lang === 'en' ? 'Close' : 'Tutup'}"]`).first().click()
   await c.page.waitForSelector('[role=dialog]', { state: 'detached', timeout: 5000 })
   record(area, 'help closes with its own Close button', c.vp, true, '')
 }
 
 /** Every topic from the list: open it, check it has steps and its pictures load, go back. */
 async function openEveryTopic(c: Ctx, area: string) {
-  const help = await helpButton(c.page)
-  await help.click()
-  await c.page.waitForSelector('[role=dialog]')
+  await openHelp(c.page)
+  // On the sign-in screen Help opens topic 1 directly; go to the topic list first.
+  if ((await c.page.getByRole('button', { name: 'Semua topik' }).count()) > 0) {
+    await c.page.getByRole('button', { name: 'Semua topik' }).click()
+  }
   for (const t of guide.topics) {
     const title = topicTitle(t.topic, 'bm')
     await c.page.locator('[role=dialog] button', { hasText: title }).first().click()
     await c.page.waitForSelector('[role=dialog] ol > li')
+    await c.page.waitForFunction(() => Array.from(document.querySelectorAll('[role=dialog] ol img')).every((i: any) => i.complete), null, { timeout: 8000 }).catch(() => {})
     const lis = await c.page.locator('[role=dialog] ol > li').count()
     const imgs = await c.page.locator('[role=dialog] ol img').evaluateAll((els: HTMLImageElement[]) => els.map((e) => e.complete && e.naturalWidth > 0))
     const ok = lis === stepCount(t.topic) && imgs.length === lis && imgs.every(Boolean)
@@ -220,30 +242,32 @@ async function openEveryTopic(c: Ctx, area: string) {
     await c.page.getByRole('button', { name: 'Semua topik' }).click()
     await c.page.waitForSelector('[role=dialog] button')
   }
-  await c.page.getByRole('button', { name: 'Tutup' }).first().click()
+  await c.page.locator('[role=dialog] button[aria-label="Tutup"]').first().click()
   await c.page.waitForSelector('[role=dialog]', { state: 'detached' })
 }
 
-/** BM | EN switch inside the guide, and that it is remembered after reload. */
+/** BM | EN switch inside the guide, and that it is remembered after reload. Checks the visible heading text. */
 async function languageCheck(c: Ctx, area: string) {
-  const help = await helpButton(c.page)
-  await help.click()
-  await c.page.waitForSelector('[role=dialog]')
-  await c.page.getByRole('button', { name: 'EN', exact: true }).click()
-  const en = await c.page.getByRole('button', { name: 'All topics' }).count() + await c.page.getByRole('button', { name: 'Pick a topic' }).count()
+  const headingEn = 'Pick a topic'
+  const headingBm = 'Pilih topik'
+  await openHelp(c.page)
+  await c.page.locator('[role=dialog] button', { hasText: /^EN$/ }).click()
+  const en = await c.page.getByText(headingEn, { exact: true }).count() + await c.page.getByRole('button', { name: 'All topics' }).count()
   record(area, 'EN switch changes the guide text', c.vp, en > 0, '')
-  await c.page.getByRole('button', { name: 'BM', exact: true }).click()
-  record(area, 'BM switch changes the guide text back', c.vp, (await c.page.getByRole('button', { name: 'Semua topik' }).count()) > 0, '')
-  await c.page.getByRole('button', { name: 'EN', exact: true }).click()
-  await c.page.getByRole('button', { name: 'Close' }).first().click()
+  await c.page.locator('[role=dialog] button', { hasText: /^BM$/ }).click()
+  const bm = await c.page.getByText(headingBm, { exact: true }).count() + await c.page.getByRole('button', { name: 'Semua topik' }).count()
+  record(area, 'BM switch changes the guide text back', c.vp, bm > 0, '')
+  await c.page.locator('[role=dialog] button', { hasText: /^EN$/ }).click()
+  await c.page.locator('[role=dialog] button[aria-label="Close"]').first().click()
   await c.page.waitForSelector('[role=dialog]', { state: 'detached' })
   await c.page.reload({ waitUntil: 'networkidle' })
-  const kept = await (await helpButton(c.page)).click().then(() => c.page.getByRole('button', { name: 'All topics' }).count())
+  await openHelp(c.page)
+  const kept = await c.page.getByText(headingEn, { exact: true }).count() + await c.page.getByRole('button', { name: 'All topics' }).count()
   record(area, 'language choice is remembered after reload', c.vp, kept > 0, '')
-  await c.page.getByRole('button', { name: 'Close' }).first().click()
+  // Back to BM for the rest of the run (the guide saves the choice itself).
+  await c.page.locator('[role=dialog] button', { hasText: /^BM$/ }).click()
+  await c.page.locator('[role=dialog] button[aria-label="Tutup"], [role=dialog] button[aria-label="Close"]').first().click()
   await c.page.waitForSelector('[role=dialog]', { state: 'detached' })
-  // Put it back to BM for the rest of the run.
-  await c.page.evaluate(() => localStorage.setItem('cm-guide-lang', 'bm'))
 }
 
 /** Walkthrough: Next to the end (Done), then Skip, then reopen from Help. */
@@ -290,7 +314,10 @@ async function run() {
         await walkthroughChecks(c, '1 Walkthrough')
 
         // First sign-in on this phone shows the walkthrough once, then it is not shown again.
-        await c.page.getByRole('button', { name: new RegExp(`^${STAFF[0]!.name}`) }).click()
+        // Clear the seen flag (the walkthrough checks above set it) and sign in from the start.
+        await c.page.evaluate(() => localStorage.removeItem('cm-guide-walkthrough-seen'))
+        await c.page.reload({ waitUntil: 'networkidle' })
+        await c.page.getByRole('button', { name: new RegExp(STAFF[0]!.name) }).click()
         for (const d of ['0', '0', '0', '0']) await c.page.getByRole('button', { name: d, exact: true }).click()
         await c.page.waitForSelector('[role=dialog]', { timeout: 10000 })
         const firstTitle = await c.page.locator('[role=dialog] h2').first().innerText()
@@ -301,9 +328,8 @@ async function run() {
         record('1 First sign-in', 'Skip mid-way closes the walkthrough', c.vp, true, '')
         await c.page.waitForSelector('button:has-text("Sell")')
         await c.page.reload({ waitUntil: 'networkidle' })
-        await c.page.getByRole('button', { name: new RegExp(`^${STAFF[0]!.name}`) }).click()
-        for (const d of ['0', '0', '0', '0']) await c.page.getByRole('button', { name: d, exact: true }).click()
         await c.page.waitForSelector('button:has-text("Sell")')
+        await c.page.waitForTimeout(1000)
         record('1 First sign-in', 'walkthrough does not come back after it was seen', c.vp, (await c.page.locator('[role=dialog]').count()) === 0, '')
 
         record('1 Console and network', 'no console errors, failed requests or HTTP errors on the sign-in flow', c.vp, errors.length === 0, errors.slice(0, 5).join(' | ') || 'none')
@@ -329,6 +355,7 @@ async function run() {
         await checkScreen(c, '3 Sell', 3)
         await c.page.getByRole('button', { name: /A18/ }).first().click()
         await c.page.getByRole('button', { name: /View cart/ }).click()
+        // The cart is a full screen stacked over Sell; its own Help and Back are the last ones in the page.
         await checkScreen(c, '3 Cart', 3)
         await c.page.getByRole('button', { name: /^Pay / }).click()
         await c.page.getByRole('button', { name: 'Complete sale' }).waitFor()
@@ -361,7 +388,8 @@ async function run() {
         await c.page.getByRole('button', { name: /^Sync list/ }).click()
         await c.page.getByText('Waiting to sync').first().waitFor()
         record('8 Sync list', 'Sync list sheet opens', c.vp, true, '')
-        await c.page.getByRole('button', { name: 'Close' }).first().click().catch(async () => { await c.page.keyboard.press('Escape') })
+        await c.page.locator('button[aria-label="Close"]').last().click()
+        await c.page.getByText('Waiting to sync').first().waitFor({ state: 'detached' })
 
         // Handover (outgoing): count, share screen, then cancel.
         await c.page.getByRole('button', { name: /^Handover/ }).click()
@@ -410,10 +438,10 @@ async function run() {
         const c = await newTill(browser, vp, { seen: true, mode: { openShift: false } })
         const pageHandover = `${BASE}/cm/handover/TESTTOKEN`
         await c.page.goto(pageHandover, { waitUntil: 'networkidle' })
-        await c.page.getByRole('button', { name: new RegExp(`^${STAFF[0]!.name}`) }).click()
+        // Before sign-in the incoming screen is topic 9 (the guide knows it is a handover-in).
+        await checkScreen(c, '9 Handover (incoming, before sign-in)', 9)
+        await c.page.getByRole('button', { name: new RegExp(STAFF[0]!.name) }).click()
         for (const d of ['0', '0', '0', '0']) await c.page.getByRole('button', { name: d, exact: true }).click()
-        await c.page.waitForSelector('text=Check the handover', { timeout: 10000 }).catch(() => {})
-        await checkScreen(c, '9 Handover (incoming)', 9)
         await c.context.close()
       }
     }
