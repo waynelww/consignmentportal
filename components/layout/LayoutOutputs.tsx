@@ -13,6 +13,7 @@ import { fixturesCsv, stockCsv, basisLabel } from '@/lib/layout/format'
 import { EVENT_SIZE_LABELS } from '@/lib/layout/event-size'
 import type { AdminLayoutView } from '@/lib/layout/view-types'
 import { eventStockPrefillKey } from '@/lib/layout/prefill'
+import { ResponsiveTable } from '@/components/shared/mobile'
 
 function download(name: string, text: string) {
   const blob = new Blob([text], { type: 'text/csv;charset=utf-8' })
@@ -77,7 +78,7 @@ export function LayoutOutputs({ view }: { view: AdminLayoutView }) {
         <section className="bg-white rounded-xl shadow-sm border border-gray-100 p-4 overflow-x-auto">
           <h3 className="text-sm font-semibold text-gray-900">Fixtures</h3>
           <p className="text-[11px] text-gray-500 mb-3">{view.event.name}. Used in this layout against what we own.</p>
-          <table className="w-full text-sm">
+          <ResponsiveTable stickyFirstColumn><table className="w-full text-sm">
             <thead>
               <tr className="border-b border-gray-100 text-xs text-gray-500">
                 <th className="text-left py-2 font-semibold">Fixture</th>
@@ -114,7 +115,7 @@ export function LayoutOutputs({ view }: { view: AdminLayoutView }) {
                 </Fragment>
               ))}
             </tbody>
-          </table>
+          </table></ResponsiveTable>
           {out.accessories.length > 0 && (
             <div className="mt-4">
               <p className="text-xs font-semibold text-gray-700 mb-1">Accessories to bring (total)</p>
@@ -147,7 +148,7 @@ export function LayoutOutputs({ view }: { view: AdminLayoutView }) {
               This event: <strong>{out.formula.event_days}</strong> day{out.formula.event_days === 1 ? '' : 's'} · Past event days (POS history): <strong>{out.formula.past_event_days}</strong> · Size multiplier: <strong>{out.formula.size_multiplier}</strong> · Backup multiplier: <strong>{view.layout.content.backup_multiplier}</strong>
             </p>
           </div>
-          <table className="w-full text-sm">
+          <ResponsiveTable stickyFirstColumn><table className="w-full text-sm">
             <thead>
               <tr className="border-b border-gray-100 text-xs text-gray-500">
                 <th className="text-left py-2 font-semibold">SKU</th>
@@ -173,7 +174,7 @@ export function LayoutOutputs({ view }: { view: AdminLayoutView }) {
                 </tr>
               )}
             </tbody>
-          </table>
+          </table></ResponsiveTable>
           <p className="mt-3 text-[11px] text-gray-500">Patches are not on this list: they have no stock and are not loaded into event stock.</p>
         </section>
       </div>

@@ -6,6 +6,7 @@ import { Plus, X, CalendarDays, MapPin, Package2, Settings2, Link2 } from 'lucid
 import { cn, formatMYDate } from '@/lib/utils'
 import { toast } from 'sonner'
 import { TargetSettingsDialog } from '@/components/events/target-settings-dialog'
+import { Modal, StickyActionBar } from '@/components/shared/mobile'
 
 interface ShopifyLocation { id: string; name: string }
 interface UnlinkedTarget { id: string; name: string; start_date: string | null; tier2_total: number; created_at: string }
@@ -116,9 +117,9 @@ export default function EventsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <p className="text-sm text-gray-500">Track stock checked out to pop-ups, roadshows, and one-off events — separate from the consignment store network.</p>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <a href="/admin/events/history"
             className="flex items-center gap-2 px-3 py-2 border border-gray-200 rounded-lg text-sm hover:bg-gray-50 transition-colors">
             Event history
@@ -163,9 +164,9 @@ export default function EventsPage() {
         ) : (
           <div className="divide-y divide-gray-50">
             {filtered.map((e) => (
-              <Link key={e.id} href={`/admin/events/${e.id}`} className="flex items-center justify-between px-5 py-4 hover:bg-gray-50/50 transition-colors">
-                <div>
-                  <div className="flex items-center gap-2">
+              <Link key={e.id} href={`/admin/events/${e.id}`} className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between px-4 sm:px-5 py-4 hover:bg-gray-50/50 transition-colors">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
                     <p className="font-medium text-gray-900">{e.name}</p>
                     <span className={cn(
                       'px-2 py-0.5 rounded-full text-[10px] font-bold uppercase',
@@ -177,7 +178,7 @@ export default function EventsPage() {
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-red-600 text-white">TEST</span>
                     )}
                   </div>
-                  <div className="flex items-center gap-3 mt-1 text-xs text-gray-400">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-1 text-xs text-gray-400">
                     <span>{formatMYDate(e.start_date)}{e.end_date ? ` – ${formatMYDate(e.end_date)}` : ''}</span>
                     {e.location && (
                       <span className="flex items-center gap-1"><MapPin size={11} /> {e.location}</span>
@@ -187,7 +188,7 @@ export default function EventsPage() {
                     )}
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5 text-sm text-gray-600">
+                <div className="flex items-center gap-1.5 text-sm text-gray-600 shrink-0">
                   <Package2 size={14} className="text-gray-400" />
                   {e.sku_count} SKUs · {e.total_taken} pairs
                 </div>
@@ -203,7 +204,7 @@ export default function EventsPage() {
           <p className="text-xs text-gray-500 mt-0.5 mb-3">Saved in the old Event Target Calculator before targets moved into events. Link each to its event (bonuses only work for linked targets).</p>
           <div className="divide-y divide-gray-50">
             {unlinked.map((t) => (
-              <div key={t.id} className="py-2.5 flex items-center justify-between gap-3">
+              <div key={t.id} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-gray-900 truncate">{t.name}</p>
                   <p className="text-xs text-gray-400">{t.start_date ? formatMYDate(t.start_date) : 'no date'} · Tier 2 RM{Math.round(Number(t.tier2_total)).toLocaleString('en-MY')}</p>
@@ -219,11 +220,10 @@ export default function EventsPage() {
       )}
 
       {linking && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-md p-6">
+        <Modal className="max-w-md p-6" label="Link target to event">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-semibold text-gray-900">Link “{linking.name}”</h3>
-              <button onClick={() => setLinking(null)}><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
+              <button onClick={() => setLinking(null)} aria-label="Close"><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
             </div>
             <label className="text-xs font-medium text-gray-600 block mb-1">Event</label>
             <select value={linkEventId} onChange={(e) => setLinkEventId(e.target.value)}
@@ -232,23 +232,21 @@ export default function EventsPage() {
               {events.map((e) => <option key={e.id} value={e.id}>{e.name} · {formatMYDate(e.start_date)}{e.status === 'closed' ? ' (closed)' : ''}</option>)}
             </select>
             <p className="text-xs text-gray-400 mt-2">The target takes the event&apos;s name and start date. An event can have one target.</p>
-            <div className="flex gap-3 mt-5">
+            <StickyActionBar className="flex gap-3 mt-5">
               <button onClick={() => setLinking(null)} className="flex-1 py-2.5 border border-gray-200 rounded-lg text-sm hover:bg-gray-50">Cancel</button>
               <button onClick={linkTarget} disabled={!linkEventId}
                 className="flex-1 py-2.5 bg-[#0A0A0A] text-white rounded-lg text-sm hover:bg-gray-800 disabled:opacity-50">Link</button>
-            </div>
-          </div>
-        </div>
+            </StickyActionBar>
+        </Modal>
       )}
 
       {settingsOpen && <TargetSettingsDialog onClose={() => setSettingsOpen(false)} />}
 
       {createModal && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-md p-6">
+        <Modal className="max-w-md p-6" label="New event">
             <div className="flex items-center justify-between mb-5">
               <h3 className="text-base font-semibold text-gray-900">New Event</h3>
-              <button onClick={() => setCreateModal(false)}><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
+              <button onClick={() => setCreateModal(false)} aria-label="Close"><X size={18} className="text-gray-400 hover:text-gray-600" /></button>
             </div>
             <div className="space-y-4">
               <div>
@@ -262,7 +260,7 @@ export default function EventsPage() {
                 <input type="text" value={location} onChange={(e) => setLocation(e.target.value)}
                   className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFD700]" />
               </div>
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="text-xs font-medium text-gray-600 block mb-1">Start Date *</label>
                   <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)}
@@ -297,15 +295,14 @@ export default function EventsPage() {
                   className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#FFD700] resize-none" />
               </div>
             </div>
-            <div className="flex gap-3 mt-5">
+            <StickyActionBar className="flex gap-3 mt-5">
               <button onClick={() => setCreateModal(false)} className="flex-1 py-2.5 border border-gray-200 rounded-lg text-sm hover:bg-gray-50 transition-colors">Cancel</button>
               <button onClick={createEvent} disabled={submitting}
                 className="flex-1 py-2.5 bg-[#0A0A0A] text-white rounded-lg text-sm hover:bg-gray-800 disabled:opacity-50 transition-colors">
                 {submitting ? 'Creating...' : 'Create Event'}
               </button>
-            </div>
-          </div>
-        </div>
+            </StickyActionBar>
+        </Modal>
       )}
     </div>
   )

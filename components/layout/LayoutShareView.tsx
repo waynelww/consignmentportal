@@ -62,7 +62,7 @@ export function LayoutShareView({ token }: { token: string }) {
   const out = data.outputs
 
   return (
-    <main className="min-h-screen bg-gray-50 pb-12 text-gray-900">
+    <main className="xcms-touch min-h-screen bg-gray-50 pb-12 text-gray-900">
       <div className="mx-auto max-w-5xl space-y-5 p-4">
         <header className="space-y-1">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Event layout · view only</p>

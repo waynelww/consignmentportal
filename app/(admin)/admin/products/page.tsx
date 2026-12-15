@@ -12,6 +12,7 @@ import type { Product, ProductCategory } from '@/types'
 import { toast } from 'sonner'
 import BarcodeScanner, { primeScannerAudio } from '@/components/scanner/BarcodeScanner'
 import { normalizeBarcode } from '@/lib/barcode/normalize'
+import { Modal, ResponsiveTable, MobileCard, MobileCardList, StickyActionBar } from '@/components/shared/mobile'
 
 // Barcodes are not in this form. They are set only with "Scan to set barcode",
 // so every change is saved through the API and logged (who and when).
@@ -313,9 +314,46 @@ export default function ProductsPage() {
         </button>
       </div>
 
-      {/* Table */}
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-        <div className="overflow-x-auto">
+      {/* Table (phones: one card per product, same buttons) */}
+      <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden max-md:bg-transparent max-md:border-0 max-md:shadow-none">
+        <ResponsiveTable cards={
+          <MobileCardList>
+            {loading
+              ? Array.from({ length: 4 }).map((_, i) => <div key={i} className="h-24 bg-white border border-gray-100 rounded-xl animate-pulse" />)
+              : visibleProducts.map((p) => (
+                  <MobileCard key={p.id}
+                    title={p.name}
+                    subtitle={<><span className="font-mono">{p.sku}</span> · <span className="capitalize">{PRODUCT_CATEGORY_LABELS[p.category] || p.category}</span> · {p.color}</>}
+                    badge={p.shopify_inventory_qty == null ? <span className="text-xs text-gray-300">—</span> : (
+                      <span className={cn('text-sm font-bold', p.shopify_inventory_qty <= 0 ? 'text-red-600' : p.shopify_inventory_qty < 20 ? 'text-amber-600' : 'text-gray-800')}>
+                        {p.shopify_inventory_qty.toLocaleString()} <span className="text-[10px] font-normal text-gray-400">Shopify</span>
+                      </span>
+                    )}
+                    fields={[
+                      { label: 'Selling price', value: formatCurrency(p.selling_price) },
+                      { label: 'Stores', value: p.stores_count },
+                    ]}
+                    more={[{ label: 'Cost price', value: formatCurrency(p.cost_price) }]}
+                    actions={<>
+                      <button onClick={() => toggleCore(p)}
+                        className={cn('px-3 py-1 rounded-full text-xs font-semibold transition-colors', p.is_core_sku ? 'bg-[#FFD700]/20 text-[#0A0A0A]' : 'bg-gray-100 text-gray-500')}>
+                        {p.is_core_sku ? 'Core' : 'Not core'}
+                      </button>
+                      <button onClick={() => handleToggleActive(p)}
+                        className={cn('px-3 py-1 rounded-full text-xs font-semibold transition-colors', p.is_active ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500')}>
+                        {p.is_active ? 'Active' : 'Inactive'}
+                      </button>
+                      <button onClick={() => startScan(p)} aria-label={`Scan to set barcode for ${p.name}`}
+                        className="ml-auto flex items-center justify-center text-gray-500 hover:bg-gray-100 rounded-lg"><ScanLine size={16} /></button>
+                      <button onClick={() => openEdit(p)} aria-label={`Edit ${p.name}`}
+                        className="flex items-center justify-center text-gray-500 hover:bg-gray-100 rounded-lg"><Edit size={16} /></button>
+                    </>}
+                  />
+                ))}
+            {!loading && products.length === 0 && <p className="py-8 text-center text-sm text-gray-400">No products yet</p>}
+            {!loading && products.length > 0 && visibleProducts.length === 0 && <p className="py-8 text-center text-sm text-gray-400">No products are missing a barcode.</p>}
+          </MobileCardList>
+        }>
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-gray-100 bg-gray-50">
@@ -408,6 +446,7 @@ export default function ProductsPage() {
                         </button>
                         <button
                           onClick={() => openEdit(p)}
+                          aria-label={`Edit ${p.name}`}
                           className="p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-lg transition-colors"
                         >
                           <Edit size={15} />
@@ -431,18 +470,17 @@ export default function ProductsPage() {
               )}
             </tbody>
           </table>
-        </div>
+        </ResponsiveTable>
       </div>
 
       {/* Add/Edit Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6">
+        <Modal className="max-w-lg max-h-[90vh] overflow-y-auto p-6">
             <div className="flex items-center justify-between mb-5">
               <h3 className="text-base font-semibold text-gray-900">
                 {editProduct ? 'Edit Product' : 'Add Product'}
               </h3>
-              <button onClick={() => setModalOpen(false)}>
+              <button onClick={() => setModalOpen(false)} aria-label="Close">
                 <X size={18} className="text-gray-400 hover:text-gray-600" />
               </button>
             </div>
@@ -562,7 +600,7 @@ export default function ProductsPage() {
                 </label>
               </div>
 
-              <div className="flex gap-3 pt-2">
+              <StickyActionBar className="flex gap-3 pt-2">
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
@@ -576,10 +614,9 @@ export default function ProductsPage() {
                 >
                   {editProduct ? 'Save Changes' : 'Add Product'}
                 </button>
-              </div>
+              </StickyActionBar>
             </form>
-          </div>
-        </div>
+          </Modal>
       )}
 
       {/* Scan to set barcode: one read, saved straight away */}
@@ -596,8 +633,7 @@ export default function ProductsPage() {
 
       {/* Duplicate barcode warning */}
       {barcodeConflict && (
-        <div className="fixed inset-0 bg-black/60 z-[95] flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm p-6">
+        <Modal className="max-w-sm p-6" overlayClassName="z-[95]">
             <div className="flex items-center gap-3 mb-4">
               <div className="p-2 bg-amber-100 rounded-full">
                 <AlertTriangle size={20} className="text-amber-600" />
@@ -632,14 +668,12 @@ export default function ProductsPage() {
                 Save anyway
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
 
       {/* Deactivate Confirm */}
       {confirmDeactivate && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm p-6">
+        <Modal className="max-w-sm p-6">
             <div className="flex items-center gap-3 mb-4">
               <div className="p-2 bg-red-100 rounded-full">
                 <AlertTriangle size={20} className="text-red-600" />
@@ -664,8 +698,7 @@ export default function ProductsPage() {
                 Deactivate
               </button>
             </div>
-          </div>
-        </div>
+          </Modal>
       )}
     </div>
   )

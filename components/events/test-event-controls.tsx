@@ -96,12 +96,14 @@ export function TestEventControls({ eventId, eventName, isTest, onChanged }: {
           aria-label="Test event"
           disabled={busy}
           onClick={() => switchTo(!isTest)}
-          className={cn(
-            'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50',
-            isTest ? 'bg-red-600' : 'bg-gray-300'
-          )}
+          className="shrink-0 inline-flex items-center justify-center rounded-full disabled:opacity-50 max-lg:min-h-10 max-lg:min-w-12"
         >
-          <span className={cn('inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform', isTest ? 'translate-x-5' : 'translate-x-0.5')} />
+          <span className={cn(
+            'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors',
+            isTest ? 'bg-red-600' : 'bg-gray-300'
+          )}>
+            <span className={cn('inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform', isTest ? 'translate-x-5' : 'translate-x-0.5')} />
+          </span>
         </button>
       </div>
 
@@ -121,7 +123,7 @@ export function TestEventControls({ eventId, eventName, isTest, onChanged }: {
       )}
 
       {isTest && isSuper && (
-        <div className="flex items-center justify-between gap-4 border-t border-gray-100 pt-3">
+        <div className="flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4 border-t border-gray-100 pt-3">
           <p className="text-xs text-gray-500">Super admin: removes this test event&apos;s sales, sign-ins, write-offs, checklist entries and its own stock. Nothing else is touched.</p>
           <button
             type="button"
