@@ -40,9 +40,12 @@ export function CmApp({ handoverToken }: { handoverToken?: string } = {}) {
   const [walkKey, setWalkKey] = useState(0)
 
   // The guide topic for the screen on show: the Help button opens its steps.
-  const guideScreen: CmGuideScreen | null = !s.me
-    ? (pending || codeEntry ? 'handover-in' : 'login')
-    : screen === 'home'
+  // An incoming handover is pending from the QR or the typed code: 9B (Take over) whether or not the PT is signed in yet.
+  const guideScreen: CmGuideScreen | null = pending
+    ? 'handover-in'
+    : !s.me
+      ? (codeEntry ? 'handover-in' : 'login')
+      : screen === 'home'
       ? (shiftRole(s.state?.open_shift ?? null, s.state?.staff.id ?? null) === 'not_on_shift' ? 'not-on-shift' : 'home')
       : screen
   const guideTopic = guideScreen ? topicForScreen(guideScreen) : null

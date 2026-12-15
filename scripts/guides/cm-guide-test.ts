@@ -171,6 +171,17 @@ async function fillEveryCount(page: any) {
   }
 }
 
+/** Topic pictures and steps: the topic Help opened (already checked by title) has every step and every picture loaded. */
+async function picturesCheck(c: Ctx, area: string, topic: number) {
+  await openHelp(c.page)
+  const lis = await c.page.locator('[role=dialog] ol > li').count()
+  await c.page.waitForFunction(() => Array.from(document.querySelectorAll('[role=dialog] ol img')).every((i: any) => i.complete), null, { timeout: 8000 }).catch(() => {})
+  const loaded = await c.page.locator('[role=dialog] ol img').evaluateAll((els: any[]) => els.filter((e) => e.complete && e.naturalWidth > 0).length)
+  record(area, `topic ${topic} shows its ${stepCount(topic)} steps and pictures`, c.vp, lis === stepCount(topic) && loaded === lis && lis > 0, `${lis} steps, ${loaded} pictures loaded`)
+  await c.page.locator('[role=dialog] button[aria-label="Tutup"], [role=dialog] button[aria-label="Close"]').first().click()
+  await c.page.waitForSelector('[role=dialog]', { state: 'detached', timeout: 5000 })
+}
+
 /** Blind count: every DISPLAY box starts empty, shows only a grey "target" hint, and submit stays blocked. */
 async function blindCountCheck(c: Ctx, area: string, submitName: RegExp | null) {
   // SKU boxes only ("Count A27"): the first box for each SKU is DISPLAY, the second (end of day) is BACK.
@@ -289,7 +300,7 @@ async function openEveryTopic(c: Ctx, area: string) {
     }
     const testTopicShown = (await c.page.locator('[role=dialog] button', { hasText: lang === 'en' ? 'Test mode' : 'Mod ujian' }).count()) > 0
     record(area, `topic list (${lang.toUpperCase()}) shows all ${guide.topics.length} topics and no test-mode topic`, c.vp,
-      present.length === guide.topics.length && !testTopicShown && guide.topics.length === 11,
+      present.length === guide.topics.length && !testTopicShown && guide.topics.length === 12,
       `${present.length}/${guide.topics.length} listed; test-mode topic shown: ${testTopicShown}`)
     if (lang === 'en') await c.page.getByRole('button', { name: 'BM', exact: true }).click()
   }
@@ -456,13 +467,14 @@ async function run() {
 
         // Handover (outgoing): count, share screen, then cancel.
         await c.page.getByRole('button', { name: /^Handover/ }).click()
-        await checkScreen(c, '9 Handover (outgoing)', 9)
+        await checkScreen(c, '9 Hand over (outgoing) opens 9A', 9)
+        await picturesCheck(c, '9 Hand over pictures', 9)
         await blindCountCheck(c, '9 Handover (outgoing)', /^Count DISPLAY/)
         await c.page.getByRole('button', { name: 'Back' }).first().click().catch(() => {})
 
         // End of day: count, submit, result.
         await c.page.getByRole('button', { name: /^End of day/ }).click()
-        await checkScreen(c, '11 End of day', 11)
+        await checkScreen(c, '12 End of day', 12)
         await blindCountCheck(c, '11 End of day', /^Count every SKU/)
         await fillEveryCount(c.page)
         await c.page.locator('[aria-label="More RM 10"]').first().click()
@@ -470,7 +482,7 @@ async function run() {
         await c.page.getByRole('button', { name: /^Submit and close the day/ }).click()
         // The shift result shows after the day is closed; Help on that screen, then Done.
         await c.page.getByRole('button', { name: 'Done', exact: true }).first().waitFor({ timeout: 10000 })
-        await checkScreen(c, '11 Shift result (after end of day)', 11)
+        await checkScreen(c, '12 Shift result (after end of day)', 12)
         await c.page.getByRole('button', { name: 'Done', exact: true }).first().click()
 
         record('1 Console and network', 'no console errors, failed requests or HTTP errors on the till', c.vp, errors.length === 0, errors.slice(0, 5).join(' | ') || 'none')
@@ -490,7 +502,7 @@ async function run() {
       {
         const c = await newTill(browser, vp, { mode: { openShift: true, owner: 'other', firstOfDay: false } })
         await signIn(c)
-        await checkScreen(c, '10 This is <name>\'s shift', 10)
+        await checkScreen(c, '11 This is <name>\'s shift', 11)
         await c.context.close()
       }
       {
@@ -507,10 +519,14 @@ async function run() {
         const c = await newTill(browser, vp, { seen: true, mode: { openShift: false } })
         const pageHandover = `${BASE}/cm/handover/TESTTOKEN`
         await c.page.goto(pageHandover, { waitUntil: 'networkidle' })
-        // Before sign-in the incoming screen is topic 9 (the guide knows it is a handover-in).
-        await checkScreen(c, '9 Handover (incoming, before sign-in)', 9)
+        // Before sign-in the incoming screen opens 9B (Take over), not 9A.
+        await checkScreen(c, '10 Take over (incoming, before sign-in)', 10)
+        await picturesCheck(c, '10 Take over pictures', 10)
         await c.page.getByRole('button', { name: new RegExp(STAFF[0]!.name) }).click()
         for (const d of ['0', '0', '0', '0']) await c.page.getByRole('button', { name: d, exact: true }).click()
+        // Signed in on the incoming screen, still counting: Help still opens 9B.
+        await c.page.getByText('Check the handover', { exact: false }).first().waitFor({ timeout: 10000 }).catch(() => {})
+        await checkScreen(c, '10 Take over (incoming, signed in)', 10)
         await c.context.close()
       }
     }

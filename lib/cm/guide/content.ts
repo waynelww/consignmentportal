@@ -73,10 +73,10 @@ const SCREEN_TOPIC: Record<CmGuideScreen, number | null> = {
   exchange: 7,
   sync: 8,
   handover: 9,
-  'handover-in': 9,
-  end: 11,
-  result: 11,
-  'not-on-shift': 10,
+  'handover-in': 10,
+  end: 12,
+  result: 12,
+  'not-on-shift': 11,
 }
 export function topicForScreen(screen: CmGuideScreen): number | null {
   return SCREEN_TOPIC[screen]

@@ -506,24 +506,24 @@ async function topic9(browser: any, errors: string[], run: Run): Promise<void> {
   run.page = pb
   await openLogin(pb)
   await pb.getByRole('button', { name: /Taking over a shift/ }).click()
-  await run.shot('09-10', () => pb.getByPlaceholder('ABC234'))
+  await run.shot('10-1', () => pb.getByPlaceholder('ABC234'))
   await pb.getByPlaceholder('ABC234').fill(SHORT_CODE)
   await named(pb, 'Continue').click()
-  await run.shot('09-11', () => pb.getByRole('button', { name: new RegExp(BEN.name) }).first())
+  await run.shot('10-2', () => pb.getByRole('button', { name: new RegExp(BEN.name) }).first())
   await pb.getByRole('button', { name: new RegExp(BEN.name) }).first().click()
   await pb.getByText('sign in to take over the shift').waitFor()
   for (let i = 0; i < 4; i++) await named(pb, '0').click()
   await pb.getByRole('textbox', { name: `Count ${HANDOVER_SKUS[0]}` }).waitFor()
-  await run.shot('09-12', () => pb.getByRole('textbox', { name: `Count ${HANDOVER_SKUS[0]}` }))
+  await run.shot('10-3', () => pb.getByRole('textbox', { name: `Count ${HANDOVER_SKUS[0]}` }))
   for (const sku of HANDOVER_SKUS) await pb.getByRole('textbox', { name: `Count ${sku}` }).fill('6')
   await pb.getByLabel(/Total cash/).click()
-  await run.shot('09-13', () => pb.getByLabel(/Total cash/))
+  await run.shot('10-4', () => pb.getByLabel(/Total cash/))
   await pb.getByLabel(/Total cash/).fill('180')
-  await run.shot('09-14', () => named(pb, 'Send my count'))
+  await run.shot('10-5', () => named(pb, 'Send my count'))
   await named(pb, 'Send my count').click()
   // Round 2: the counts did not match. Both PTs recount. Ben's recount screen is blank.
   await pb.getByText('Recount together').waitFor()
-  await run.shot('09-15', () => pb.getByRole('button', { name: /Send my count|Count every SKU/ }).first())
+  await run.shot('10-6', () => pb.getByRole('button', { name: /Send my count|Count every SKU/ }).first())
 
   // Outgoing phone (Amira): the recount opens on her screen.
   await pa.getByText('Recount together').waitFor({ timeout: 15000 })
@@ -537,7 +537,7 @@ async function topic9(browser: any, errors: string[], run: Run): Promise<void> {
   await pb.getByRole('button', { name: /Send my count|Count every SKU/ }).first().click()
   await pb.getByRole('paragraph').filter({ hasText: 'Handover complete' }).waitFor({ timeout: 15000 })
   run.page = pb
-  await run.shot('09-16', () => named(pb, 'Go to the till'))
+  await run.shot('10-7', () => named(pb, 'Go to the till'))
 
   await pa.getByText('Shift result').waitFor({ timeout: 15000 })
   run.page = pa
@@ -549,7 +549,7 @@ async function topic9(browser: any, errors: string[], run: Run): Promise<void> {
 }
 
 /** 10: "This is <name>'s shift": a PT who is not on the open shift. */
-async function topic10(browser: any, errors: string[], run: Run): Promise<void> {
+async function topic11(browser: any, errors: string[], run: Run): Promise<void> {
   const world = newWorld({ openShiftOwner: AMIRA.id })
   const { context, page } = await newTill(browser, world, { me: null })
   collectErrors(page, errors, 'topic 10')
@@ -558,39 +558,39 @@ async function topic10(browser: any, errors: string[], run: Run): Promise<void> 
   await signIn(page, BEN)
   await page.getByText("This is Test PT Amira's shift", { exact: false }).first().waitFor()
   const banner = () => page.locator('div.rounded-lg', { hasText: "This is Test PT Amira's shift" }).first()
-  await run.shot('10-1', banner)
-  await run.shot('10-2', () => homeBtn(page, 'Sell'))
-  await run.shot('10-3', () => homeBtn(page, 'Sync list'))
-  await run.shot('10-4', banner)
+  await run.shot('11-1', banner)
+  await run.shot('11-2', () => homeBtn(page, 'Sell'))
+  await run.shot('11-3', () => homeBtn(page, 'Sync list'))
+  await run.shot('11-4', banner)
   await context.close()
 }
 
 /** 11: End of day: count everything, submit, send the Cash message. */
-async function topic11(browser: any, errors: string[], run: Run): Promise<void> {
+async function topic12(browser: any, errors: string[], run: Run): Promise<void> {
   const world = newWorld({ openShiftOwner: AMIRA.id })
   const { context, page } = await newTill(browser, world, { me: null })
   collectErrors(page, errors, 'topic 11')
   run.page = page
   await openLogin(page)
   await signIn(page, AMIRA)
-  await run.shot('11-1', () => homeBtn(page, 'End of day'))
+  await run.shot('12-1', () => homeBtn(page, 'End of day'))
   await homeBtn(page, 'End of day').click()
   await page.getByRole('textbox', { name: 'Count A27' }).first().waitFor()
-  await run.shot('11-2', () => page.getByRole('textbox', { name: 'Count A27' }).first())
+  await run.shot('12-2', () => page.getByRole('textbox', { name: 'Count A27' }).first())
   await page.getByRole('textbox', { name: 'Count A27' }).first().click()
   await fillDisplayCounts(page, '6')
-  await run.shot('11-3', () => page.getByRole('textbox', { name: 'Count A27' }).nth(1))
+  await run.shot('12-3', () => page.getByRole('textbox', { name: 'Count A27' }).nth(1))
   await page.getByRole('textbox', { name: 'Count A27' }).nth(1).click()
-  await run.shot('11-4', () => named(page, 'More RM 10'))
+  await run.shot('12-4', () => named(page, 'More RM 10'))
   await named(page, 'More RM 10').click()
-  await run.shot('11-5', () => page.getByLabel(/Card terminal settlement total/))
+  await run.shot('12-5', () => page.getByLabel(/Card terminal settlement total/))
   await page.getByLabel(/Card terminal settlement total/).fill('10.00')
   await fillBackCounts(page, ZONE_SKUS, '2')
-  await run.shot('11-6', () => exactRe(page, /^Submit and close the day/))
+  await run.shot('12-6', () => exactRe(page, /^Submit and close the day/))
   await exactRe(page, /^Submit and close the day/).click()
   await page.getByRole('link', { name: 'Send on WhatsApp' }).first().waitFor()
-  await run.shot('11-7', () => page.getByRole('link', { name: 'Send on WhatsApp' }).first())
-  await run.shot('11-8', () => named(page, 'Done'))
+  await run.shot('12-7', () => page.getByRole('link', { name: 'Send on WhatsApp' }).first())
+  await run.shot('12-8', () => named(page, 'Done'))
   await context.close()
 }
 
@@ -641,8 +641,8 @@ const TOPICS: { key: string; name: string; run: (b: any, e: string[], r: Run) =>
   { key: '7', name: 'online-exchange', run: topic7 },
   { key: '8', name: 'sync-list', run: topic8 },
   { key: '9', name: 'handover', run: topic9 },
-  { key: '10', name: 'not-on-shift', run: topic10 },
-  { key: '11', name: 'end-of-day', run: topic11 },
+  { key: '11', name: 'not-on-shift', run: topic11 },
+  { key: '12', name: 'end-of-day', run: topic12 },
   { key: 'walk', name: 'walkthrough', run: walkthrough },
 ]
 
