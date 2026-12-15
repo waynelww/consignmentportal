@@ -20,6 +20,7 @@ import { EventSizeSelector } from '@/components/events/EventSizeSelector'
 import { EventCategorySelect } from '@/components/events/event-category-select'
 import { TestEventControls } from '@/components/events/test-event-controls'
 import { SimilarEventsCard } from '@/components/events/similar-events-card'
+import { EndOfDaySummary } from '@/components/events/end-of-day-summary'
 import { normalizeCategory } from '@/lib/event-history/rules'
 import type { EventSize } from '@/lib/layout/event-size'
 import type { PatchSummary } from '@/lib/pos/patches'
@@ -373,6 +374,10 @@ export default function EventDetailPage() {
                   className="px-3 py-2 border border-gray-200 rounded-lg text-sm font-medium hover:bg-gray-50">Copy link</button>
               </>
             )}
+            {(!isActive || (event.end_date != null && event.end_date < new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kuala_Lumpur' }).format(new Date()))) && (
+              <Link href={`/admin/events/${event.id}/report`}
+                className="px-3 py-2 border border-gray-200 rounded-lg text-sm font-medium hover:bg-gray-50">Close report</Link>
+            )}
             {isActive && items.length > 0 && (
               <button onClick={openCloseModal}
                 className="px-4 py-2 bg-[#0A0A0A] text-white rounded-lg text-sm font-semibold hover:bg-gray-800 transition-colors">
@@ -384,15 +389,17 @@ export default function EventDetailPage() {
       </div>
 
       <TestEventControls eventId={event.id} eventName={event.name} isTest={event.is_test} onChanged={fetchDetail} />
+
+      {/* Layout: plan the booth, and the fixtures and stock to bring. Above the POS sales. */}
+      <LayoutSummaryCard eventId={event.id} />
+
       <PosSalesSection eventId={event.id} eventName={event.name} isActive={isActive} refreshKey={salesKey} />
+      <EndOfDaySummary eventId={event.id} startDate={event.start_date} endDate={event.end_date} isActive={isActive} isTest={!!event.is_test} />
       <WriteoffsSection eventId={event.id} isActive={isActive} onChanged={fetchDetail} />
       <PartTimersSection eventId={event.id} isActive={isActive} />
       <TargetCalculator eventId={event.id} eventName={event.name} startDate={event.start_date} endDate={event.end_date}
         onSaved={() => setSalesKey((k) => k + 1)} />
       <SimilarEventsCard eventId={event.id} />
-
-      {/* Layout: plan the booth, and the fixtures and stock to bring. */}
-      <LayoutSummaryCard eventId={event.id} />
 
       {/* Event stock — only while active. Add stock into the event, or remove
           it (corrections), by search or bulk paste/file import. Event stock

@@ -1,0 +1,99 @@
+
+viewport   | result | check
+-----------+--------+------
+desktop    | PASS   | Copy button copies the exact text to the clipboard
+desktop    | PASS   | Copy shows the confirmation message
+desktop    | PASS   | Open WhatsApp links to wa.me with the text and no phone number
+desktop    | PASS   | Open WhatsApp opens in a new tab with noopener
+desktop    | PASS   | Open WhatsApp is not disabled when there is text
+desktop    | PASS   | no overflow at this width (copy buttons)
+desktop    | PASS   | no console errors (copy buttons)
+desktop    | PASS   | Copy is disabled and Open WhatsApp is inert with empty text
+desktop    | PASS   | Add photos uploads each picked file to the right stage
+desktop    | PASS   | uploaded files are sent as JPEG (browser compressed)
+desktop    | PASS   | the count reads 2 of 10 after upload
+desktop    | PASS   | thumbnails appear for both uploads
+desktop    | PASS   | no overflow at this width (photos)
+desktop    | PASS   | tapping a thumbnail opens the viewer
+desktop    | PASS   | viewer closes with its Close button
+desktop    | PASS   | viewer closes when the dark background is tapped
+desktop    | PASS   | Delete then Cancel keeps the photo open and sends no request
+desktop    | PASS   | Delete then OK sends one DELETE and removes the photo
+desktop    | PASS   | the count drops to 1 of 10 after delete
+desktop    | PASS   | reload shows the delete was saved
+desktop    | PASS   | no console errors (photos admin)
+desktop    | PASS   | a stage with 10 photos refuses more (picker disabled)
+desktop    | PASS   | the back stage still accepts photos
+desktop    | PASS   | a refused upload shows the server message
+desktop    | PASS   | no overflow at this width (error message)
+desktop    | PASS   | share link: the viewer has no Delete button
+desktop    | PASS   | share link: the back count shows 1 of 10
+desktop    | PASS   | a 3200×2000 photo is shrunk to 1600 px wide JPEG
+desktop    | PASS   | crew summary has team sales, team total vs goal and each part-timer
+desktop    | PASS   | crew summary never shows profit, costs, fixed cost or the MVP
+desktop    | PASS   | management summary has fixed cost, profit, bonuses and the MVP leader
+desktop    | PASS   | management summary has stock by type, write-offs and similar past events
+desktop    | PASS   | Open WhatsApp (crew) carries exactly the crew text
+desktop    | PASS   | Open WhatsApp (management) carries exactly the management text
+desktop    | PASS   | Copy (crew) copies the crew text
+desktop    | PASS   | Copy (management) copies the management text
+desktop    | PASS   | no 9 pm reminder at 12:00 MYT
+desktop    | PASS   | choosing another day loads that day
+desktop    | PASS   | the other day shows its own label in the text
+desktop    | PASS   | no overflow at this width (summary)
+desktop    | PASS   | no console errors (summary)
+desktop    | PASS   | 9 pm MYT on an event day shows the reminder banner
+desktop    | PASS   | the reminder links to the summary card
+desktop    | PASS   | an event that is not active shows no reminder at 9 pm
+desktop    | PASS   | a failed day load shows the server message
+desktop    | PASS   | the only failed request is the intended test 500
+desktop    | PASS   | a test event says it is not compared with past events
+phone390   | PASS   | Copy button copies the exact text to the clipboard
+phone390   | PASS   | Copy shows the confirmation message
+phone390   | PASS   | Open WhatsApp links to wa.me with the text and no phone number
+phone390   | PASS   | Open WhatsApp opens in a new tab with noopener
+phone390   | PASS   | Open WhatsApp is not disabled when there is text
+phone390   | PASS   | no overflow at this width (copy buttons)
+phone390   | PASS   | no console errors (copy buttons)
+phone390   | PASS   | Copy is disabled and Open WhatsApp is inert with empty text
+phone390   | PASS   | Add photos uploads each picked file to the right stage
+phone390   | PASS   | uploaded files are sent as JPEG (browser compressed)
+phone390   | PASS   | the count reads 2 of 10 after upload
+phone390   | PASS   | thumbnails appear for both uploads
+phone390   | PASS   | no overflow at this width (photos)
+phone390   | PASS   | tapping a thumbnail opens the viewer
+phone390   | PASS   | viewer closes with its Close button
+phone390   | PASS   | viewer closes when the dark background is tapped
+phone390   | PASS   | Delete then Cancel keeps the photo open and sends no request
+phone390   | PASS   | Delete then OK sends one DELETE and removes the photo
+phone390   | PASS   | the count drops to 1 of 10 after delete
+phone390   | PASS   | reload shows the delete was saved
+phone390   | PASS   | no console errors (photos admin)
+phone390   | PASS   | a stage with 10 photos refuses more (picker disabled)
+phone390   | PASS   | the back stage still accepts photos
+phone390   | PASS   | a refused upload shows the server message
+phone390   | PASS   | no overflow at this width (error message)
+phone390   | PASS   | share link: the viewer has no Delete button
+phone390   | PASS   | share link: the back count shows 1 of 10
+phone390   | PASS   | a 3200×2000 photo is shrunk to 1600 px wide JPEG
+phone390   | PASS   | crew summary has team sales, team total vs goal and each part-timer
+phone390   | PASS   | crew summary never shows profit, costs, fixed cost or the MVP
+phone390   | PASS   | management summary has fixed cost, profit, bonuses and the MVP leader
+phone390   | PASS   | management summary has stock by type, write-offs and similar past events
+phone390   | PASS   | Open WhatsApp (crew) carries exactly the crew text
+phone390   | PASS   | Open WhatsApp (management) carries exactly the management text
+phone390   | PASS   | Copy (crew) copies the crew text
+phone390   | PASS   | Copy (management) copies the management text
+phone390   | PASS   | no 9 pm reminder at 12:00 MYT
+phone390   | PASS   | choosing another day loads that day
+phone390   | PASS   | the other day shows its own label in the text
+phone390   | PASS   | no overflow at this width (summary)
+phone390   | PASS   | no console errors (summary)
+phone390   | PASS   | 9 pm MYT on an event day shows the reminder banner
+phone390   | PASS   | the reminder links to the summary card
+phone390   | PASS   | an event that is not active shows no reminder at 9 pm
+phone390   | PASS   | a failed day load shows the server message
+phone390   | PASS   | the only failed request is the intended test 500
+phone390   | PASS   | a test event says it is not compared with past events
+
+94 passed, 0 failed, 94 total

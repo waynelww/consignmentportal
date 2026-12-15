@@ -466,7 +466,7 @@ test('diff: a per-fixture hooks override is described, with "layout default" whe
   const after = layout([item('a', 'f-reg', 0, 0, 0, { hooks_per_board: 7, hook_type: null })])
   assert.deepEqual(diffLayout(before, after, diffNames), [
     'Regular rack: hooks per board layout default → 7',
-    'Regular rack: hook type Short → layout default',
+    'Regular rack: hook type short → layout default',
   ])
 })
 

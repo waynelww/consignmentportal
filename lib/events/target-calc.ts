@@ -1,7 +1,9 @@
 // Event Target Calculator — pure maths, shared by the API (authoritative
 // recalculation on save) and the admin UI (live preview). Ported from the
 // standalone reference implementation; the unit test in
-// scripts/test-event-target-calc.mjs pins the expected values.
+// scripts/test-event-target-calc.ts pins the expected values.
+
+import { teamGoalAmount } from '../pos/goal'
 
 export interface TargetSettings {
   per_head_small: number
@@ -126,16 +128,23 @@ export function calcTargets(input: CalcInput, s: TargetSettings): CalcResult {
 
 export const fmtRM = (n: number) => 'RM' + Math.round(n).toLocaleString('en-MY')
 
-/** The message the events lead pastes into the crew WhatsApp group. */
-export function whatsappBrief(name: string, result: CalcResult, s: TargetSettings): string {
-  let brief = `*${name || 'Event'} — your numbers*\n\n`
-  for (const d of result.days) {
-    if (d.crew <= 0) continue
-    brief += `*${d.label}* (${d.crew} crew)\n`
-    brief += `Hit ${fmtRM(d.per_person_tier2)} = RM${s.bonus_tier2} cash tonight (about ${d.customers_for_tier2} customers at RM${s.avg_sale_per_customer})\n`
-    brief += `${fmtRM(d.per_person_tier1)} = RM${s.bonus_tier1}  •  ${fmtRM(d.per_person_tier3)} = RM${s.bonus_tier3}\n\n`
-  }
-  brief += `Your number = sales rung under your name at the counter. Per person, per day. Top seller of the event gets an extra RM50.\n`
-  brief += `Capture name + phone for every customer in POS. Let's go 💪`
-  return brief
+/**
+ * The message the events lead pastes into the crew WhatsApp group. Simple on
+ * purpose: bonus tiers in general, no per-day targets, no cash or customer
+ * numbers, no MVP. Part-timers must never see profit, costs or the MVP, so
+ * this text names only the tier amounts and the team goal amount
+ * (fixed_cost + profit_unlock_amount, the same goal the till shows).
+ */
+export function whatsappBrief(name: string, result: CalcResult, s: TargetSettings, profitUnlock = 1000): string {
+  const goal = teamGoalAmount(result.fixed_cost, profitUnlock)
+  return [
+    `*${name || 'Event'} – Bonus* 🎯`,
+    'Hit your daily sales target and earn:',
+    `🥉 Tier 1 → RM${s.bonus_tier1}`,
+    `🥈 Tier 2 → RM${s.bonus_tier2}`,
+    `🥇 Tier 3 → RM${s.bonus_tier3}`,
+    'Your targets for each day are in the till → "Me".',
+    '',
+    `_Bonuses count once the team sells ${fmtRM(goal)} together. Sales rung under your name only._`,
+  ].join('\n')
 }

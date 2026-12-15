@@ -26,6 +26,7 @@ import { buildPartsList } from './parts-list'
 import { stampOverrides } from './pack-overrides'
 import { isEventSize, type EventSize } from './event-size'
 import { loadPastEvents, loadSizeChanges, loadSizeSettings } from './event-size-server'
+import { packPhotoCounts } from './pack-photos-server'
 
 type Svc = Awaited<ReturnType<typeof createServiceClient>>
 
@@ -249,6 +250,7 @@ export async function buildAdminView(svc: Svc, event: EventRow) {
     parts_list: partsList,
     hook_pairs: hookPairs,
     checklist,
+    photo_counts: await packPhotoCounts(svc, event.id),
     backup: {
       event_days: days,
       past_event_days: outputs.formula.past_event_days,
@@ -539,6 +541,7 @@ export async function buildPublicView(svc: Svc, token: string): Promise<PublicLa
       stand_runs: partsList.stand_runs.map((s) => ({ text: s.text })),
     },
     checklist: publicChecklist(checklist),
+    photo_counts: await packPhotoCounts(svc, event.id),
     colours: colours.map((c) => ({ id: c.id, sku: c.sku, name: c.name, image_url: c.image_url, category: c.category })),
     outputs,
     changes_after_final: changesSinceFinal(changes, layout.final_at).map((c) => ({

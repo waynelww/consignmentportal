@@ -6,8 +6,9 @@
 
 import { costLines } from '@/lib/pos/goal'
 import { useEffect, useMemo, useState, useCallback } from 'react'
-import { Target, Lock, Unlock, Copy, Save, Plus, X, Trash2 } from 'lucide-react'
+import { Target, Lock, Unlock, Save, Plus, X, Trash2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { CopySendButtons } from '@/components/events/copy-send-buttons'
 import { toast } from 'sonner'
 import {
   calcTargets, defaultWeights, whatsappBrief, fmtRM, DEFAULT_SETTINGS,
@@ -116,7 +117,8 @@ export function TargetCalculator({ eventId, eventName, startDate, endDate, onSav
     return result.pt_days > 0 && result.per_head_tier2 > 0 ? result : null
   }, [days, level, perHeadOverride, rental, delivery, otherFixed, ptRate, settings])
 
-  const brief = useMemo(() => (calc ? whatsappBrief(eventName, calc, settings) : ''), [calc, eventName, settings])
+  const profitUnlock = Number((settings as TargetSettings & { profit_unlock_amount?: number }).profit_unlock_amount ?? 1000)
+  const brief = useMemo(() => (calc ? whatsappBrief(eventName, calc, settings, profitUnlock) : ''), [calc, eventName, settings, profitUnlock])
 
   function setDay(i: number, patch: Partial<DayRow>) { setDays((ds) => ds.map((d, j) => (j === i ? { ...d, ...patch } : d))) }
   function reweight(ds: DayRow[]) { const w = defaultWeights(ds.length); return ds.map((d, i) => ({ ...d, weight_pct: w[i] })) }
@@ -180,12 +182,6 @@ export function TargetCalculator({ eventId, eventName, startDate, endDate, onSav
     const body = await res.json().catch(() => ({}))
     if (!res.ok) { toast.error(body.error || 'Could not save review'); return }
     toast.success('Review saved'); load()
-  }
-
-  function copyBrief() {
-    navigator.clipboard.writeText(brief)
-      .then(() => toast.success('Brief copied — paste into WhatsApp'))
-      .catch(() => toast.error('Copy failed — long-press the text below instead'))
   }
 
   const flag = useMemo(() => {
@@ -335,10 +331,9 @@ export function TargetCalculator({ eventId, eventName, startDate, endDate, onSav
 
           {flag && <div className={cn('rounded-lg px-4 py-3 text-sm', flag.ok ? 'bg-green-50 text-green-800' : 'bg-orange-50 text-orange-800')}>{flag.text}</div>}
 
-          <div className="flex flex-wrap gap-2">
-            <button onClick={copyBrief} className="flex items-center gap-1.5 bg-[#FFD700] hover:bg-[#f0cb00] text-gray-900 font-semibold text-sm rounded-lg px-4 py-2">
-              <Copy className="w-4 h-4" /> Copy WhatsApp brief
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-gray-500 mr-1">Crew brief:</span>
+            <CopySendButtons text={brief} label="Crew brief" />
             <button onClick={save} disabled={saving || locked} className="flex items-center gap-1.5 border border-gray-200 hover:bg-gray-50 text-sm font-medium rounded-lg px-4 py-2 disabled:opacity-50">
               <Save className="w-4 h-4" /> {saving ? 'Saving…' : 'Save targets'}
             </button>

@@ -115,7 +115,7 @@ export function LayoutShareView({ token }: { token: string }) {
 
         <section className="rounded-xl bg-white p-4 shadow-sm">
           <h2 className="mb-3 text-sm font-semibold">Packing checklist</h2>
-          <ShareChecklist token={token} initial={data.checklist} stageKeys={data.stage_keys} />
+          <ShareChecklist token={token} initial={data.checklist} stageKeys={data.stage_keys} photoCounts={data.photo_counts} />
         </section>
 
         <section className="overflow-x-auto rounded-xl bg-white p-4 shadow-sm">

@@ -1758,8 +1758,7 @@ changes those.
   still stored as `content.hooks_per_board` (6 unless an old layout saved 7). It applies only to racks
   with no value of their own. **New and duplicated racks start with nothing saved**, so they follow the
   layout default (6 on a new layout).
-- **Hook type** is not per rack. Racks follow the layout's **Hook type** (Medium default, or Short), as
-  before. The per-rack hook type stays hidden. Any saved per-rack override still applies.
+- **Hook type is per rack** (Plan → rack inspector, next to Hooks per panel): **Hook type: Medium | Short**, saved as `hook_type` on the placed rack. New and duplicated racks start at Medium. A rack with nothing saved uses the layout's stored type (`content.hook_type`, Medium on all live layouts). The layout-wide Hook type select is gone. Pairs per hook: Medium = 8 ankle, 6 crew / half / others; Short = 5 for every type. Hooks, pairs, Auto fill, Manual trim, the Parts list hook lines, outputs, stock list, backup, 3D and the share link all follow each rack. Changing the type keeps the hooks and changes the pairs. History: "Regular rack 1: hook type medium → short". Test: `npx tsx scripts/test-layout-hook-type.ts`.
 - **Hooks needed** = the rack's panels (see **Stock panels** below) × its hooks per panel, counted as
   **Hook – medium** or **Hook – short** on the Parts list. Each rack is counted with its own value.
 - **Stock panels (3 or 4)** — only on a pegboard rack whose recipe has **4** pegboard panels (the four racks in
@@ -1886,6 +1885,8 @@ Three stages per event, separate from layout versions:
 - Code: `lib/layout/pack.ts` (pure), `lib/layout/pack-server.ts`, `components/layout/LayoutChecklist.tsx`,
   `components/layout/ShareChecklist.tsx`, APIs under `/api/events/<id>/pack` and
   `/api/layout-view/<token>/pack`.
+
+- **Packing photos** (migration `supabase/migrations/20261220_event_pack_photos.sql` — **NOT APPLIED**; the operator applies it after an OK). Two stages, **Pack-out** and **Pack-back**, up to 10 each. Admin Checklist tab: **Add photos** (multiple files), thumbnails, tap to view, **Delete** (confirm; every delete logged in `event_pack_photo_log` with who, when and an optional reason). Setup team share link: add and view only, never delete. The browser shrinks each photo to about 1600 px wide JPEG first (`lib/client/compress-photo.ts`); the server checks the real file type from its bytes and refuses anything over 5 MB. Files live in the private bucket `event-pack-photos`; photos are shown through signed URLs that expire after 10 minutes. The progress line reads "Photos: 3 out · 0 back". Code: `lib/layout/pack-photos.ts`, `lib/layout/pack-photos-server.ts`, `components/layout/PackPhotos.tsx`. Test: `npx tsx scripts/test-pack-photos.ts`.
 
 ### The event Table (counter)
 
@@ -2339,6 +2340,13 @@ final", with no reason needed.
 - Migration `supabase/migrations/20261212_event_size_backup.sql` adds the column,
   the log, the settings rows and the two service-role functions. Apply it before
   the layout pages are deployed: they read `events.event_size`.
+
+## Event day summaries and close report (admin)
+
+- **End-of-day summary** (event page, "End-of-day summary"): pick a day (default today, Malaysia time). Two texts, each with **Copy** and **Open WhatsApp** (a `wa.me` link carrying the text, no number; nothing is sent by the app). **Crew summary** is safe for the group: team sales that day, team total so far against the team goal (amount and %), each part-timer's sales with the tier reached, top 3, and tomorrow's per-person tiers. **Management summary** (for Wayne only) adds fixed cost, sales needed to cover costs, profit so far, bonuses so far, the MVP leader so far, stock sold by type, write-offs that day and the similar past events range. From 9 pm MYT on an active event day, a banner reminds you to send it. Figures come from `GET /api/events/[eventId]/day-summary?day=`; text is built by `lib/events/day-summary.ts`. Test: `npx tsx scripts/test-day-summary.ts`.
+- **Crew brief** (Targets section): the simple shape. Bonus tiers RM20 / RM50 / RM100 in general, a line that says targets are in the till under "Me", and a note that bonuses count once the team sells the team goal (fixed cost + profit unlock). No per-day targets, cash or customer lines, no MVP. Copy and Open WhatsApp.
+- **Close report** (`/admin/events/[eventId]/report`, linked from the event page once the event is closed or has ended): headline (sales, pairs, fixed cost, profit, team goal and the day it was hit, similar past events range), by day, part-timers (days, total, average, best day, bonus per day, MVP reward, total payable), stock (pairs by type, top 10 colours, unsold and backup returned, write-offs), packing (missing on pack-back, confirmed losses) and photos. **Print** (print CSS) and **Download CSV**. It reads live data and stores nothing. Test event reports stay on their own page. Pure rules and CSV: `lib/events/close-report.ts`; test: `npx tsx scripts/test-close-report.ts`.
+- **Event page order**: Layout card sits directly under the header and Test controls, above POS sales.
 
 ## Event history (past events)
 
