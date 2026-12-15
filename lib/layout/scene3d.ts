@@ -14,6 +14,7 @@ import { cellSizeMetres, gridSize, rectOf } from './geometry'
 import { fixtureHeightMetres, defaultFor, metresPerUnit } from './heights'
 import { rackHeightMetres } from './racks'
 import { counterHeightMetres } from './counter-view'
+import { propHeightMetres, propKindOf } from './special-view'
 import type { FixtureDef, LayoutContent, PlacedFixture } from './types'
 
 export type Edge = 'north' | 'south' | 'east' | 'west'
@@ -144,7 +145,9 @@ export function buildScene3D(
       ? { metres: rackHeightMetres(def, cellM), isDefault: !(def.height != null && def.height > 0) }
       : def.style === 'counter'
         ? { metres: counterHeightMetres(def, cellM), isDefault: !(def.height != null && def.height > 0) }
-        : fixtureHeightMetres(def, cellM)
+        : propKindOf(def.style)
+          ? { metres: propHeightMetres(def, cellM), isDefault: !(def.height != null && def.height > 0) }
+          : fixtureHeightMetres(def, cellM)
     const name = def.name
     const skus = item.product_ids.map((pid) => colourById.get(pid)).filter((c): c is ColourRef => Boolean(c))
     boxes.push({

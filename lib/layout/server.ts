@@ -10,7 +10,7 @@ import { materialiseHooks } from './rack-hooks'
 import { enforceManualSwitch } from './colour-mode'
 import { checkLayoutGeometry, isLayoutColour } from './validate'
 import { eventDays, layoutStatus, finalReminder, changesSinceFinal, mytToday } from './status'
-import { DEFAULT_LAYOUT_CONTENT, type Accessory, type FixtureDef, type LayoutContent, type LayoutUnit } from './types'
+import { DEFAULT_LAYOUT_CONTENT, FIXTURE_STYLES, type Accessory, type FixtureDef, type FixtureStyle, type LayoutContent, type LayoutUnit } from './types'
 import { cellSizeMetres } from './geometry'
 import { loadParts, loadHookPairs, loadRecipes } from './parts-server'
 import { buildChecklist, type ChecklistView } from './pack-server'
@@ -78,7 +78,7 @@ export async function loadFixtures(svc: Svc): Promise<FixtureDef[]> {
   const [rows, recipes] = await Promise.all([
     fetchAll<Record<string, unknown>>((from, to) =>
       svc.from('layout_fixtures')
-        .select('id, name, width, depth, unit, height, quantity_owned, display_capacity, color, photo_url, notes, active, accessories, style, top_image_url')
+        .select('id, name, width, depth, unit, height, quantity_owned, display_capacity, color, photo_url, notes, active, accessories, style, top_image_url, no_stock')
         .order('name')
         .range(from, to)),
     loadRecipes(svc),
@@ -101,8 +101,9 @@ export function toFixtureDef(r: Record<string, unknown>): FixtureDef {
     notes: (r.notes as string | null) ?? null,
     active: r.active !== false,
     accessories: (Array.isArray(r.accessories) ? r.accessories : []) as Accessory[],
-    style: r.style === 'pegboard' ? 'pegboard' : r.style === 'counter' ? 'counter' : 'box',
+    style: (FIXTURE_STYLES as readonly string[]).includes(String(r.style)) ? (r.style as FixtureStyle) : 'box',
     top_image_url: (r.top_image_url as string | null) ?? null,
+    no_stock: r.no_stock === true,
   }
 }
 
@@ -486,6 +487,7 @@ export async function buildPublicView(svc: Svc, token: string): Promise<PublicLa
     fixtures: fixtures.filter((f) => f.active || content.items.some((i) => i.fixture_id === f.id)).map((f) => ({
       id: f.id, name: f.name, width: f.width, depth: f.depth, unit: f.unit, height: f.height, color: f.color, photo_url: f.photo_url, display_capacity: f.display_capacity,
       style: f.style ?? 'box',
+      no_stock: f.no_stock === true,
       top_image_url: f.top_image_url ?? null,
       recipe: (f.recipe ?? []).map((l) => ({ part_id: l.part_id, part_name: partNameById.get(l.part_id) ?? 'Part', qty: l.qty, role: l.role, optional: l.optional === true })),
     })),

@@ -60,7 +60,17 @@ const EMPTY: FormState = {
   color: null, notes: '', active: true, accessories: [], photo_url: null, style: 'box', top_image_url: null, recipe: [],
 }
 
-const STYLE_LABELS: Record<FixtureStyle, string> = { box: 'Box (plain)', pegboard: 'Pegboard rack', counter: 'Counter (Table)' }
+const STYLE_LABELS: Record<FixtureStyle, string> = {
+  box: 'Box (plain)', pegboard: 'Pegboard rack', counter: 'Counter (Table)', wheel: 'Spinning wheel', dropball: 'Drop ball',
+}
+/** Short badge text on the library list. A prop that holds no stock says so. */
+function styleBadge(f: FixtureDef): string {
+  if (f.style === 'pegboard') return 'Pegboard rack'
+  if (f.style === 'counter') return 'Counter'
+  if (f.style === 'wheel') return 'Spinning wheel'
+  if (f.style === 'dropball') return 'Drop ball'
+  return f.no_stock ? 'Box · no stock' : 'Box'
+}
 const ROLE_LABELS: Record<RecipeRole, string> = { stand: 'Stand', pegboard: 'Pegboard panel', other: 'Other' }
 const STARTER_CONFIRM = 'This sets the recipe on Regular rack, Wide rack, Short regular rack and Short wide rack, if they have no recipe yet. It also sets Table to Counter with display capacity 0 (its recipe is added if it has none). It needs the starter parts loaded first (Parts page).'
 
@@ -372,7 +382,7 @@ export function FixtureLibrary() {
                     <p className="text-sm font-semibold text-gray-900 truncate">{f.name}</p>
                     <div className="flex shrink-0 gap-1">
                       <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-semibold', f.style === 'pegboard' ? 'bg-amber-100 text-amber-900' : 'bg-gray-100 text-gray-700')}>
-                        {f.style === 'pegboard' ? 'Pegboard rack' : f.style === 'counter' ? 'Counter' : 'Box'}
+                        {styleBadge(f)}
                       </span>
                       {!f.active && <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-gray-600">Off</span>}
                     </div>
@@ -470,7 +480,7 @@ export function FixtureLibrary() {
                 <select value={form.style} onChange={(e) => set('style', e.target.value as FixtureStyle)} className="input bg-white">
                   {(Object.keys(STYLE_LABELS) as FixtureStyle[]).map((s) => <option key={s} value={s}>{STYLE_LABELS[s]}</option>)}
                 </select>
-                <span className="text-[10px] text-gray-500">Pegboard rack draws the rack from its recipe in the 3D view. Counter draws the event Table (a counter that holds no stock: display capacity is ignored).</span>
+                <span className="text-[10px] text-gray-500">Pegboard rack draws the rack from its recipe in the 3D view. Counter draws the event Table (a counter that holds no stock: display capacity is ignored). Spinning wheel and Drop ball are display props on a stand: they hold no stock, so they never reach the stock list.</span>
               </Field>
 
               {(form.style === 'pegboard' || form.style === 'counter') && (
