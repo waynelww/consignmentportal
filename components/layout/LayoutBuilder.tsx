@@ -17,11 +17,11 @@ import { STACK_MAX, STACK_MIN, isStackable, stackOf, storedStack } from '@/lib/l
 import { checkLayoutGeometry } from '@/lib/layout/validate'
 import { diffLayout } from '@/lib/layout/diff'
 import { formatMeasure } from '@/lib/layout/format'
-import { layoutHooks } from '@/lib/layout/hooks'
+import { itemHooks, layoutHooks } from '@/lib/layout/hooks'
 import { materialiseHooks, rackPanels } from '@/lib/layout/rack-hooks'
-import { colourName, rackSummary, setRackPanels, toggleRackColour } from '@/lib/layout/rack-panel'
+import { colourName, rackSummary, setRackHooksPerPanel, setRackPanels, toggleRackColour } from '@/lib/layout/rack-panel'
 import { coloursOnOtherRacks, duplicateWarnings, duplicateWarningsOn } from '@/lib/layout/rack-colours'
-import { RACK_PANEL_OPTIONS, type RackPanelCount } from '@/lib/layout/types'
+import { RACK_PANEL_OPTIONS, type HooksPerBoard, type RackPanelCount } from '@/lib/layout/types'
 import { RackHookEditor } from './RackHookEditor'
 import { colourModeOf, withManualSwitch } from '@/lib/layout/colour-mode'
 import type { AutoResponse } from '@/lib/layout/auto-colours'
@@ -253,6 +253,26 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
     if (!isFinal && colourModeOf(next) === 'auto') void fillDraft(nextContent, [id])
   }
 
+  /**
+   * Sets a rack's own hooks per panel (6 or 7). Hooks that no longer fit are trimmed (Manual) or refilled (Auto).
+   * Same rules as the stock panels: the rack keeps its Auto or Manual mode.
+   */
+  function setRackHooksPerPanelCount(id: string, n: HooksPerBoard) {
+    const item = draft.items.find((i) => i.id === id)
+    const def = item && defs.get(item.fixture_id)
+    if (!item || !def) return
+    const { item: next, trimmed } = setRackHooksPerPanel(item, def, n, layoutHooks(draft), view.hook_pairs, rackCategoryOf)
+    const nextContent: LayoutContent = { ...draft, items: draft.items.map((i) => (i.id === id ? next : i)) }
+    setDraft(nextContent)
+    setPanelNotes((p) => {
+      const out = { ...p }
+      if (trimmed > 0 && colourModeOf(next) === 'manual') out[id] = `Hooks trimmed to fit ${n} hooks per panel`
+      else delete out[id]
+      return out
+    })
+    if (!isFinal && colourModeOf(next) === 'auto') void fillDraft(nextContent, [id])
+  }
+
   /** A hand change to a rack's colours, hooks or boards: the rack becomes Manual (see withManualSwitch). */
   function updateRack(id: string, fn: (it: PlacedFixture) => PlacedFixture) {
     setDraft((prev) => ({ ...prev, items: prev.items.map((i) => (i.id === id ? withManualSwitch(i, fn(i)) : i)) }))
@@ -442,7 +462,8 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
     if (!spot) { toast.error('No room left on the booth for a copy'); return }
     if (pegboardPanels(def) > 0) {
       // A colour is on one rack only, so a copy of a rack starts with no colours and refills as Auto.
-      const { boards: _b, pairs: _p, auto_pairs: _a, ...rest } = it
+      // The copy starts at the layout default for hooks per panel, not the original's own value.
+      const { boards: _b, pairs: _p, auto_pairs: _a, hooks_per_board: _h, ...rest } = it
       const copy: PlacedFixture = { ...rest, id: uid(), x: spot.x, y: spot.y, product_ids: [], hooks: {}, types: [...it.types], colour_mode: 'auto' }
       const nextC: LayoutContent = { ...c.draft, items: [...c.draft.items, copy] }
       setDraft(nextC)
@@ -729,15 +750,32 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
           </p>
         </div>
 
-        {isRack && pegboardPanels(def) === 4 && (
-          <div className="space-y-1">
+        {isRack && (
+          <div className="space-y-2">
+            {pegboardPanels(def) === 4 && (
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-gray-700">Stock panels:</p>
+                <div role="group" aria-label="Stock panels" className="flex overflow-hidden rounded-lg border border-gray-200">
+                  {RACK_PANEL_OPTIONS.map((n) => {
+                    const on = rackPanels(item, def) === n
+                    return (
+                      <button key={n} type="button" aria-pressed={on} onClick={() => setRackPanelCount(item.id, n)}
+                        className={cn('min-h-10 min-w-12 px-3 text-xs font-semibold', on ? 'bg-[#0A0A0A] text-[#FFD700]' : 'bg-white text-gray-700 hover:bg-gray-50')}>
+                        {n}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-gray-700">Stock panels:</p>
-              <div role="group" aria-label="Stock panels" className="flex overflow-hidden rounded-lg border border-gray-200">
-                {RACK_PANEL_OPTIONS.map((n) => {
-                  const on = rackPanels(item, def) === n
+              <p className="text-xs font-semibold text-gray-700">Hooks per panel:</p>
+              <div role="group" aria-label="Hooks per panel" className="flex overflow-hidden rounded-lg border border-gray-200">
+                {HOOKS_PER_BOARD_OPTIONS.map((n) => {
+                  // A rack with no value of its own shows the layout default.
+                  const on = itemHooks(item, layout).perBoard === n
                   return (
-                    <button key={n} type="button" aria-pressed={on} onClick={() => setRackPanelCount(item.id, n)}
+                    <button key={n} type="button" aria-pressed={on} onClick={() => setRackHooksPerPanelCount(item.id, n)}
                       className={cn('min-h-10 min-w-12 px-3 text-xs font-semibold', on ? 'bg-[#0A0A0A] text-[#FFD700]' : 'bg-white text-gray-700 hover:bg-gray-50')}>
                       {n}
                     </button>
@@ -889,16 +927,13 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
         </div>
       </div>
 
-      {/* Hooks for the whole layout (a placed rack can override them in the inspector) */}
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)] items-end">
-        <SelectField label="Hooks per board" value={String(layoutHooks(draft).perBoard)}
-          options={HOOKS_PER_BOARD_OPTIONS.map((n) => [String(n), n === DEFAULT_HOOKS_PER_BOARD ? `${n} (default)` : String(n)])}
-          onChange={(v) => setDraft((p) => ({ ...p, hooks_per_board: Number(v) === 7 ? 7 : 6 }))} />
+      {/* Layout hook defaults. Hooks per panel is set on each pegboard rack in its inspector (default: this layout's). */}
+      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] items-end">
         <SelectField label="Hook type" value={layoutHooks(draft).type}
           options={HOOK_TYPES.map((t) => [t, t === DEFAULT_HOOK_TYPE ? `${HOOK_TYPE_LABELS[t]} (default)` : HOOK_TYPE_LABELS[t]])}
           onChange={(v) => setDraft((p) => ({ ...p, hook_type: v === 'short' ? 'short' : 'medium' }))} />
         <p className="text-[11px] text-gray-600">
-          Hooks needed = pegboard panels × hooks per board. Each hook is counted as Hook – medium or Hook – short.
+          Hooks needed = pegboard panels × hooks per panel. Each rack sets its own hooks per panel (6 or 7); a rack with none uses the layout default, {layoutHooks(draft).perBoard}. Each hook is counted as Hook – medium or Hook – short.
         </p>
       </div>
 

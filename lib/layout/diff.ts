@@ -4,7 +4,7 @@
 
 import type { LayoutContent, LayoutExtra, PackOverride, PlacedFixture, HookType, HooksPerBoard } from './types'
 import { HOOK_TYPE_LABELS, PRODUCT_TYPE_LABELS, type LayoutProductType } from './types'
-import { layoutHooks } from './hooks'
+import { itemHooks, layoutHooks } from './hooks'
 import { DEFAULT_STACK } from './stacks'
 import { boardLabel } from './boards'
 
@@ -33,7 +33,9 @@ function listDiff(before: string[], after: string[]): { added: string[]; removed
   return { added: after.filter((x) => !b.has(x)), removed: before.filter((x) => !a.has(x)) }
 }
 
-function fixtureLines(prev: PlacedFixture, next: PlacedFixture, names: DiffNames, copyLabel: string): string[] {
+type LayoutHookDefaults = { perBoard: HooksPerBoard; type: HookType }
+
+function fixtureLines(prev: PlacedFixture, next: PlacedFixture, names: DiffNames, copyLabel: string, defaults: { prev: LayoutHookDefaults; next: LayoutHookDefaults }): string[] {
   const name = names.fixtureName(next.fixture_id)
   const out: string[] = []
   // A pegboard rack is counted in hooks (both sides are converted before the diff, see rack-hooks.ts).
@@ -43,6 +45,13 @@ function fixtureLines(prev: PlacedFixture, next: PlacedFixture, names: DiffNames
   const nextPanels = names.rackPanels?.(next)
   if (prevPanels !== undefined && nextPanels !== undefined && prevPanels !== nextPanels) {
     out.push(`${copyLabel}: stock panels ${prevPanels} → ${nextPanels}`)
+  }
+  // A pegboard rack's hooks per panel, as the rack actually runs (its own value, or the layout default):
+  // "Regular rack 1: hooks per panel 6 → 7". A rack with no value of its own and the default unchanged: no line.
+  if (prevPanels !== undefined && nextPanels !== undefined) {
+    const before = itemHooks(prev, defaults.prev).perBoard
+    const after = itemHooks(next, defaults.next).perBoard
+    if (before !== after) out.push(`${copyLabel}: hooks per panel ${before} → ${after}`)
   }
   if (prev.x !== next.x || prev.y !== next.y) {
     out.push(`${name}: moved from (${prev.x}, ${prev.y}) to (${next.x}, ${next.y})`)
@@ -104,9 +113,10 @@ function fixtureLines(prev: PlacedFixture, next: PlacedFixture, names: DiffNames
   if (prevPatchMachines !== nextPatchMachines) {
     out.push(`${name}: bring patch machines ${nextPatchMachines ? 'on' : 'off'}`)
   }
+  // Pegboard racks are described by "hooks per panel" above; this line is only for anything else that carries the setting.
   const prevPerBoard = prev.hooks_per_board ?? null
   const nextPerBoard = next.hooks_per_board ?? null
-  if (prevPerBoard !== nextPerBoard) {
+  if (prevPanels === undefined && prevPerBoard !== nextPerBoard) {
     out.push(`${name}: hooks per board ${overrideLabel(prevPerBoard)} → ${overrideLabel(nextPerBoard)}`)
   }
   const prevHookType = prev.hook_type ?? null
@@ -207,7 +217,7 @@ export function diffLayout(prev: LayoutContent | null, next: LayoutContent, name
       if (item.types.length) out.push(`${names.fixtureName(item.fixture_id)}: product types ${typeList(item.types)}`)
       continue
     }
-    out.push(...fixtureLines(before, item, names, copyLabel(item, next.items, names)))
+    out.push(...fixtureLines(before, item, names, copyLabel(item, next.items, names), { prev: layoutHooks(base), next: layoutHooks(next) }))
   }
   for (const item of base.items) {
     if (!nextItems.has(item.id)) out.push(`Removed ${names.fixtureName(item.fixture_id)}`)
