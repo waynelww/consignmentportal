@@ -140,3 +140,25 @@ export function setRackPanels(
   const fit = trimToFit(seats, before.hooks, limits)
   return { item: withRackHooks(next, fit.hooks), trimmed: fit.trimmed, movedPins }
 }
+
+/**
+ * Sets a pegboard rack's own hooks per panel (6 or 7), saved as PlacedFixture.hooks_per_board. A rack that has
+ * no value of its own shows the layout default until this is set. Hooks that no longer fit the new count are
+ * trimmed by trimToFit (from the colour with the most hooks first). Going 6 → 7 trims nothing.
+ * Boards do not move: a board is a panel, and the panel count does not change.
+ */
+export function setRackHooksPerPanel(
+  item: PlacedFixture,
+  def: FixtureDef,
+  perBoard: HooksPerBoard,
+  layout: { perBoard: HooksPerBoard; type: HookType },
+  hookPairs: HookPairs,
+  categoryOf: (pid: string) => string,
+): PanelChange {
+  const before = rackHooks(item, def, layout, hookPairs, categoryOf)
+  const next: PlacedFixture = { ...item, hooks_per_board: perBoard }
+  const count = rackPanels(next, def)
+  const limits = { panels: count, perBoard }
+  const fit = trimToFit(seatsOf(next, count), before.hooks, limits)
+  return { item: withRackHooks(next, fit.hooks), trimmed: fit.trimmed, movedPins: [] }
+}
