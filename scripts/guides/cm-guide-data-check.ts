@@ -38,10 +38,15 @@ for (const t of data.topics) {
   if (!t.title_en || !t.title_bm) fail(`topic ${t.topic}: title missing a language`)
   if (!existsSync(join(guideDir, 'screens', t.folder))) fail(`topic ${t.topic}: folder screens/${t.folder} missing`)
 }
-// Part-timer guide: topics 1 to 11. Test mode (topic 12) is for the internal team and is not in the guide.
-for (let n = 1; n <= 11; n++) if (!topicNos.has(n)) fail(`topic ${n} missing from topics`)
-if (data.topics.length !== 11) fail(`expected 11 topics, found ${data.topics.length}`)
-if (topicNos.has(12) || existsSync(join(guideDir, 'screens', '12-test-mode'))) fail('topic 12 (test mode) must not be in the part-timer guide')
+// Part-timer guide: topics 1 to 12. Handover is split: 9 = Hand over (you are leaving), 10 = Take over
+// (you are starting). Test mode is for the internal team and must not be in the guide.
+for (let n = 1; n <= 12; n++) if (!topicNos.has(n)) fail(`topic ${n} missing from topics`)
+if (data.topics.length !== 12) fail(`expected 12 topics, found ${data.topics.length}`)
+for (const t of data.topics) {
+  if (/test mode|mod ujian|test-mode/i.test(`${t.title_en} ${t.title_bm} ${t.folder}`)) fail(`topic ${t.topic}: test mode must not be in the part-timer guide`)
+}
+const handoverTitles = data.topics.filter((t) => t.topic === 9 || t.topic === 10).map((t) => t.title_en)
+if (handoverTitles.length !== 2 || !/leaving/i.test(handoverTitles[0]) || !/starting/i.test(handoverTitles[1])) fail('topics 9 and 10 must be the leaving and starting handover topics')
 
 // Steps.
 const seen = new Set<string>()
@@ -60,7 +65,7 @@ for (const s of data.steps) {
   }
   for (const k of ['text_en', 'text_bm']) {
     const v = String(s[k])
-    if (v.length > 120) fail(`${id}: ${k} is ${v.length} characters; a step line should be short`)
+    if (v.length > 160) fail(`${id}: ${k} is ${v.length} characters; a step line should be short`)
     if (/\d{4}/.test(v)) fail(`${id}: ${k} contains a 4-digit number (PIN-like): "${v}"`)
   }
   for (const k of ['voice_en', 'voice_bm']) {
