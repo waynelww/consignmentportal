@@ -594,35 +594,6 @@ async function topic11(browser: any, errors: string[], run: Run): Promise<void> 
   await context.close()
 }
 
-/** 12: Test mode: the orange banner on every screen. */
-async function topic12(browser: any, errors: string[], run: Run): Promise<void> {
-  const world = newWorld({ testMode: true, openShiftOwner: AMIRA.id })
-  const { context, page } = await newTill(browser, world, { me: null })
-  collectErrors(page, errors, 'topic 12')
-  run.page = page
-  await openLogin(page)
-  await signIn(page, AMIRA)
-  const banner = () => page.getByRole('status').filter({ hasText: 'TEST MODE' }).first()
-  await run.shot('12-1', banner)
-  await openSell(page)
-  await run.shot('12-2', banner)
-  await named(page, '← Home').click().catch(async () => exactRe(page, /^← Home/).click())
-  await home(page)
-  await homeBtn(page, 'End of day').click()
-  await page.getByRole('textbox', { name: 'Count A27' }).first().waitFor()
-  await fillDisplayCounts(page, '6')
-  await named(page, 'More RM 10').click()
-  await page.getByLabel(/Card terminal settlement total/).fill('10.00')
-  await fillBackCounts(page, ZONE_SKUS, '2')
-  await exactRe(page, /^Submit and close the day/).click()
-  await page.getByRole('link', { name: 'Send on WhatsApp' }).first().waitFor()
-  await run.shot('12-3', () => page.getByRole('link', { name: 'Send on WhatsApp' }).first())
-  await named(page, 'Done').click()
-  await home(page)
-  await run.shot('12-4', banner)
-  await context.close()
-}
-
 /** Walkthrough cards 00-1 to 00-5, one phone from sign-in to End of day. */
 async function walkthrough(browser: any, errors: string[], run: Run): Promise<void> {
   const world = newWorld({ firstOfDay: true, openShiftOwner: null })
@@ -672,7 +643,6 @@ const TOPICS: { key: string; name: string; run: (b: any, e: string[], r: Run) =>
   { key: '9', name: 'handover', run: topic9 },
   { key: '10', name: 'not-on-shift', run: topic10 },
   { key: '11', name: 'end-of-day', run: topic11 },
-  { key: '12', name: 'test-mode', run: topic12 },
   { key: 'walk', name: 'walkthrough', run: walkthrough },
 ]
 

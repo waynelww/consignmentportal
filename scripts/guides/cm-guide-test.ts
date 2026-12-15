@@ -159,6 +159,18 @@ async function openHelp(page: any) {
   await page.waitForSelector('[role=dialog]', { timeout: 5000 })
 }
 
+/** Type a test count into every SKU box: the first box for a SKU is DISPLAY, the second is BACK. */
+async function fillEveryCount(page: any) {
+  const boxes = page.locator('input[aria-label^="Count "]')
+  const names: string[] = await boxes.evaluateAll((els: any[]) => els.map((e) => e.getAttribute('aria-label') ?? ''))
+  const seen = new Set<string>()
+  for (let i = 0; i < names.length; i++) {
+    if (!/^Count [A-Z]{1,2}\d+$/.test(names[i])) continue
+    await boxes.nth(i).fill(seen.has(names[i]) ? '2' : '6')
+    seen.add(names[i])
+  }
+}
+
 /** Blind count: every DISPLAY box starts empty, shows only a grey "target" hint, and submit stays blocked. */
 async function blindCountCheck(c: Ctx, area: string, submitName: RegExp | null) {
   // SKU boxes only ("Count A27"): the first box for each SKU is DISPLAY, the second (end of day) is BACK.
@@ -237,6 +249,22 @@ async function checkScreen(c: Ctx, area: string, expectTopic: number | null, lan
   await c.page.locator(`[role=dialog] button[aria-label="${lang === 'en' ? 'Close' : 'Tutup'}"]`).first().click()
   await c.page.waitForSelector('[role=dialog]', { state: 'detached', timeout: 5000 })
   record(area, 'help closes with its own Close button', c.vp, true, '')
+
+  // The same screen in English: same topic, English title and steps, then back to Malay.
+  await openHelp(c.page)
+  await c.page.locator('[role=dialog] button', { hasText: /^EN$/ }).click()
+  const enTitle = await c.page.locator('[role=dialog] h2').first().innerText()
+  if (expectTopic) {
+    const want = topicTitle(expectTopic, 'en')
+    record(area, `Help in English opens topic ${expectTopic}`, c.vp, enTitle === want, `got "${enTitle}"`)
+    const enSteps = await c.page.locator('[role=dialog] ol > li').count()
+    record(area, `Help in English lists its ${stepCount(expectTopic)} steps`, c.vp, enSteps === stepCount(expectTopic), `${enSteps} listed`)
+  } else {
+    record(area, 'Help in English shows the topic list', c.vp, (await c.page.getByText('Pick a topic', { exact: true }).count()) > 0, enTitle)
+  }
+  await c.page.locator('[role=dialog] button', { hasText: /^BM$/ }).click()
+  await c.page.locator('[role=dialog] button[aria-label="Tutup"]').first().click()
+  await c.page.waitForSelector('[role=dialog]', { state: 'detached', timeout: 5000 })
 }
 
 /** Every topic from the list: open it, check it has steps and its pictures load, go back. */
@@ -245,6 +273,25 @@ async function openEveryTopic(c: Ctx, area: string) {
   // On the sign-in screen Help opens topic 1 directly; go to the topic list first.
   if ((await c.page.getByRole('button', { name: 'Semua topik' }).count()) > 0) {
     await c.page.getByRole('button', { name: 'Semua topik' }).click()
+  }
+  // The list holds every topic and no test-mode topic (part-timers do not get it), in both languages.
+  for (const lang of ['bm', 'en'] as const) {
+    if (lang === 'en') await c.page.getByRole('button', { name: 'EN', exact: true }).click()
+    if (lang === 'bm' && (await c.page.getByRole('button', { name: 'Semua topik' }).count()) > 0) {
+      await c.page.getByRole('button', { name: 'Semua topik' }).click()
+    }
+    if (lang === 'en' && (await c.page.getByRole('button', { name: 'All topics' }).count()) > 0) {
+      await c.page.getByRole('button', { name: 'All topics' }).click()
+    }
+    const present: number[] = []
+    for (const t of guide.topics) {
+      if ((await c.page.locator('[role=dialog] button', { hasText: topicTitle(t.topic, lang) }).count()) > 0) present.push(t.topic)
+    }
+    const testTopicShown = (await c.page.locator('[role=dialog] button', { hasText: lang === 'en' ? 'Test mode' : 'Mod ujian' }).count()) > 0
+    record(area, `topic list (${lang.toUpperCase()}) shows all ${guide.topics.length} topics and no test-mode topic`, c.vp,
+      present.length === guide.topics.length && !testTopicShown && guide.topics.length === 11,
+      `${present.length}/${guide.topics.length} listed; test-mode topic shown: ${testTopicShown}`)
+    if (lang === 'en') await c.page.getByRole('button', { name: 'BM', exact: true }).click()
   }
   for (const t of guide.topics) {
     const title = topicTitle(t.topic, 'bm')
@@ -417,10 +464,14 @@ async function run() {
         await c.page.getByRole('button', { name: /^End of day/ }).click()
         await checkScreen(c, '11 End of day', 11)
         await blindCountCheck(c, '11 End of day', /^Count every SKU/)
-        const qtyInputs = c.page.locator('input[aria-label^="Count "]')
-        const n = await qtyInputs.count()
-        for (let i = 0; i < n; i++) await qtyInputs.nth(i).fill('1')
-        await c.page.getByRole('button', { name: 'Back' }).first().click().catch(() => {})
+        await fillEveryCount(c.page)
+        await c.page.locator('[aria-label="More RM 10"]').first().click()
+        await c.page.getByLabel(/Card terminal settlement total/).fill('10.00')
+        await c.page.getByRole('button', { name: /^Submit and close the day/ }).click()
+        // The shift result shows after the day is closed; Help on that screen, then Done.
+        await c.page.getByRole('button', { name: 'Done', exact: true }).first().waitFor({ timeout: 10000 })
+        await checkScreen(c, '11 Shift result (after end of day)', 11)
+        await c.page.getByRole('button', { name: 'Done', exact: true }).first().click()
 
         record('1 Console and network', 'no console errors, failed requests or HTTP errors on the till', c.vp, errors.length === 0, errors.slice(0, 5).join(' | ') || 'none')
         await c.context.close()
@@ -446,10 +497,10 @@ async function run() {
         const c = await newTill(browser, vp, { mode: { openShift: true, owner: 'me', firstOfDay: false, testMode: true } })
         await signIn(c)
         const banner = await c.page.getByText('TEST MODE — nothing is real').count()
-        record('12 Test mode', 'orange TEST MODE banner shows', c.vp, banner > 0, '')
-        await checkScreen(c, '12 Test mode (Home)', null)
+        record('Test mode (team only)', 'orange TEST MODE banner shows, as before', c.vp, banner > 0, '')
+        await checkScreen(c, 'Test mode (team only): Home', null)
         await c.page.getByRole('button', { name: /^Sell/ }).click()
-        await checkScreen(c, '12 Test mode (Sell)', 3)
+        await checkScreen(c, 'Test mode (team only): Sell', 3)
         await c.context.close()
       }
       {
