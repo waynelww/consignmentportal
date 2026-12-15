@@ -102,23 +102,23 @@ const run = (history: PosHistory, eventDays: number, eventSize: PastEvent['size'
 // One Medium event: 1 pair over 3 days (1/3 per day). Big target 2.8: rate 0.9333…
 // × 1 event day = 0.9333 → rounded up to 1. Over 2 event days = 1.8667 → 2.
 const oneMediumHistory: PosHistory = { events: [ev('m1', 'medium', 3, { a: 1 })] }
-assert.equal(run(oneMediumHistory, 1, 'big').stock[0].rows[0].backup, 1)
-assert.equal(run(oneMediumHistory, 2, 'big').stock[0].rows[0].backup, 2)
+assert.equal(run(oneMediumHistory, 1, 'big').stock[0].rows[0].backup_estimate, 1)
+assert.equal(run(oneMediumHistory, 2, 'big').stock[0].rows[0].backup_estimate, 2)
 
 // Rounding up, not to nearest: 7 pairs over 2 days = 3.5 per day × 1 day = 3.5 → 4.
 const sevenAt2 = run({ events: [ev('m1', 'medium', 2, { a: 7 })] }, 1, 'medium')
-assert.equal(sevenAt2.stock[0].rows[0].backup, 4)
+assert.equal(sevenAt2.stock[0].rows[0].backup_estimate, 4)
 
 // Exact whole number is not pushed up: 4 pairs over 2 days × 2 event days = 4.
 const exact = run({ events: [ev('m1', 'medium', 2, { a: 4 })] }, 2, 'medium')
-assert.equal(exact.stock[0].rows[0].backup, 4)
+assert.equal(exact.stock[0].rows[0].backup_estimate, 4)
 
 // Size changes backup, never display. Same layout, Medium history only, target Small vs Big.
 const small = run(oneMediumHistory, 3, 'small')
 const big = run(oneMediumHistory, 3, 'big')
 assert.equal(small.stock[0].rows[0].display, big.stock[0].rows[0].display)
-assert.equal(small.stock[0].rows[0].backup, 1) // 1/3 × 0.4 × 3 = 0.4 → 1
-assert.equal(big.stock[0].rows[0].backup, 3) // 1/3 × 2.8 × 3 = 2.8 → 3
+assert.equal(small.stock[0].rows[0].backup_estimate, 1) // 1/3 × 0.4 × 3 = 0.4 → 1
+assert.equal(big.stock[0].rows[0].backup_estimate, 3) // 1/3 × 2.8 × 3 = 2.8 → 3
 assert.equal(big.formula.event_size, 'big')
 assert.equal(big.formula.size_multiplier, 2.8)
 assert.equal(big.formula.size_method.kind, 'scaled')
@@ -126,11 +126,11 @@ assert.equal(big.formula.size_method.kind, 'scaled')
 // Same-size history is used when it meets the minimum: two Big events, target Big.
 const twoBigHistory: PosHistory = { events: [ev('b1', 'big', 1, { a: 2 }), ev('b2', 'big', 1, { a: 4 })] }
 const sameOut = run(twoBigHistory, 1, 'big')
-assert.equal(sameOut.stock[0].rows[0].backup, 3) // 6 pairs ÷ 2 days = 3 per day × 1 day
+assert.equal(sameOut.stock[0].rows[0].backup_estimate, 3) // 6 pairs ÷ 2 days = 3 per day × 1 day
 assert.equal(sameOut.formula.size_method.text, 'Based on 2 past Big events')
 
 // Multiplier stays as before: backup multiplier 1.5 on top of the size.
-assert.equal(run(oneMediumHistory, 3, 'big', 1.5).stock[0].rows[0].backup, 5) // 1/3 × 2.8 × 3 × 1.5 = 4.2 → 5
+assert.equal(run(oneMediumHistory, 3, 'big', 1.5).stock[0].rows[0].backup_estimate, 5) // 1/3 × 2.8 × 3 × 1.5 = 4.2 → 5
 
 // A colour with no history uses the type average, scaled by the size too.
 const twoColours: OutputProduct[] = [
@@ -143,11 +143,11 @@ const withTwo = buildOutputs({
 })
 const b = withTwo.stock[0].rows.find((r) => r.sku === 'A18')!
 assert.equal(b.basis, 'type_average')
-assert.equal(b.backup, 3) // (1/3 × 2.8) × 3 = 2.8 → 3, the same as the one colour with history
+assert.equal(b.backup_estimate, 3) // (1/3 × 2.8) × 3 = 2.8 → 3, the same as the one colour with history
 
 // No history at all: no backup, and the method says so.
 const empty = run({ events: [] }, 3, 'big')
-assert.equal(empty.totals.backup, 0)
+assert.ok(empty.stock.flatMap((g) => g.rows).every((r) => r.backup_estimate === 0))
 assert.equal(empty.formula.size_method.kind, 'none')
 
 console.log('event size tests passed')

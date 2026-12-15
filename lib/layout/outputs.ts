@@ -8,10 +8,21 @@
 //                             those events cover (POS history)
 //             a colour with no history uses the average pairs-per-day of
 //             its product type (colours of that type with history)
-//   total   = display + backup
+//   total   = display + backup, rounded UP to the nearest 10 pairs for packing
+//             (the rounding is added to backup; display is never changed).
+//             A colour with 0 total stays 0.
 
 import { PRODUCT_TYPE_LABELS, PRODUCT_TYPES, holdsNoStock, type FixtureDef, type LayoutContent, type PlacedFixture } from './types'
 import { stackOf } from './stacks'
+
+/** Packing step: each colour's total (display + backup) is rounded up to this many pairs. */
+export const PACK_ROUND_PAIRS = 10
+
+/** Rounds a colour's total pairs up to the packing step (37 → 40, 40 → 40, 0 → 0). */
+export function roundPackTotal(pairs: number): number {
+  if (pairs <= 0) return 0
+  return Math.ceil(pairs / PACK_ROUND_PAIRS - 1e-9) * PACK_ROUND_PAIRS
+}
 import { gridSize } from './geometry'
 import { DEFAULT_HOOK_PAIRS, itemHooks, layoutHooks, pairsPerHook, type HookPairs } from './hooks'
 import { pegboardPanels, rackHooks, rackPanels } from './rack-hooks'
@@ -57,7 +68,12 @@ export interface StockRow {
   image_url: string | null
   type: string
   display: number
+  /** Backup to pack: the estimate plus the packing round-up (see roundPackTotal). */
   backup: number
+  /** Backup from sales history alone, before the packing round-up. */
+  backup_estimate: number
+  /** Pairs added so the total is a whole step of PACK_ROUND_PAIRS. */
+  round_up: number
   total: number
   basis: BackupBasis
   pairs_per_day: number
@@ -320,7 +336,8 @@ export function buildOutputs(input: {
         perDay = avg
       }
     }
-    const backup = basis === 'none' ? 0 : Math.ceil(perDay * eventDays * multiplier - 1e-9)
+    const rawBackup = basis === 'none' ? 0 : Math.ceil(perDay * eventDays * multiplier - 1e-9)
+    const backup = roundPackTotal(disp + rawBackup) - disp
     const row: StockRow = {
       product_id: pid,
       sku: p?.sku ?? '—',
@@ -329,6 +346,8 @@ export function buildOutputs(input: {
       type,
       display: disp,
       backup,
+      backup_estimate: rawBackup,
+      round_up: backup - rawBackup,
       total: disp + backup,
       basis,
       pairs_per_day: perDay,

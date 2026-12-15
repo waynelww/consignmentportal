@@ -3,7 +3,7 @@
 // Run: npx tsx scripts/test-event-layout.ts
 import assert from 'node:assert/strict'
 import { measureToCells, gridSize, footprint, overlaps, canPlace, firstFreeSpot, rectOf } from '../lib/layout/geometry'
-import { buildOutputs, pairsFor, defaultPairsEach, type OutputProduct, type PosHistory } from '../lib/layout/outputs'
+import { buildOutputs, roundPackTotal, pairsFor, defaultPairsEach, type OutputProduct, type PosHistory } from '../lib/layout/outputs'
 import { layoutStatus, finalReminder, finalReminderFrom, changesSinceFinal, eventDays, addDays, mytToday } from '../lib/layout/status'
 import { diffLayout } from '../lib/layout/diff'
 import { checkLayoutGeometry, parseLayoutContent, isLayoutColour } from '../lib/layout/validate'
@@ -105,14 +105,14 @@ const ankle = out.stock.find((g) => g.type === 'ankle')!
 const a27 = ankle.rows.find((r) => r.sku === 'A27')!
 assert.equal(a27.display, 32)
 // Backup: 60 pairs ÷ 10 days = 6 per day × 3 event days × 1.0 = 18.
-assert.equal(a27.backup, 18)
+assert.equal(a27.backup_estimate, 18)
 assert.equal(a27.total, 50)
 assert.equal(a27.basis, 'history')
 // C6 has no history: it uses the crew average (C5: 30 ÷ 10 = 3/day) × 3 days = 9.
 const crew = out.stock.find((g) => g.type === 'crew')!
 const c6 = crew.rows.find((r) => r.sku === 'C6')!
 assert.equal(c6.basis, 'type_average')
-assert.equal(c6.backup, 9)
+assert.equal(c6.backup_estimate, 9)
 assert.equal(c6.display, 8)
 // A18 is not in the layout, so it is not in the stock list.
 assert.equal(ankle.rows.some((r) => r.sku === 'A18'), false)
@@ -121,12 +121,24 @@ assert.equal(out.totals.display, 48)
 assert.equal(out.totals.total, out.totals.display + out.totals.backup)
 // Backup multiplier 1.5 scales backup only: 6 × 3 × 1.5 = 27.
 const boosted = buildOutputs({ content: { ...content, backup_multiplier: 1.5 }, fixtures, products, history, eventDays: 3, eventSize: 'medium' })
-assert.equal(boosted.stock.find((g) => g.type === 'ankle')!.rows[0].backup, 27)
+assert.equal(boosted.stock.find((g) => g.type === 'ankle')!.rows[0].backup_estimate, 27)
 assert.equal(boosted.stock.find((g) => g.type === "ankle")!.rows[0].display, 32)
 // No history at all: backup 0 with a warning.
 const none = buildOutputs({ content, fixtures, products, history: { events: [] }, eventDays: 3, eventSize: 'medium' })
-assert.equal(none.totals.backup, 0)
+assert.ok(none.stock.flatMap((g) => g.rows).every((r) => r.backup_estimate === 0))
 assert.ok(none.warnings.some((w) => w.startsWith('No past event')))
+
+// Packing round-up: every colour's total is a whole ten, display never changes, round-up goes on backup.
+assert.equal(roundPackTotal(0), 0)
+assert.equal(roundPackTotal(37), 40)
+assert.equal(roundPackTotal(40), 40)
+assert.equal(roundPackTotal(41), 50)
+for (const r of out.stock.flatMap((g) => g.rows)) {
+  assert.equal(r.total % 10, 0)
+  assert.equal(r.total, r.display + r.backup)
+  assert.equal(r.backup, r.backup_estimate + r.round_up)
+  assert.ok(r.round_up >= 0 && r.round_up < 10)
+}
 
 // ── Status: Draft until someone marks it final; no switch by date ─────────
 assert.equal(layoutStatus(null), 'draft')

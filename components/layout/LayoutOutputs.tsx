@@ -142,7 +142,7 @@ export function LayoutOutputs({ view }: { view: AdminLayoutView }) {
             <p><strong>Backup</strong> = pairs per day × event days × backup multiplier, rounded up.</p>
             <p>Pairs per day = pairs sold at past events ÷ the event days they cover, scaled to this event&apos;s size. A colour with no history uses the average for its type.</p>
             <p className="font-semibold text-gray-800">Backup method: {out.formula.size_method.text}</p>
-            <p><strong>Total to bring</strong> = display + backup.</p>
+            <p><strong>Total to bring</strong> = display + backup, rounded up to the nearest 10 pairs for packing (the extra pairs go on backup).</p>
             <p className="pt-1 text-gray-600">
               This event: <strong>{out.formula.event_days}</strong> day{out.formula.event_days === 1 ? '' : 's'} · Past event days (POS history): <strong>{out.formula.past_event_days}</strong> · Size multiplier: <strong>{out.formula.size_multiplier}</strong> · Backup multiplier: <strong>{view.layout.content.backup_multiplier}</strong>
             </p>
