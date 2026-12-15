@@ -204,6 +204,12 @@ assert.equal(isLayoutColour(colour({ category: 'kids' })), true)
 assert.equal(isLayoutColour(colour({ category: 'muslimah' })), true)
 assert.equal(isLayoutColour(colour({ sku: 'PATCHES', name: '(RM4) Per Patches', category: 'ankle' })), false)
 assert.equal(isLayoutColour(colour({ is_active: false })), false)
+// Retired from events (15 Dec 2026): AOS x Xocks socks and the AOS patch.
+assert.equal(isLayoutColour(colour({ sku: 'AOSWHITE', name: 'AOS x Xocks' })), false)
+assert.equal(isLayoutColour(colour({ sku: 'AOSBLACK', name: 'AOS x Xocks' })), false)
+assert.equal(isLayoutColour(colour({ sku: 'RM5-AOS-PATCH', name: '(RM5) AOS Patch' })), false)
+// Names that merely contain the letters stay (e.g. "Chaos", "Paos").
+assert.equal(isLayoutColour(colour({ sku: 'H12', name: 'Plain Series - Half - Chaos Grey', category: 'half' })), true)
 
 // Sanity: rectOf matches footprint.
 assert.deepEqual(rectOf(item({ x: 1, y: 2, rotation: 90 }), fixtures[0], cell05m), { x: 1, y: 2, w: 1, h: 2 })

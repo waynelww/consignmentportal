@@ -8,9 +8,19 @@ import { isCollabProductTitle } from '@/lib/shopify/catalogue-source'
 import { gridSize, gridTooLarge, rectOf, overlaps, insideGrid, type Rect } from './geometry'
 import { CELL_UNITS, HOOKS_PER_BOARD_OPTIONS, HOOK_TYPES, LAYOUT_UNITS, MAX_GRID_CELLS, PRODUCT_TYPES, type LayoutContent, type FixtureDef } from './types'
 
-/** Colours a fixture can use: active Plain Series products of a sock type, never patches, collabs or Special Patches. */
+/**
+ * Products no longer sold at events, hidden from the layout builder only
+ * (colour picker, Auto colours, backup). Still sold elsewhere as before.
+ * 15 Dec 2026: AOS x Xocks socks and the (RM5) AOS Patch.
+ */
+export function isRetiredFromLayout(p: { sku: string; name: string }): boolean {
+  return /\baos\b/i.test(p.name) || /^AOS|-AOS-/i.test(p.sku)
+}
+
+/** Colours a fixture can use: active Plain Series products of a sock type, never patches, collabs, Special Patches or retired products. */
 export function isLayoutColour(p: { sku: string; name: string; category: string | null; is_active: boolean }): boolean {
   return p.is_active
+    && !isRetiredFromLayout(p)
     && (PRODUCT_TYPES as readonly string[]).includes(p.category ?? '')
     && !isPatchSku(p.sku)
     && !isPatch(p.name)
