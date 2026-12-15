@@ -6,7 +6,9 @@ import { randomBytes } from 'node:crypto'
 import { createServiceClient } from '@/lib/supabase/server'
 import { buildOutputs, type LayoutOutputs, type OutputProduct, type PosHistory } from './outputs'
 import { diffLayout } from './diff'
-import { materialiseHooks } from './rack-hooks'
+import { materialiseHooks, pegboardPanels, rackPanels, withoutStrayPanels } from './rack-hooks'
+import { newDuplicateMessages } from './rack-colours'
+import { colourName } from './rack-panel'
 import { enforceManualSwitch } from './colour-mode'
 import { checkLayoutGeometry, isLayoutColour } from './validate'
 import { withoutStrayStacks } from './stacks'
@@ -359,6 +361,8 @@ export async function saveLayout(svc: Svc, input: SaveInput): Promise<SaveResult
   if (unknownFixture) throw new LayoutError(400, 'A fixture in this layout is no longer in the library.')
   // A stack count is only kept on a Stock box: any other fixture's value is dropped before the save.
   input = { ...input, content: withoutStrayStacks(input.content, fixtureById) }
+  // Panels (3 or 4) are kept only on a pegboard recipe with 4 panels; any other value is dropped.
+  input = { ...input, content: withoutStrayPanels(input.content, fixtureById) }
 
   const geometry = checkLayoutGeometry(input.content, fixtures, { fixtureName: (id) => fixtureById.get(id)?.name ?? 'A fixture' })
   if (geometry.length) throw new LayoutError(400, geometry[0])
@@ -394,9 +398,13 @@ export async function saveLayout(svc: Svc, input: SaveInput): Promise<SaveResult
   // Both sides count pegboard racks in hooks, so an older layout converted on read is not a change.
   const prev = prevMaterial
   const next = materialiseHooks(input.content, fixtureById, hookPairs, categoryOf).content
+  // A colour is on one rack only. An old duplicate loads and saves; a new one is refused.
+  const clashes = newDuplicateMessages(prev, next, fixtureById, (pid) => colourName(colourById.get(pid)))
+  if (clashes.length) throw new LayoutError(400, clashes[0])
   const layoutHookDefaults = layoutHooks(next)
   const lines = input.linesOverride ?? diffLayout(prev, next, {
     fixtureName: (id) => fixtureById.get(id)?.name ?? 'A fixture',
+    rackPanels: (item) => { const d = fixtureById.get(item.fixture_id); return pegboardPanels(d) > 0 ? rackPanels(item, d) : undefined },
     colourLabel: (id) => colourById.get(id)?.sku ?? 'a colour',
     partName: (id) => partById.get(id)?.name ?? 'A removed part',
     pairsPerHook: (pid, item) => pairsPerHook(itemHooks(item, layoutHookDefaults).type, categoryOf(pid), hookPairs),

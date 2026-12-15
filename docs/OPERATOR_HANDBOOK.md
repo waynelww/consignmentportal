@@ -1656,6 +1656,22 @@ nothing.
   get more, and the rack's limit and any pinned board are respected. Pairs per hook are unchanged.
   On a rack with several types, the types take turns so each one is shown.
 - **Labels:** the rack's **Auto** pill, when tapped, shows one short line per colour with its reason, e.g. "Sold 42 pairs over 6 past event days". Reasons are worked out on each refresh and are not stored. The per-colour Auto tags are no longer shown.
+- **One rack per colour:** a colour (product) can be on only one **pegboard rack** in a layout. Tables and
+  boxes are not included.
+  - **Auto** goes through the racks in **plan order** (top-left first: row by row from the top, then left to
+    right). A colour another rack already has is skipped, and the next best seller of that type is taken. Manual
+    racks keep their colours, and Auto never takes a colour a Manual rack has (nor one held by an Auto rack that
+    is not refreshed this time). Changing a rack's panels also refills it (see **Panels**).
+  - **Picker** ("+ Add colour"): a colour another rack has is greyed out, labelled "on Regular rack 2", and cannot
+    be picked on this rack.
+  - **Duplicate** on a pegboard rack copies the rack with **no colours**, as Auto, and refills it.
+  - **Old duplicates** (a colour already on two racks before this rule): the Plan and the rack panel show a
+    one-line warning, "Aqua Blue is on 2 racks". The layout still loads and saves. Auto racks fix it on their next
+    refresh (the first rack in plan order keeps the colour). Manual racks are left for you to change.
+  - **A new duplicate cannot be saved.** The save (and Restore) is refused with "X is on Regular rack 1 and Regular
+    rack 2. A colour can be on only one rack…". A save that keeps an old duplicate, or removes one, is fine.
+  - Code: `lib/layout/rack-colours.ts` (holders, picker blocks, warnings, the save guard), `lib/layout/auto-colours.ts`
+    (`taken` set and plan order). Tests: `npx tsx scripts/test-layout-rack-colours.ts`.
 - **Manual switch:** a change to a rack's colours, hooks or board makes it **Manual**. Auto then never
   touches it until someone presses **Back to auto** on that rack. The save route enforces this too.
   Changing a rack's product type on an Auto rack refills it and does not make it Manual.
@@ -1737,8 +1753,25 @@ changes those.
 - **Per layout** (Plan): **Hooks per board** (6 default, or 7) and **Hook type**
   (Medium default, or Short). Saved in the layout content, so they are versioned.
 - **Per placed fixture**: overrides for both, or "Layout" to follow the layout default. The inspector no longer shows these two selects; existing overrides still apply.
-- **Hooks needed** = pegboard panels × hooks per board, counted as **Hook – medium**
+- **Hooks needed** = the rack's panels (see **Panels** below) × hooks per board, counted as **Hook – medium**
   or **Hook – short** on the Parts list.
+- **Panels (3 or 4)** — only on a pegboard rack whose recipe has **4** pegboard panels (the four racks in
+  the starter recipes). The inspector has a **Panels: 3 | 4** toggle under the header; default **4**
+  (missing = the recipe's 4, so old layouts are unchanged). Stored as `panels` on the placed rack; the
+  zod check allows 3 or 4 only, and the save strips it from any other fixture (`withoutStrayPanels`).
+  - With 3: hooks on the rack = 3 × hooks per board (18 at 6 per board). Pairs follow the same hook rules
+    (8 per hook for ankle, 6 for crew, half and others; Short 5). The Parts list counts 3 pegboard panels
+    for that rack and its hook line follows. The 3D view draws 3 pegboard panels, bottom-aligned, and leaves
+    the top panel space empty. Outputs, the stock list and backup follow the smaller capacity.
+  - **Trimming (Manual racks):** going 4 → 3 when the colours hold more hooks than fit takes hooks off one at a
+    time from the colour with the most hooks first (ties: the first colour in order), until they fit. The
+    rack panel shows "Hooks trimmed to fit 3 panels" (not stored). Going 3 → 4 trims nothing.
+  - **Auto racks** are refilled to the new capacity and stay Auto (a panel change is not a hand colour
+    change). **Back to auto** and the page-open refresh work as before.
+  - **History:** "Regular rack 1: panels 4 → 3", then the hook lines for any trimmed colours.
+  - Code: `rackPanels` and `trimToFit` in `lib/layout/rack-hooks.ts`, `setRackPanels` in `lib/layout/rack-panel.ts`,
+    the 3D geometry in `lib/layout/racks.ts` (`slots`), `withoutStrayPanels` in `lib/layout/rack-hooks.ts`.
+    Tests: `npx tsx scripts/test-layout-rack-panels.ts`.
 - **Hooks per colour** (pegboard racks, inspector "Colours"): each colour on a rack has − / + buttons for its whole hooks and × to remove it. Pairs are read-only: **pairs = hooks × pairs per hook** for the colour's type (Medium: 8 for ankle, 6 for crew, half and other types; Short: 5 for all). Saved in the layout content as `hooks` (colour id → hooks). No migration.
 - **Limits:** the hooks given out never go over the rack (panels × hooks per board), or over
   a board for colours pinned to it. The + button stops at the limit (its tooltip gives the reason, e.g. "Board 2 is full: 6 / 6 hooks"). − stops at 0. A new colour takes 1 hook if the rack has one free, otherwise 0. The inspector header reads "17 / 24 hooks · 112 pairs" (hooks used / hooks on the rack, and pairs on display), live.
@@ -1873,6 +1906,8 @@ A mobile counter, not a display. It holds no sock stock.
   top logo board (the top board image, or black with the fixture name) and a light
   rail with the recipe's bulbs as small warm-white lights; on 1 m racks a second
   small panel on top and no light rail.
+- **3 panels** (rack panel toggle): the pegboards stand from the bottom, so the top panel space is empty (the top
+  logo board and light rail stay). The hooks are drawn on the 3 panels only (18 at 6 per board).
 - A rack with no recipe draws with the defaults: 4 panels, a top board and a light
   rail with 4 bulbs (1 m racks: 3 panels, 2 small panels, no bulbs).
 - **Show sock photos** puts one small card per hook on the rack, cycling through

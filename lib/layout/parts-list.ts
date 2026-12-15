@@ -7,6 +7,7 @@ import { FixtureDef, HOOK_TYPE_LABELS, type HookType, type LayoutContent, type P
 import { effectiveNeeded } from './pack-overrides'
 import { HOOK_PART_NAME, partNameKey, PART_VARIANT_LABELS, type PartDef, type PartKind, type PartVariant } from './parts'
 import { itemHooks, layoutHooks } from './hooks'
+import { rackPanels } from './rack-hooks'
 import { findStandRuns, rackInputs, totalStands } from './racks'
 import { stackOf } from './stacks'
 
@@ -91,9 +92,11 @@ export function buildPartsList(input: { content: LayoutContent; fixtures: Fixtur
         continue
       }
       if (line.optional && !optionalOn) continue
-      if (line.role !== 'stand') add(line.part_id, 'fixtures', line.qty * copies)
+      // The pegboard panel line follows the rack's own panel count (3 or 4), not the recipe's 4.
+      if (line.role !== 'stand') add(line.part_id, 'fixtures', (line.role === 'pegboard' ? rackPanels(item, def) : line.qty) * copies)
     }
-    const panels = recipe.filter((l) => l.role === 'pegboard').reduce((s, l) => s + l.qty, 0)
+    // The rack's own panel count (3 or 4 on a 4-panel recipe), so its hooks follow it.
+    const panels = rackPanels(item, def)
     if (panels > 0) {
       const hooks = itemHooks(item, layout)
       const count = panels * hooks.perBoard * copies

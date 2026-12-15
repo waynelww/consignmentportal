@@ -18,8 +18,10 @@ import { checkLayoutGeometry } from '@/lib/layout/validate'
 import { diffLayout } from '@/lib/layout/diff'
 import { formatMeasure } from '@/lib/layout/format'
 import { layoutHooks } from '@/lib/layout/hooks'
-import { materialiseHooks } from '@/lib/layout/rack-hooks'
-import { colourName, rackSummary, toggleRackColour } from '@/lib/layout/rack-panel'
+import { materialiseHooks, rackPanels } from '@/lib/layout/rack-hooks'
+import { colourName, rackSummary, setRackPanels, toggleRackColour } from '@/lib/layout/rack-panel'
+import { coloursOnOtherRacks, duplicateWarnings, duplicateWarningsOn } from '@/lib/layout/rack-colours'
+import { RACK_PANEL_OPTIONS, type RackPanelCount } from '@/lib/layout/types'
 import { RackHookEditor } from './RackHookEditor'
 import { colourModeOf, withManualSwitch } from '@/lib/layout/colour-mode'
 import type { AutoResponse } from '@/lib/layout/auto-colours'
@@ -121,6 +123,8 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
   const [search, setSearch] = useState('')
   const [colourSearch, setColourSearch] = useState('')
   const [pickerFor, setPickerFor] = useState<string | null>(null)
+  // One-line note under a rack's Panels toggle, e.g. "Hooks trimmed to fit 3 panels". Not stored.
+  const [panelNotes, setPanelNotes] = useState<Record<string, string>>({})
 
   // Reset the editor when another version is saved (page reload).
   useEffect(() => {
@@ -224,6 +228,26 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  /**
+   * Sets a rack's panels (3 or 4). Hooks that no longer fit are trimmed (Manual) or refilled (Auto).
+   * The rack keeps its Auto or Manual mode: this is not a colour change, so withManualSwitch is not used.
+   */
+  function setRackPanelCount(id: string, n: RackPanelCount) {
+    const item = draft.items.find((i) => i.id === id)
+    const def = item && defs.get(item.fixture_id)
+    if (!item || !def) return
+    const { item: next, trimmed } = setRackPanels(item, def, n, layoutHooks(draft), view.hook_pairs, rackCategoryOf)
+    const nextContent: LayoutContent = { ...draft, items: draft.items.map((i) => (i.id === id ? next : i)) }
+    setDraft(nextContent)
+    setPanelNotes((p) => {
+      const out = { ...p }
+      if (trimmed > 0 && colourModeOf(next) === 'manual') out[id] = `Hooks trimmed to fit ${n} panels`
+      else delete out[id]
+      return out
+    })
+    if (!isFinal && colourModeOf(next) === 'auto') void fillDraft(nextContent, [id])
+  }
+
   /** A hand change to a rack's colours, hooks or boards: the rack becomes Manual (see withManualSwitch). */
   function updateRack(id: string, fn: (it: PlacedFixture) => PlacedFixture) {
     setDraft((prev) => ({ ...prev, items: prev.items.map((i) => (i.id === id ? withManualSwitch(i, fn(i)) : i)) }))
@@ -260,6 +284,7 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
       fixtureName: (id) => defs.get(id)?.name ?? 'A fixture',
       colourLabel: (id) => colourById.get(id)?.sku ?? 'a colour',
       partName: (id) => partById.get(id)?.name ?? 'A removed part',
+      rackPanels: (item) => { const d = defs.get(item.fixture_id); return pegboardPanels(d) > 0 ? rackPanels(item, d) : undefined },
     })
   }, [dirty, draft, savedContent, savedVersion, defs, colourById, partById])
 
@@ -410,6 +435,16 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
     const { w, h } = rectOf(it, def, c.spec)
     const spot = firstFreeSpot(w, h, c.grid, occupiedRects(c))
     if (!spot) { toast.error('No room left on the booth for a copy'); return }
+    if (pegboardPanels(def) > 0) {
+      // A colour is on one rack only, so a copy of a rack starts with no colours and refills as Auto.
+      const { boards: _b, pairs: _p, auto_pairs: _a, ...rest } = it
+      const copy: PlacedFixture = { ...rest, id: uid(), x: spot.x, y: spot.y, product_ids: [], hooks: {}, types: [...it.types], colour_mode: 'auto' }
+      const nextC: LayoutContent = { ...c.draft, items: [...c.draft.items, copy] }
+      setDraft(nextC)
+      setSelectedId(copy.id)
+      if (!isFinal && copy.types.length > 0) void fillDraft(nextC, [copy.id])
+      return
+    }
     const copy: PlacedFixture = { ...it, id: uid(), x: spot.x, y: spot.y, product_ids: [...it.product_ids], types: [...it.types], pairs: { ...it.pairs } }
     setDraft((prev) => ({ ...prev, items: [...prev.items, copy] }))
     setSelectedId(copy.id)
@@ -579,6 +614,9 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
   const selDef = sel ? defs.get(sel.fixture_id) : undefined
   const selZone = draft.zones.find((z) => z.id === selectedId)
   const activeFixtures = fixtures.filter((f) => f.active && f.name.toLowerCase().includes(search.trim().toLowerCase()))
+  // Colours on more than one pegboard rack (old layouts, or unsaved edits). A warning only: not blocked.
+  const clashLines = useMemo(() => duplicateWarnings(draft, defs, (pid) => colourName(colourById.get(pid))), [draft, defs, colourById])
+
   const colourChoices = colourList.filter((c) => sel && sel.types.includes(c.category as LayoutProductType)
     && (!colourSearch.trim() || `${c.sku} ${c.name}`.toLowerCase().includes(colourSearch.trim().toLowerCase())))
 
@@ -637,6 +675,10 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
       )
     }
 
+    // Colours another pegboard rack already has: greyed in the picker, "on Regular rack 2".
+    const elsewhere = isRack ? coloursOnOtherRacks(draft, defs, item.id) : new Map<string, string>()
+    const rackClashes = isRack ? duplicateWarningsOn(draft, defs, item.id, (pid) => colourName(colourById.get(pid))) : []
+
     const colourPicker = (
       <div className="space-y-2">
         <div className="relative">
@@ -647,13 +689,15 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
         <div className="grid max-h-72 grid-cols-3 gap-1.5 overflow-y-auto pr-1">
           {colourChoices.slice(0, 200).map((c) => {
             const on = item.product_ids.includes(c.id)
+            const blockedOn = !on ? elsewhere.get(c.id) : undefined
             return (
-              <button key={c.id} type="button"
+              <button key={c.id} type="button" disabled={!!blockedOn}
                 onClick={() => (isRack
                   ? updateRack(item.id, (it) => toggleRackColour(it, c.id, def, layout, view.hook_pairs, rackCategoryOf))
                   : updateItem(item.id, (it) => toggleColour(it, c.id, def.display_capacity)))}
-                className={cn('rounded-lg border p-1 text-left', on ? 'border-[#B45309] ring-2 ring-[#FFD700]' : 'border-gray-200 hover:bg-gray-50')}
-                data-colour={c.sku}>
+                className={cn('rounded-lg border p-1 text-left', on ? 'border-[#B45309] ring-2 ring-[#FFD700]' : blockedOn ? 'cursor-not-allowed border-gray-100 opacity-50' : 'border-gray-200 hover:bg-gray-50')}
+                data-colour={c.sku}
+                data-blocked-on={blockedOn}>
                 <div className="aspect-square w-full overflow-hidden rounded-md bg-gray-100">
                   {c.image_url
                     // eslint-disable-next-line @next/next/no-img-element
@@ -662,6 +706,7 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
                 </div>
                 <p className="mt-1 text-[10px] font-bold">{c.sku}</p>
                 <p className="truncate text-[9px] text-gray-600">{colourName(c)}</p>
+                {blockedOn && <p className="truncate text-[9px] font-semibold text-amber-800">on {blockedOn}</p>}
               </button>
             )
           })}
@@ -678,6 +723,26 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
             {summary ? `${summary.used} / ${summary.total} hooks · ${pairsOnDisplay} pairs` : `${pairsOnDisplay} pairs`}
           </p>
         </div>
+
+        {isRack && pegboardPanels(def) === 4 && (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-gray-700">Panels:</p>
+              <div role="group" aria-label="Panels" className="flex overflow-hidden rounded-lg border border-gray-200">
+                {RACK_PANEL_OPTIONS.map((n) => {
+                  const on = rackPanels(item, def) === n
+                  return (
+                    <button key={n} type="button" aria-pressed={on} onClick={() => setRackPanelCount(item.id, n)}
+                      className={cn('min-h-10 min-w-12 px-3 text-xs font-semibold', on ? 'bg-[#0A0A0A] text-[#FFD700]' : 'bg-white text-gray-700 hover:bg-gray-50')}>
+                      {n}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+            {panelNotes[item.id] && <p className="text-[11px] font-semibold text-amber-800">{panelNotes[item.id]}</p>}
+          </div>
+        )}
 
         <div className="grid grid-cols-3 gap-2">
           <button type="button" onClick={() => rotate(item.id)} className={buttonClass}><RotateCw size={14} /> Rotate</button>
@@ -727,7 +792,7 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
         {!isCounter && item.types.length > 0 && isRack && (
           <>
             <RackHookEditor key={item.id} item={item} def={def} layout={layout} hookPairs={view.hook_pairs}
-              colourOf={(pid) => colourById.get(pid)} categoryOf={rackCategoryOf} converted={savedTypedIds.has(item.id)}
+              colourOf={(pid) => colourById.get(pid)} categoryOf={rackCategoryOf} converted={savedTypedIds.has(item.id)} clashes={rackClashes}
               auto={{ mode: colourModeOf(item), final: isFinal, reasons: autoReasons[item.id], onBackToAuto: () => backToAuto(item.id) }}
               pickerOpen={pickerOpen} onTogglePicker={() => setPickerFor(pickerOpen ? null : item.id)}
               onChange={(next) => updateRack(item.id, () => next)} />
@@ -831,6 +896,16 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
           Hooks needed = pegboard panels × hooks per board. Each hook is counted as Hook – medium or Hook – short.
         </p>
       </div>
+
+      {clashLines.length > 0 && (
+        <div className="space-y-2">
+          {clashLines.map((l) => (
+            <div key={l} className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              <AlertTriangle size={14} className="mt-0.5 shrink-0" /> <span>{l}</span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {(problems.length > 0 || overOwned.length > 0) && (
         <div className="space-y-2">
