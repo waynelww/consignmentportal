@@ -38,7 +38,10 @@ for (const t of data.topics) {
   if (!t.title_en || !t.title_bm) fail(`topic ${t.topic}: title missing a language`)
   if (!existsSync(join(guideDir, 'screens', t.folder))) fail(`topic ${t.topic}: folder screens/${t.folder} missing`)
 }
-for (let n = 1; n <= 12; n++) if (!topicNos.has(n)) fail(`topic ${n} missing from topics`)
+// Part-timer guide: topics 1 to 11. Test mode (topic 12) is for the internal team and is not in the guide.
+for (let n = 1; n <= 11; n++) if (!topicNos.has(n)) fail(`topic ${n} missing from topics`)
+if (data.topics.length !== 11) fail(`expected 11 topics, found ${data.topics.length}`)
+if (topicNos.has(12) || existsSync(join(guideDir, 'screens', '12-test-mode'))) fail('topic 12 (test mode) must not be in the part-timer guide')
 
 // Steps.
 const seen = new Set<string>()

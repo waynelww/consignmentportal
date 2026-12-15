@@ -72,12 +72,6 @@
       "folder": "11-end-of-day",
       "title_en": "End of day",
       "title_bm": "Tamat hari"
-    },
-    {
-      "topic": 12,
-      "folder": "12-test-mode",
-      "title_en": "Test mode",
-      "title_bm": "Mod ujian"
     }
   ],
   "walkthrough": [
@@ -1312,66 +1306,6 @@
       "image_tap": "screens/11-end-of-day/11-8-tap.png",
       "capture": "Shift result screen, bottom 'Done' button.",
       "tap": "Done button"
-    },
-    {
-      "id": "12-1",
-      "topic": 12,
-      "step": 1,
-      "title_en": "The orange banner",
-      "title_bm": "Banner oren",
-      "text_en": "An orange bar at the top says TEST MODE — nothing is real. You are practising.",
-      "text_bm": "Bar oren di atas tulis TEST MODE — nothing is real. Anda sedang berlatih.",
-      "voice_en": "If you see the orange bar that says TEST MODE, you are practising. Nothing you do is real.",
-      "voice_bm": "Kalau nampak bar oren tulis TEST MODE, anda tengah berlatih. Apa yang anda buat tu tak betul-betul berlaku.",
-      "image": "screens/12-test-mode/12-1.png",
-      "image_tap": "screens/12-test-mode/12-1-tap.png",
-      "capture": "Home in test mode with the orange TEST MODE banner.",
-      "tap": "the orange TEST MODE banner"
-    },
-    {
-      "id": "12-2",
-      "topic": 12,
-      "step": 2,
-      "title_en": "Test sales do not count",
-      "title_bm": "Jualan ujian tak dikira",
-      "text_en": "Test sales, refills, counts and handovers do not change real stock or money.",
-      "text_bm": "Jualan, refill, kiraan dan serahan ujian tak ubah stok atau duit sebenar.",
-      "voice_en": "Sales, refills, counts and handovers in test mode do not change real stock or real money.",
-      "voice_bm": "Jualan, refill, kiraan dan serahan dalam mod ujian tak ubah stok atau duit sebenar.",
-      "image": "screens/12-test-mode/12-2.png",
-      "image_tap": "screens/12-test-mode/12-2-tap.png",
-      "capture": "Sell screen in test mode with the orange banner.",
-      "tap": "the orange TEST MODE banner"
-    },
-    {
-      "id": "12-3",
-      "topic": 12,
-      "step": 3,
-      "title_en": "No test messages to a real group",
-      "title_bm": "Jangan hantar mesej ujian ke group sebenar",
-      "text_en": "The Cash message in test mode looks real. Do not paste it into a real group.",
-      "text_bm": "Mesej Cash dalam mod ujian nampak macam betul. Jangan tampal dalam group sebenar.",
-      "voice_en": "Be careful. The cash message in test mode looks real, so never send it to a real group.",
-      "voice_bm": "Hati-hati. Mesej Cash dalam mod ujian nampak macam betul, jadi jangan hantar ke group sebenar.",
-      "image": "screens/12-test-mode/12-3.png",
-      "image_tap": "screens/12-test-mode/12-3-tap.png",
-      "capture": "Shift result screen in test mode with the Cash message card.",
-      "tap": "Send on WhatsApp button"
-    },
-    {
-      "id": "12-4",
-      "topic": 12,
-      "step": 4,
-      "title_en": "Only the admin sets test or real",
-      "title_bm": "Hanya admin tetapkan ujian atau sebenar",
-      "text_en": "Your admin decides if you are a test PT or a real PT. Ask them if you are not sure.",
-      "text_bm": "Admin tentukan sama ada anda PT ujian atau PT sebenar. Tanya admin kalau tak pasti.",
-      "voice_en": "Your admin decides whether you are a test PT or a real PT. Ask them if you are not sure.",
-      "voice_bm": "Admin yang tentukan sama ada anda PT ujian atau PT sebenar. Tanya admin kalau tak pasti.",
-      "image": "screens/12-test-mode/12-4.png",
-      "image_tap": "screens/12-test-mode/12-4-tap.png",
-      "capture": "Home in test mode with the orange banner.",
-      "tap": "the orange TEST MODE banner"
     }
   ]
 }
