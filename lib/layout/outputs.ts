@@ -11,6 +11,7 @@
 //   total   = display + backup
 
 import { PRODUCT_TYPE_LABELS, PRODUCT_TYPES, holdsNoStock, type FixtureDef, type LayoutContent, type PlacedFixture } from './types'
+import { stackOf } from './stacks'
 import { gridSize } from './geometry'
 import { DEFAULT_HOOK_PAIRS, itemHooks, layoutHooks, pairsPerHook, type HookPairs } from './hooks'
 import { pegboardPanels, rackHooks } from './rack-hooks'
@@ -201,11 +202,13 @@ export function buildOutputs(input: {
     if (!def) continue
     const row = usage.get(def.id)
     if (!row) continue
-    row.used += 1
+    // A stack of N Stock boxes is N boxes used (see stacks.ts). Any other fixture is 1.
+    const copies = stackOf(item, def)
+    row.used += copies
     if (item.patches) row.patches_used += 1
     if (item.patches) patchFixtures += 1
     for (const a of def.accessories) {
-      accessoryTotals.set(a.item, (accessoryTotals.get(a.item) ?? 0) + a.qty)
+      accessoryTotals.set(a.item, (accessoryTotals.get(a.item) ?? 0) + a.qty * copies)
     }
   }
   const fixtureRows = [...usage.values()].sort((a, b) => a.name.localeCompare(b.name))

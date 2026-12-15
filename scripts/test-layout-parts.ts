@@ -369,8 +369,8 @@ test('patch machines per placed Table: the optional recipe qty, or 0 when the to
 
 test('buildCounters: a counter gets its own box and logo, a box fixture is left alone', () => {
   const boxes = [
-    { id: 't1', name: 'Table', x: 1, z: 1, w: 1.2192, d: 0.6096, h: 0.9144, color: '#000', heightIsDefault: false, photoKind: 'top' as const, skus: [], patches: false },
-    { id: 'r1', name: 'Regular rack', x: 3, z: 3, w: 0.69, d: 0.35, h: 2, color: '#000', heightIsDefault: true, photoKind: 'front' as const, skus: [], patches: false },
+    { id: 't1', name: 'Table', x: 1, z: 1, w: 1.2192, d: 0.6096, h: 0.9144, color: '#000', heightIsDefault: false, stack: 1, photoKind: 'top' as const, skus: [], patches: false },
+    { id: 'r1', name: 'Regular rack', x: 3, z: 3, w: 0.69, d: 0.35, h: 2, color: '#000', heightIsDefault: true, stack: 1, photoKind: 'front' as const, skus: [], patches: false },
   ]
   const content = layout([item('t1', 'f-counter', 0, 3), item('r1', 'f-reg', 4, 4)])
   const models = buildCounters({ content, fixtures: [...FIXTURES, counterTable], boxes, front: 'south' })

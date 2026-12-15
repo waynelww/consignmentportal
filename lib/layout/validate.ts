@@ -7,6 +7,7 @@ import { isExcludedFromPos, isPatch, isPatchSku } from '@/lib/pos/catalog'
 import { isCollabProductTitle } from '@/lib/shopify/catalogue-source'
 import { gridSize, gridTooLarge, rectOf, overlaps, insideGrid, type Rect } from './geometry'
 import { CELL_UNITS, HOOKS_PER_BOARD_OPTIONS, HOOK_TYPES, LAYOUT_UNITS, MAX_GRID_CELLS, PRODUCT_TYPES, type LayoutContent, type FixtureDef } from './types'
+import { STACK_MAX, STACK_MIN } from './stacks'
 
 /**
  * Products no longer sold at events, hidden from the layout builder only
@@ -47,6 +48,8 @@ const PlacedSchema = z.object({
   hooks_per_board: z.union([z.literal(6), z.literal(7)]).nullable().optional(),
   hook_type: z.enum(HOOK_TYPES).nullable().optional(),
   bring_patch_machines: z.boolean().optional(),
+  // Stock box only: boxes stacked in this place, 1–6. Any other fixture's value is stripped on save (stacks.ts).
+  stack: z.number().int('Stack must be a whole number').min(STACK_MIN, 'Stack must be 1 to 6').max(STACK_MAX, 'Stack must be 1 to 6').optional(),
   colour_mode: z.enum(['auto', 'manual']).optional(),
   // Board per colour (1 = top). Missing = Any board. A board above the rack's panel count is kept and treated as Any board.
   boards: z.record(z.string().max(64), z.number().int().min(1).max(20)).optional(),
