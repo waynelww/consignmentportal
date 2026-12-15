@@ -514,7 +514,7 @@ function buildContents(rt: Runtime, model: Scene3DModel, photos: boolean, reques
       if (m) return m
       if (kind === 'sticker') {
         m = track(new THREE.MeshBasicMaterial({ map: track(stickerTexture(c.logoUrl, c.width, c.height - COUNTER.top - COUNTER.body0, request, () => live)), toneMapped: false }))
-      } else if (kind === 'patch_board') {
+      } else if (kind === 'patch_board' || kind === 'patch_small') {
         m = track(new THREE.MeshBasicMaterial({ map: track(patchBoardTexture()), toneMapped: false }))
       } else if (kind === 'qr_sign') {
         m = track(new THREE.MeshBasicMaterial({ map: track(qrTexture()), toneMapped: false }))

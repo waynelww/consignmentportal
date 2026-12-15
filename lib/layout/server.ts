@@ -20,6 +20,7 @@ import { itemHooks, layoutHooks, pairsPerHook } from './hooks'
 import type { PartDef } from './parts'
 import type { PartsList } from './parts-list'
 import { buildPartsList } from './parts-list'
+import { stampOverrides } from './pack-overrides'
 import { isEventSize, type EventSize } from './event-size'
 import { loadPastEvents, loadSizeChanges, loadSizeSettings } from './event-size-server'
 
@@ -273,12 +274,17 @@ export function publicChecklist(c: ChecklistView): PublicLayoutView['checklist']
   return {
     ...c,
     stages: c.stages.map((s) => ({ ...s, started_by: null })),
-    lines: c.lines.map((l) => ({
+    // Lines not being brought are not on the share page. The share page sees that an amount is edited, not who or why.
+    lines: c.lines.filter((l) => !l.not_bringing).map((l) => ({
       part_id: l.part_id,
       name: l.name,
       size_variant: l.size_variant,
       kind: l.kind,
       needed: l.needed,
+      recipe: l.recipe,
+      edited: l.edited,
+      not_bringing: false,
+      override: null,
       counts: {
         packed_office: strip(l.counts.packed_office),
         set_up_booth: strip(l.counts.set_up_booth),
@@ -320,6 +326,12 @@ export interface SaveResult {
  * colours, writes the change lines, and refuses changes after Final without a
  * reason. The write itself is event_layout_save (one transaction).
  */
+/** Display name for who changed a checklist amount (as the packing checklist shows names). */
+async function memberName(svc: Svc, userId: string): Promise<string> {
+  const { data } = await svc.from('profiles').select('full_name').eq('id', userId).maybeSingle()
+  return (data as { full_name: string | null } | null)?.full_name?.trim() || 'A team member'
+}
+
 export async function saveLayout(svc: Svc, input: SaveInput): Promise<SaveResult> {
   const event = await loadEvent(svc, input.eventId)
   if (!event) throw new LayoutError(404, 'Event not found')
@@ -353,6 +365,21 @@ export async function saveLayout(svc: Svc, input: SaveInput): Promise<SaveResult
     throw new LayoutError(400, 'A part in the extras is no longer in the parts library. Remove it and save again.')
   }
 
+  // Checklist amounts: checked against the recipe amounts, and stamped with who and when. An unchanged
+  // amount keeps its stamp, so a save that does not touch it adds nothing.
+  const recipeOf = new Map(buildPartsList({ content: { ...input.content, pack_overrides: undefined }, fixtures, parts, cellMetres: cellSizeMetres(input.content.cell) })
+    .lines.map((l) => [l.part_id, l.recipe]))
+  const stamped = stampOverrides({
+    prev: prevMaterial?.pack_overrides,
+    next: input.content.pack_overrides,
+    recipeOf: (id) => recipeOf.get(id),
+    nameOf: (id) => partById.get(id)?.name ?? 'A part',
+    by: await memberName(svc, input.userId),
+    at: new Date().toISOString(),
+  })
+  if (!stamped.ok) throw new LayoutError(400, stamped.error)
+  input = { ...input, content: { ...input.content, pack_overrides: stamped.overrides } }
+
   // Early check for a clear message; event_layout_save checks again under the row lock.
   const afterFinal = layoutStatus(row?.final_at) === 'final'
   const reason = input.reason?.trim() || null
@@ -369,6 +396,7 @@ export async function saveLayout(svc: Svc, input: SaveInput): Promise<SaveResult
     colourLabel: (id) => colourById.get(id)?.sku ?? 'a colour',
     partName: (id) => partById.get(id)?.name ?? 'A removed part',
     pairsPerHook: (pid, item) => pairsPerHook(itemHooks(item, layoutHookDefaults).type, categoryOf(pid), hookPairs),
+    partRecipe: (id) => recipeOf.get(id),
   })
   if (lines.length === 0) {
     return { changed: false, version: row?.version ?? 0, lines, after_final: afterFinal }
@@ -493,7 +521,7 @@ export async function buildPublicView(svc: Svc, token: string): Promise<PublicLa
     hooks: layoutHooks(content),
     hook_pairs: hookPairs,
     parts_list: {
-      lines: partsList.lines.map((l) => ({ part_id: l.part_id, name: l.name, size_variant: l.size_variant, needed: l.needed })),
+      lines: partsList.lines.filter((l) => !l.not_bringing).map((l) => ({ part_id: l.part_id, name: l.name, size_variant: l.size_variant, needed: l.needed })),
       hook_notes: partsList.hook_notes.map((h) => ({ fixture: h.fixture, panels: h.panels, per_board: h.per_board, hook_type: h.hook_type, hooks: h.hooks, part: h.part, text: h.text })),
       stand_runs: partsList.stand_runs.map((s) => ({ text: s.text })),
     },

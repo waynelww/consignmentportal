@@ -1768,6 +1768,31 @@ changes those.
 
 Three stages per event, separate from layout versions:
 
+- **Editable amounts** (Checklist tab; **super admin and ops manager**; not on the share
+  link): each line has **Edit amount**. Enter how many to bring for this event (a whole
+  number from 0 to the recipe amount) and a reason (at least 3 letters). The line then
+  reads **Bring 3 of 4** with an **Edited** tag: tap it for who, when and why.
+  **Reset to recipe** removes the amount. It is saved as a normal layout version, with a
+  history line such as "Checklist: Pegboard panel – regular 4 → 3 (Booth is smaller this
+  time)"; a reset reads "(reset to recipe)". Stored in the layout content as
+  `pack_overrides` (keyed by part id), so there is no migration. Old layouts have none and
+  behave as before.
+  - An amount can only go **down**. The server checks it against the recipe amount and
+    stamps who and when; an unchanged amount keeps its stamp.
+  - Every use of "needed" follows the edited amount: the tick, progress (x/y), missing
+    (needed − returned), losses, the Parts list (needed, short, CSV), the event page
+    Layout card and the share link.
+  - **0 = not bringing**: the line leaves the three packing stages and their totals, and
+    stays on the Parts list as "Not bringing (recipe N)". Set it back with **Reset to recipe**.
+  - Counts already recorded are kept as they are. If the amount drops below a recorded
+    count, that count is shown and the line counts as done.
+  - Each line is separate. Lowering a panel does not change its hooks: set the hook
+    line's amount on its own if needed.
+  - Blocked while the Plan has unsaved changes (a save would reload the Plan and drop
+    them). Save or discard the Plan first.
+  - The **share link** shows the edited amount ("Bring 3 of 4 (edited)") and cannot change
+    it: its count route takes only stage, part, qty and name, and checks each count against
+    the edited amount.
 - **Packed at office**, **Set up at booth**: a tick (= needed; untick = 0) or a
   partial count per line.
 - **Packed back**: the count that came back per line. Missing = needed − returned.
@@ -1812,6 +1837,12 @@ A mobile counter, not a display. It holds no sock stock.
   default. Off drops the two patch machines from the parts list and all three
   checklist stages. Saved in the layout content and logged in history as
   "Table: bring patch machines on/off".
+- **Patches** (same inspector, Table only, 15 Dec 2026): a checkbox that sets the
+  fixture's `patches` flag, the same flag racks used to carry. On: the plan shows
+  "· patches" on the Table, the stock list notes patches with no count, and the 3D
+  view draws a small patch board on the front-right of the top (on a tray). Off: none.
+  Logged in history as "Table 1: patches on" / "Table 1: patches off" (numbered like the
+  other fixture lines). No migration: it is a field in the layout content.
 - **3D**: a 4 × 2 × 3 ft black cabinet on castors (five across the front, two on
   each short end); a front sticker of diagonal black and white stripes with yellow
   strips top and bottom and the logo in the centre (the fixture's top image when
@@ -1820,7 +1851,8 @@ A mobile counter, not a display. It holds no sock stock.
   clips on both sides; a cable hole in the top board 100 mm in from both edges at the
   back-left corner; the Patches display board on the back half of the top, leaning
   back on a tray; a QR display post and sign beside it; two patch machine blocks on the
-  front half of the top when the toggle is on. The QR sign is a **placeholder pattern**,
+  front half of the top when the toggle is on; a small patch board on the front-right of
+  the top when **Patches** is on. The QR sign is a **placeholder pattern**,
   not a real code.
 - Code: `lib/layout/counter-view.ts` (pure geometry), drawn in
   `components/layout/View3DScene.tsx`. Tested in `scripts/test-layout-parts.ts`.

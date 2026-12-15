@@ -3,7 +3,8 @@
 // Needed per part = recipes of every placed fixture (stands counted by sharing)
 // + hooks (pegboard panels × hooks per board, as Hook – medium or Hook – short)
 // + extras. Shown against the owned quantity; "short" is needed − owned (never below 0).
-import { FixtureDef, HOOK_TYPE_LABELS, type HookType, type LayoutContent } from './types'
+import { FixtureDef, HOOK_TYPE_LABELS, type HookType, type LayoutContent, type PackOverride } from './types'
+import { effectiveNeeded } from './pack-overrides'
 import { HOOK_PART_NAME, partNameKey, PART_VARIANT_LABELS, type PartDef, type PartKind, type PartVariant } from './parts'
 import { itemHooks, layoutHooks } from './hooks'
 import { findStandRuns, rackInputs, totalStands } from './racks'
@@ -14,7 +15,14 @@ export interface PartsListLine {
   size_variant: PartVariant
   /** Consumables are used up at events: never a loss. */
   kind: PartKind
+  /** The amount this event brings: the recipe amount, or the checklist override (see pack-overrides.ts). */
   needed: number
+  /** The recipe amount for this layout (the amount before any override). */
+  recipe: number
+  /** The checklist override for this part, if any. */
+  override: PackOverride | null
+  /** Override to 0: listed on the admin checklist as "Not bringing", never on the packing stages. */
+  not_bringing: boolean
   owned: number
   /** needed − owned when positive, else 0. */
   short: number
@@ -131,21 +139,27 @@ export function buildPartsList(input: { content: LayoutContent; fixtures: Fixtur
 
   for (const e of content.extras ?? []) add(e.part_id, 'extras', e.qty)
 
+  const overrides = content.pack_overrides ?? {}
   const lines: PartsListLine[] = []
   for (const [partId, from] of needs) {
-    const needed = from.fixtures + from.hooks + from.stands + from.extras
-    if (needed <= 0) continue
+    const recipe = from.fixtures + from.hooks + from.stands + from.extras
+    if (recipe <= 0) continue
     const part = partById.get(partId)
     if (!part) {
       warnings.push('A part in this layout is no longer in the parts library')
       continue
     }
+    const override = overrides[partId] ?? null
+    const needed = effectiveNeeded(recipe, override)
     lines.push({
       part_id: partId,
       name: part.name,
       size_variant: part.size_variant,
       kind: part.kind,
       needed,
+      recipe,
+      override,
+      not_bringing: needed === 0,
       owned: part.qty_owned,
       short: Math.max(0, needed - part.qty_owned),
       from: { ...from },

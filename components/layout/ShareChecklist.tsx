@@ -224,7 +224,7 @@ function LineRow({ stage, line, noName, busy, disabled, onSet }: {
           <p className="text-base font-semibold text-gray-900">{line.name}</p>
           <p className="mt-0.5 text-xs text-gray-500">
             <span className="rounded bg-gray-100 px-1.5 py-0.5 font-semibold text-gray-700">{PART_VARIANT_LABELS[line.size_variant]}</span>{' '}
-            Needed {line.needed}
+            {line.edited ? `Bring ${line.needed} of ${line.recipe} (edited)` : `Needed ${line.needed}`}
           </p>
           <p className={cn('mt-1 text-sm', stage === 'packed_back' && line.missing ? 'font-bold text-red-700' : 'text-gray-700')}>{status}</p>
           {c && <p className="text-[11px] text-gray-500">{checklistWhen(c.at)}</p>}

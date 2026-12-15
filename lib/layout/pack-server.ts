@@ -6,7 +6,7 @@ import { buildPartsList, type PartsList } from './parts-list'
 import { PACK_STAGES, changeCount, diffPartsLines, isLineDone, latestEntries, latestFor, layoutNote, missingForKind, outstandingFor, stageProgress, type LayoutChangeSet, type PackEntry, type PackStage } from './pack'
 import { PartsError } from './parts-server'
 import type { PartDef } from './parts'
-import type { FixtureDef, LayoutContent } from './types'
+import type { FixtureDef, LayoutContent, PackOverride } from './types'
 import { createServiceClient } from '@/lib/supabase/server'
 
 type Svc = Awaited<ReturnType<typeof createServiceClient>>
@@ -39,7 +39,16 @@ export interface LineView {
   name: string
   size_variant: PartDef['size_variant']
   kind: PartDef['kind']
+  /** The amount this event brings (recipe amount, or the checklist override). */
   needed: number
+  /** The recipe amount for this layout. */
+  recipe: number
+  /** A checklist amount was set for this line (shown as "Edited"). */
+  edited: boolean
+  /** Set to 0: listed on the admin checklist as "Not bringing", left out of the packing stages and totals. */
+  not_bringing: boolean
+  /** The override itself (admin view only; the share page sees `edited` only). */
+  override: PackOverride | null
   counts: Record<PackStage, CountView | null>
   /** needed − returned, once a returned count is entered. */
   missing: number | null
@@ -117,7 +126,8 @@ export async function buildChecklist(args: {
     svc.from('event_layout_versions').select('version_no, content').eq('event_id', eventId).then(({ data, error }) => { if (error) throw new Error(error.message); return (data ?? []) as { version_no: number; content: LayoutContent }[] }),
   ])
   const latest = latestEntries(entries)
-  const lines = partsList.lines.map((l) => ({ part_id: l.part_id, needed: l.needed }))
+  // Lines set to 0 ("Not bringing") are not packed, so they are left out of progress and totals.
+  const lines = partsList.lines.filter((l) => !l.not_bringing).map((l) => ({ part_id: l.part_id, needed: l.needed }))
 
   // Who did what: names for profiles and for share-link typists (kept on the entry).
   const userIds = [...new Set(confirmRows.map((c) => c.confirmed_by).filter((x): x is string => !!x))]
@@ -171,6 +181,10 @@ export async function buildChecklist(args: {
       size_variant: l.size_variant,
       kind: l.kind,
       needed: l.needed,
+      recipe: l.recipe,
+      edited: l.override !== null,
+      not_bringing: l.not_bringing,
+      override: l.override,
       counts,
       missing: returned === null ? null : missingForKind(l.kind, l.needed, returned),
       outstanding: outstandingFor(l.kind, l.needed, returned, confirmed),
@@ -206,7 +220,7 @@ export async function buildChecklist(args: {
       version,
       stages,
       lines: lineViews,
-      totals: { lines: lineViews.length, needed: lineViews.reduce((s, l) => s + l.needed, 0) },
+      totals: { lines: lines.length, needed: lines.reduce((s, l) => s + l.needed, 0) },
       losses: {
         confirmed,
         outstanding_lines: lineViews.filter((l) => l.outstanding > 0).length,

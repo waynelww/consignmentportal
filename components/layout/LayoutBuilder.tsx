@@ -637,6 +637,14 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
           <button type="button" onClick={deleteFixture} className={cn(buttonClass, 'bg-red-50 text-red-600 hover:bg-red-100')}><Trash2 size={14} /> Delete</button>
         </div>
 
+        {isCounter && (
+          <label className="flex min-h-10 items-center gap-2 text-xs text-gray-800">
+            <input type="checkbox" checked={item.patches}
+              onChange={(e) => updateItem(item.id, (it) => ({ ...it, patches: e.target.checked }))} />
+            Patches
+          </label>
+        )}
+
         {isCounter && (def.recipe ?? []).some((l) => l.optional) && (
           <label className="flex min-h-10 items-center gap-2 text-xs text-gray-800">
             <input type="checkbox" checked={item.bring_patch_machines !== false}
