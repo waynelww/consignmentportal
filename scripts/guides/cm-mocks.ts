@@ -76,6 +76,12 @@ export function productBySku(sku: string): ProductRow {
   return p
 }
 
+/** Test events for the Restock count source list (names only, never real events). */
+export const TEST_EVENTS = [
+  { id: '9c4f5d40-5555-4e51-9d00-000000000005', name: 'Test Event KL Bike', start_date: '2026-12-12' },
+  { id: '9c4f5d40-6666-4e62-9d00-000000000006', name: 'Test Event Mid Valley', start_date: '2026-12-05' },
+]
+
 export const DISCOUNT_ID = 'd-test-10'
 export const DISCOUNTS = [
   { id: DISCOUNT_ID, label: 'Test 10% off', type: 'percent', params: { pct: 10 }, sort: 1 },
@@ -404,6 +410,13 @@ export async function installTillMocks(context: ContextLike, world: TillWorld, d
     }
     if (method === 'POST' && (path === '/api/cm/refills' || path === '/api/cm/writeoffs' || path === '/api/cm/exchanges')) {
       return json(route, { ok: true, id: `test-${path.split('/').pop()}-1` })
+    }
+    // Restock count: the event list and the save. No stock figure is sent back.
+    if (method === 'GET' && path === '/api/cm/incoming/events') return json(route, { events: TEST_EVENTS })
+    if (method === 'POST' && path === '/api/cm/incoming') {
+      const body = req.postDataJSON() as { items: { qty: number }[] }
+      const total = body.items.reduce((s, i) => s + i.qty, 0)
+      return json(route, { incoming_id: 'test-incoming-1', total_pairs: total, duplicate: false, business_day: BUSINESS_DAY })
     }
     if (method === 'POST' && path === '/api/cm/xocks-card/check') {
       return json(route, { ok: false, error: 'Xocks Card is not used in the guide pictures.' }, 400)

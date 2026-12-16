@@ -300,7 +300,7 @@ async function openEveryTopic(c: Ctx, area: string) {
     }
     const testTopicShown = (await c.page.locator('[role=dialog] button', { hasText: lang === 'en' ? 'Test mode' : 'Mod ujian' }).count()) > 0
     record(area, `topic list (${lang.toUpperCase()}) shows all ${guide.topics.length} topics and no test-mode topic`, c.vp,
-      present.length === guide.topics.length && !testTopicShown && guide.topics.length === 12,
+      present.length === guide.topics.length && !testTopicShown && guide.topics.length === 13,
       `${present.length}/${guide.topics.length} listed; test-mode topic shown: ${testTopicShown}`)
     if (lang === 'en') await c.page.getByRole('button', { name: 'BM', exact: true }).click()
   }

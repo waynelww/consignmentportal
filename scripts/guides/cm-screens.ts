@@ -1,6 +1,6 @@
 // Central Market till guide: screenshot pack.
 //
-// Runs every capture in docs/guides/cm/steps.json (82 steps and 5 walkthrough cards) against the
+// Runs every capture in docs/guides/cm/steps.json (86 steps and 5 walkthrough cards) against the
 // production build of the till, with every /api/cm/* call mocked (scripts/guides/cm-mocks.ts).
 // Each picture is the state named in the step's `capture`; the `_tap` copy is the same frame with
 // a red outline around the element named by `tap`.
@@ -629,6 +629,41 @@ async function walkthrough(browser: any, errors: string[], run: Run): Promise<vo
   await context.close()
 }
 
+/** 13: Restock count (socks arrived), counted into BACK. Test events and test socks only. */
+async function topic13(browser: any, errors: string[], run: Run): Promise<void> {
+  const world = newWorld({ openShiftOwner: AMIRA.id })
+  const { context, page } = await newTill(browser, world, { me: null })
+  collectErrors(page, errors, 'topic 13')
+  run.page = page
+  await openLogin(page)
+  await signIn(page, AMIRA)
+  await run.shot('13-1', () => homeBtn(page, 'Restock count'))
+  await homeBtn(page, 'Restock count').click()
+  await named(page, 'Past event').click()
+  await page.getByText('Test Event KL Bike').waitFor()
+  await run.shot('13-2', () => named(page, 'Past event'))
+  await page.getByRole('button', { name: /Test Event KL Bike/ }).first().click()
+  await run.shot('13-3', () => page.getByRole('button', { name: /Test Event KL Bike/ }).first())
+  await named(page, 'Next: count the socks').click()
+  await page.getByText('No socks added yet').waitFor()
+  await run.shot('13-4', () => named(page, 'Add sock'))
+  for (const [sku, pairs] of [['A27', '12'], ['H12', '6']] as const) {
+    await named(page, 'Add sock').click()
+    await tile(page, sku).click()
+    const box = page.locator(`input[aria-label^="Pairs of"]`).last()
+    await box.waitFor()
+    await box.fill(pairs)
+  }
+  await run.shot('13-5', () => page.locator('input[aria-label^="Pairs of"]').first())
+  await run.shot('13-6', () => page.getByRole('button', { name: /Take photo/ }).first())
+  await named(page, 'Check and confirm').click()
+  await run.shot('13-7', () => exactRe(page, /^Confirm \d+ pairs?/))
+  await exactRe(page, /^Confirm \d+ pairs?/).click()
+  await page.getByText(/Added to back stock/).waitFor()
+  await run.shot('13-8', () => page.getByRole('link', { name: /Send on WhatsApp/ }).or(page.getByRole('button', { name: /Send on WhatsApp/ })).first())
+  await context.close()
+}
+
 // ── Main ──────────────────────────────────────────────────────────────────────────────────────
 
 const TOPICS: { key: string; name: string; run: (b: any, e: string[], r: Run) => Promise<void> }[] = [
@@ -643,6 +678,7 @@ const TOPICS: { key: string; name: string; run: (b: any, e: string[], r: Run) =>
   { key: '9', name: 'handover', run: topic9 },
   { key: '11', name: 'not-on-shift', run: topic11 },
   { key: '12', name: 'end-of-day', run: topic12 },
+  { key: '13', name: 'restock-count', run: topic13 },
   { key: 'walk', name: 'walkthrough', run: walkthrough },
 ]
 

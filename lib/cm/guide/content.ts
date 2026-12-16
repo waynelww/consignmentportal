@@ -77,8 +77,7 @@ const SCREEN_TOPIC: Record<CmGuideScreen, number | null> = {
   end: 12,
   result: 12,
   'not-on-shift': 11,
-  // No guide topic yet: Help opens the topic list.
-  restock: null,
+  restock: 13,
 }
 export function topicForScreen(screen: CmGuideScreen): number | null {
   return SCREEN_TOPIC[screen]

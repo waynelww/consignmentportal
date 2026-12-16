@@ -1426,6 +1426,11 @@ straight into CM **BACK** stock.
   `CM → NULL` `CM restock count void: <reason>` with the admin as `created_by`; the record stays,
   marked voided. Test records void in the sandbox only.
 - **Reset test data** also deletes test restock counts and their photos.
+- **Help guide:** topic 13 "Restock count (socks arrived)" / "Kira stok masuk (sock sampai)" in
+  `docs/guides/cm/steps.json` (8 steps, BM and EN); the till's `?` on the Restock screen opens it
+  directly. Pictures in `docs/guides/cm/screens/13-restock-count/` are from the mocked test data
+  (`scripts/guides/cm-mocks.ts`: test PTs, test events, TEST sock tiles), captured with
+  `ONLY=13 npx tsx scripts/guides/cm-screens.ts`.
 - **Verified:** `supabase/tests/cm_incoming_scenario.sql` passes on scratch Postgres 16 with
   migrations 20261208–20261221 (BACK only, Office untouched, ledger, idempotent retry, every
   refusal, test sandbox only, void refused when short then reverses, reset). Not yet run in a
