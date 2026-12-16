@@ -60,7 +60,7 @@ export function stepsForTopic(topic: number): GuideStep[] {
 /** The guide topic that matches a till screen. Null = no single topic (the topic list opens). */
 export type CmGuideScreen =
   | 'login' | 'pin' | 'home' | 'start' | 'sell' | 'void' | 'refill' | 'writeoff'
-  | 'exchange' | 'sync' | 'handover' | 'handover-in' | 'end' | 'result' | 'not-on-shift'
+  | 'exchange' | 'sync' | 'handover' | 'handover-in' | 'end' | 'result' | 'not-on-shift' | 'restock'
 const SCREEN_TOPIC: Record<CmGuideScreen, number | null> = {
   login: 1,
   pin: 1,
@@ -77,6 +77,8 @@ const SCREEN_TOPIC: Record<CmGuideScreen, number | null> = {
   end: 12,
   result: 12,
   'not-on-shift': 11,
+  // No guide topic yet: Help opens the topic list.
+  restock: null,
 }
 export function topicForScreen(screen: CmGuideScreen): number | null {
   return SCREEN_TOPIC[screen]

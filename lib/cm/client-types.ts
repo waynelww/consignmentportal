@@ -5,7 +5,7 @@ import type { PosProduct } from '@/lib/pos/catalog'
 import type { CashBreakdown } from './cash-count'
 
 export type CmPayment = 'cash' | 'card' | 'qr'
-export type CmScreen = 'home' | 'sell' | 'refill' | 'end' | 'start' | 'handover' | 'void' | 'result' | 'writeoff' | 'exchange'
+export type CmScreen = 'home' | 'sell' | 'refill' | 'end' | 'start' | 'handover' | 'void' | 'result' | 'writeoff' | 'exchange' | 'restock'
 
 export interface CmStaff { id: string; name: string; is_test?: boolean }
 

@@ -8,8 +8,8 @@ import { removePhotos } from '@/lib/photos/server'
 const ResetSchema = z.object({ confirm: z.literal('RESET TEST DATA') })
 
 /**
- * Wipes all test activity (test shifts, sales, refills, counts, flags, write-offs and online
- * exchanges with their photos) and re-copies the real stock zones into the test sandbox. Real
+ * Wipes all test activity (test shifts, sales, refills, counts, flags, write-offs, online exchanges
+ * and restock counts, with their photos) and re-copies the real stock zones into the test sandbox. Real
  * rows are never touched. The body must repeat the confirm phrase exactly, so a stray POST
  * cannot reset anything.
  */
@@ -22,12 +22,13 @@ export async function POST(request: NextRequest) {
   if ('error' in body) return apiError('Type RESET TEST DATA to confirm', 400)
 
   // Test photo paths, read before the rows go. A missing table (migration not applied) = none.
-  const [w, x] = await Promise.all([
+  const [w, x, inc] = await Promise.all([
     db.from('cm_writeoffs').select('photo_path').eq('is_test', true),
     db.from('cm_exchanges').select('photo_path').eq('is_test', true),
+    db.from('cm_incoming').select('photo_path').eq('mode', 'test').not('photo_path', 'is', null),
   ])
   // Only test-scoped paths (test/…) are ever removed here.
-  const paths = [...(w.data ?? []), ...(x.data ?? [])].map((r) => r.photo_path as string).filter((p) => p.startsWith('test/'))
+  const paths = [...(w.data ?? []), ...(x.data ?? []), ...(inc.data ?? [])].map((r) => r.photo_path as string).filter((p) => p.startsWith('test/'))
 
   const { data, error } = await db.rpc('cm_test_reset')
   if (error) return dbError(error)

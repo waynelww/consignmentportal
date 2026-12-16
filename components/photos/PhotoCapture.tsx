@@ -1,13 +1,15 @@
 'use client'
 
-// Required photo, taken with the phone camera. The image is compressed on the phone
+// A photo (required unless `optional`), taken with the phone camera. The image is compressed on the phone
 // (lib/photos/compress.ts) before it is sent or queued; `value` is that JPEG data URL.
 import { useRef, useState } from 'react'
 import { Camera, RefreshCw } from 'lucide-react'
 import { compressPhoto } from '@/lib/photos/compress'
 
-export function PhotoCapture({ label, value, onChange }: {
+export function PhotoCapture({ label, value, onChange, optional = false }: {
   label: string
+  /** No red asterisk: the photo may be left out. */
+  optional?: boolean
   value: string | null
   onChange: (dataUrl: string | null) => void
 }) {
@@ -31,7 +33,7 @@ export function PhotoCapture({ label, value, onChange }: {
 
   return (
     <div>
-      <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">{label} <span className="text-red-600">*</span></p>
+      <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">{label}{!optional && <> <span className="text-red-600">*</span></>}</p>
       <input ref={input} type="file" accept="image/*" capture="environment" className="hidden"
         onChange={(e) => { void onFile(e.target.files?.[0]) }} />
       {value ? (
