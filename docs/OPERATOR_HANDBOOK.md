@@ -1097,7 +1097,7 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   event POS UI and imports only pure helpers (`lib/pos/catalog.ts`,
   `lib/pos/discounts.ts`, `lib/shopify/catalogue-source.ts`).
 - **Where it lives:** admin sidebar "Central Market" (`/admin/central-market`:
-  Overview, Shifts, Variance, Stock, Write-offs, Exchanges, Settings); PT POS at the public route `/cm`
+  Overview, Shifts, Variance, Stock, Write-offs, Exchanges, Restock counts, Settings); PT POS at the public route `/cm`
   (PIN login, `proxy.ts` public path). PT APIs: `/api/cm/*`. The device cookie
   `xcms_cm` holds up to **3 signed-in PTs** (`lib/cm/session.ts`); each PT's
   entry is tied to their PIN, so an admin PIN reset signs them out everywhere.
@@ -1107,8 +1107,8 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   the handover is done), `shift/open` (first shift of the day only),
   `shift/handover` (end of day only: no incoming PT), `handover/start|status|cancel|info|join|check|recount`
   (QR + spot-check handover, see Shifts), `sales`, `sales/[id]/void`, `refills`,
-  `state`, `catalog`, `writeoffs`, `exchanges`. `sales`, `void`, `refills`,
-  `writeoffs` and `exchanges` require the acting `staff_id`.
+  `state`, `catalog`, `writeoffs`, `exchanges`, `incoming`, `incoming/events`. `sales`, `void`, `refills`,
+  `writeoffs`, `exchanges` and `incoming` require the acting `staff_id`.
   The old `shift/start` and `shift/end` routes are removed.
 - **Migration:** `supabase/migrations/20261208_central_market.sql` (applied on XCMS).
   Every write goes through the `cm_` SQL functions (`cm_open_shift`,
@@ -1269,7 +1269,7 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   **Test activity** tab (`?scope=test`) shows test shifts, sales, counts and
   variance, with an orange "TEST DATA — not real" banner.
 - **Reset test data:** Test activity → "Reset test data" (asks for confirmation).
-  It calls `cm_test_reset()`: deletes every test shift, sale, refill and flag, and
+  It calls `cm_test_reset()`: deletes every test shift, sale, refill, flag and restock count (with its photo), and
   re-copies `cm_stock_zones` into the sandbox. Real data is not touched. The route
   is `POST /api/admin/cm/test/reset` with `{"confirm":"RESET TEST DATA"}`.
 - **Scenario tests (run on a fresh database after the migration):**
@@ -1379,6 +1379,63 @@ Migration `20261209_cm_writeoffs_exchanges.sql` (**not applied**; apply after
 - Pinned by `npx tsx scripts/test-cm-cash.ts` (match adds exactly one, feedback texts carry no
   digits for refusals).
 
+### Restock count (socks arriving at CM)
+
+Migration `20261221_cm_incoming.sql` (**not applied**; apply after `20261216`, before deploying
+the code; owner reviews and applies). When a delivery arrives, the PT on shift counts it
+straight into CM **BACK** stock.
+
+- **Stock rules (hard):** incoming socks are added to CM **from nothing** (ledger
+  `from NULL → CM`), exactly like the admin Add stock panel. "From an event" / "From Office" /
+  "Other" is **only a label** on the record: it never moves or reduces Office (HQ) stock or any
+  event's stock. Socks land in **BACK**, never Display. Ledger reason:
+  `CM restock count (<label>) — <PT name>`, e.g. `CM restock count (KL Bike (event)) — Aina`.
+- **Till (`/cm`):** main menu **Restock count** (open shift only; disabled while a handover is
+  pending; needs internet). Step 1 source: Past event (8 most recent non-test events, newest
+  first, or "Not sure"), Office, or Other (short note required). Step 2 count: Scan (each scan
+  +1 pair) or Add sock (same picker/scanner as Sell), then type pairs per SKU. Only SKUs on the
+  CM list; an unlisted scan shows "Not sold at Central Market — put it aside and tell the
+  admin". **Blind:** the PT never sees expected or system stock. Optional "Add photo of the
+  box" (compressed like the damaged-sock photo). Step 3 Check and confirm: pairs per SKU and
+  total, Edit or Confirm. Confirm needs a connection (**no offline queue**); a failed save says
+  so and keeps what was typed. Done screen: "Added to back stock: N pairs" plus the WhatsApp
+  message with Copy and Send on WhatsApp (`wa.me/?text=`, no number).
+- **The message** (`buildRestockMessage` in `lib/cm/incoming.ts`, pinned in
+  `scripts/test-cm-incoming.ts`): `*Restock count*` / `Central Market` / `_D/M/YYYY_` (business
+  day) / `From: KL Bike (event)` or `From: Office` or `From: Other: <note>` / one line per SKU
+  `Ankle Pinkish - 12` / `Total = 18 pairs` / `Received by <PT>`. Test mode adds a first line
+  `TEST — nothing is real`.
+- **Data:** `cm_incoming` (header: client_id, shift, PT, business day, mode real|test, source,
+  event id + name snapshot, note, photo path, total, void fields) and `cm_incoming_items`
+  (one row per SKU, qty > 0). RLS on, service role only. Photos in the private
+  `cm-pos-photos` bucket under `incoming/` (`test/incoming/` for test), signed URLs only.
+- **Function `cm_receive_incoming`** (one transaction, idempotent on `client_id`): refuses with
+  no open shift / PT not on it / mode mismatch, before go-live, while a handover is pending
+  (`CM:HANDOVER_PENDING`, plus the shared handover trigger), Other without a note, empty, bad
+  qty, or any SKU not on CM's list (`CM:NOT_ON_LIST`). Real mode: BACK + location total +
+  ledger row per SKU. Test mode: `cm_test_stock_zones` only, nothing real.
+- **Isolation exception:** the till reads `events.id, name, start_date` (non-test only) for the
+  source list, and `cm_receive_incoming` reads `events.name` for the label. Nothing else of
+  events is read and nothing is written there.
+- **Admin:** Central Market → **Restock counts** (`/admin/central-market/restock`): list by date
+  range (or `?shift_id=`), PT, shift, source, socks, total, photo, Copy message / WhatsApp, CSV
+  (one line per SKU), totals by source. "Show test data" toggle as elsewhere.
+- **Void** (admin only, reason required, `cm_void_incoming`): allowed only while BACK still holds
+  each SKU's full quantity (else `CM:INCOMING_BACK_SHORT` naming the SKU and figures; move stock
+  back or adjust first). Reverses every line out of BACK and the location total, ledger
+  `CM → NULL` `CM restock count void: <reason>` with the admin as `created_by`; the record stays,
+  marked voided. Test records void in the sandbox only.
+- **Reset test data** also deletes test restock counts and their photos.
+- **Help guide:** topic 13 "Restock count (socks arrived)" / "Kira stok masuk (sock sampai)" in
+  `docs/guides/cm/steps.json` (8 steps, BM and EN); the till's `?` on the Restock screen opens it
+  directly. Pictures in `docs/guides/cm/screens/13-restock-count/` are from the mocked test data
+  (`scripts/guides/cm-mocks.ts`: test PTs, test events, TEST sock tiles), captured with
+  `ONLY=13 npx tsx scripts/guides/cm-screens.ts`.
+- **Verified:** `supabase/tests/cm_incoming_scenario.sql` passes on scratch Postgres 16 with
+  migrations 20261208–20261221 (BACK only, Office untouched, ledger, idempotent retry, every
+  refusal, test sandbox only, void refused when short then reverses, reset). Not yet run in a
+  browser or on XCMS.
+
 ### Cash count by denomination and the cash message
 
 - **End of day** and **Handover** replace the single cash box with one row per denomination:
@@ -1420,7 +1477,8 @@ Migration `20261209_cm_writeoffs_exchanges.sql` (**not applied**; apply after
 - **Migrations on XCMS:** `20261208_central_market.sql`, `20261209_cm_writeoffs_exchanges.sql`
   and `20261214_cm_cash_breakdown.sql` are applied (confirmed by the owner). Migration
   **`20261215_cm_handover_qr.sql` is not applied**: it is reviewed and applied by the owner.
-  Its exact changes are listed in the pull request description.
+  Its exact changes are listed in the pull request description. Migration
+  **`20261221_cm_incoming.sql` (Restock count) is not applied** either (see Restock count).
 - **Verified here:** the QR handover SQL scenario (`supabase/tests/cm_handover_qr_scenario.sql`)
   passes on a scratch Postgres 16 with the four migrations loaded; `scripts/test-cm.ts`,
   `scripts/test-cm-handover.ts` and `scripts/test-cm-cash.ts` pass; `tsc` has the 17

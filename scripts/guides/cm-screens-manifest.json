@@ -6,9 +6,9 @@
   },
   "device_scale_factor": 2,
   "clock": "2026-12-15T10:05:00+08:00",
-  "steps": 78,
+  "steps": 86,
   "walkthrough_cards": 5,
-  "images": 166,
+  "images": 182,
   "tap_target_not_found": [],
   "entries": [
     {
@@ -839,6 +839,86 @@
       "width": 780,
       "height": 1688,
       "tap_target": "Done button",
+      "tap_found": true
+    },
+    {
+      "id": "13-1",
+      "kind": "step",
+      "path": "screens/13-restock-count/13-1.png",
+      "tap_path": "screens/13-restock-count/13-1-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Restock count button",
+      "tap_found": true
+    },
+    {
+      "id": "13-2",
+      "kind": "step",
+      "path": "screens/13-restock-count/13-2.png",
+      "tap_path": "screens/13-restock-count/13-2-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Past event button",
+      "tap_found": true
+    },
+    {
+      "id": "13-3",
+      "kind": "step",
+      "path": "screens/13-restock-count/13-3.png",
+      "tap_path": "screens/13-restock-count/13-3-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the first event in the list",
+      "tap_found": true
+    },
+    {
+      "id": "13-4",
+      "kind": "step",
+      "path": "screens/13-restock-count/13-4.png",
+      "tap_path": "screens/13-restock-count/13-4-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Add sock button",
+      "tap_found": true
+    },
+    {
+      "id": "13-5",
+      "kind": "step",
+      "path": "screens/13-restock-count/13-5.png",
+      "tap_path": "screens/13-restock-count/13-5-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "the pairs box of the first sock",
+      "tap_found": true
+    },
+    {
+      "id": "13-6",
+      "kind": "step",
+      "path": "screens/13-restock-count/13-6.png",
+      "tap_path": "screens/13-restock-count/13-6-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Take photo box",
+      "tap_found": true
+    },
+    {
+      "id": "13-7",
+      "kind": "step",
+      "path": "screens/13-restock-count/13-7.png",
+      "tap_path": "screens/13-restock-count/13-7-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Confirm button",
+      "tap_found": true
+    },
+    {
+      "id": "13-8",
+      "kind": "step",
+      "path": "screens/13-restock-count/13-8.png",
+      "tap_path": "screens/13-restock-count/13-8-tap.png",
+      "width": 780,
+      "height": 1688,
+      "tap_target": "Send on WhatsApp button",
       "tap_found": true
     }
   ]

@@ -51,8 +51,14 @@ export function PhotoThumb({ url }: { url: string | null }) {
   )
 }
 
-/** Void with a reason. The stock goes back to the zone it came from. */
-function VoidButton({ url, what, onDone }: { url: string; what: string; onDone: () => void }) {
+/** Void with a reason. By default the stock goes back to the zone it came from (write-offs, exchanges). */
+export function VoidButton({ url, what, onDone, doneText, help }: {
+  url: string; what: string; onDone: () => void
+  /** Toast after a void. Default: "<what> voided. Stock put back." */
+  doneText?: string
+  /** Line under the reason box. */
+  help?: string
+}) {
   const [open, setOpen] = useState(false)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -62,7 +68,7 @@ function VoidButton({ url, what, onDone }: { url: string; what: string; onDone: 
     setBusy(true)
     try {
       await cmFetch(url, { method: 'POST', body: JSON.stringify({ reason: reason.trim() }) })
-      toast.success(`${what} voided. Stock put back.`)
+      toast.success(doneText ?? `${what} voided. Stock put back.`)
       setOpen(false)
       onDone()
     } catch (err) {
@@ -75,7 +81,7 @@ function VoidButton({ url, what, onDone }: { url: string; what: string; onDone: 
   return (
     <form onSubmit={submit} className="flex flex-col gap-1.5 min-w-[220px]">
       <input autoFocus value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason for the void" className={INPUT} />
-      <p className="text-[11px] text-gray-500 whitespace-normal">Puts the pairs back into the zone they came from. If a count has run since, check that shift&apos;s variance first.</p>
+      <p className="text-[11px] text-gray-500 whitespace-normal">{help ?? "Puts the pairs back into the zone they came from. If a count has run since, check that shift's variance first."}</p>
       <div className="flex gap-1.5">
         <button disabled={busy} className={BTN_DARK}>{busy ? 'Voiding…' : 'Void'}</button>
         <button type="button" onClick={() => setOpen(false)} className={BTN_LINE}>Cancel</button>

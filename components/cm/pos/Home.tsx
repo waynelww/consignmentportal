@@ -3,7 +3,7 @@
 // Home: the open shift (owner and helpers), today's totals and the big buttons. Buttons
 // that need an open shift are disabled with the reason rather than hidden.
 import type { ReactNode } from 'react'
-import { Lock, ShoppingBag, RefreshCw, Trash2, PlayCircle, StopCircle, Share2, Receipt, ArrowLeftRight, AlertTriangle, Repeat } from 'lucide-react'
+import { Lock, ShoppingBag, RefreshCw, Trash2, PlayCircle, StopCircle, Share2, Receipt, ArrowLeftRight, AlertTriangle, Repeat, PackagePlus } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { CmScreen, CmState, LastResult } from '@/lib/cm/client-types'
 import { Banner, rm, timeLabel } from './ui'
@@ -13,7 +13,7 @@ import { shiftRole } from '@/lib/cm/shift-role'
 
 interface TodayFigures { sales_count: number; total: number; cash: number; card: number; qr: number; voided_count: number }
 
-export function Home({ name, state, today, online, waiting, attention, needSignIn, lastResult, onGo, onOpenQueue, onSignOut, onOpenResult, onDismissResult }: {
+export function Home({ handoverPending = false, name, state, today, online, waiting, attention, needSignIn, lastResult, onGo, onOpenQueue, onSignOut, onOpenResult, onDismissResult }: {
   name: string
   state: CmState | null
   today: TodayFigures | null
@@ -27,6 +27,8 @@ export function Home({ name, state, today, online, waiting, attention, needSignI
   onSignOut: () => void
   onOpenResult: () => void
   onDismissResult: () => void
+  /** This phone started a handover that is still open (the server refuses stock changes meanwhile). */
+  handoverPending?: boolean
 }) {
   const shift = state?.open_shift ?? null
   const me = state?.staff.id ?? null
@@ -114,6 +116,8 @@ export function Home({ name, state, today, online, waiting, attention, needSignI
           <BigButton disabled={blocked} onClick={() => onGo('void')} icon={<Trash2 className="w-7 h-7" />} label="Void" hint={hint(undefined, 'Needs an open shift')} />
           <BigButton disabled={blocked} onClick={() => onGo('writeoff')} icon={<AlertTriangle className="w-7 h-7" />} label="Damaged sock" hint={hint('Failed patch or defect', 'Needs an open shift')} />
           <BigButton disabled={blocked} onClick={() => onGo('exchange')} icon={<Repeat className="w-7 h-7" />} label="Online exchange" hint={hint('Swap arranged by CS', 'Needs an open shift')} />
+          <BigButton disabled={blocked || handoverPending} onClick={() => onGo('restock')} icon={<PackagePlus className="w-7 h-7" />} label="Restock count"
+            hint={handoverPending ? 'Handover in progress' : hint(online ? 'Socks arrived: count into back' : 'Needs internet', 'Needs an open shift')} />
           <BigButton disabled={blocked} onClick={() => onGo('handover')} icon={<ArrowLeftRight className="w-7 h-7" />} label="Handover" hint={hint('Hand the shift to the next PT', 'Needs an open shift')} tone="go" />
           {shift ? (
             <BigButton disabled={notOnShift} onClick={() => onGo('end')} icon={<StopCircle className="w-7 h-7" />} label="End of day" hint={notOnShift ? 'Not on this shift' : 'Last shift: count and close'} tone="danger" />

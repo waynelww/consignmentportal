@@ -85,6 +85,13 @@ const MAP: Record<string, Mapper> = {
   NOT_RECOUNT: { status: 400, message: () => 'This round is not a recount.' },
   BAD_RECOUNT: { status: 400, message: () => 'Nothing needs a recount.' },
   BAD_SIDE: { status: 400, message: () => 'Unknown handover side.' },
+  // Restock count (cm_receive_incoming / cm_void_incoming).
+  BAD_SOURCE: { status: 400, message: () => 'Pick where the socks came from.' },
+  EVENT_NOT_FOUND: { status: 400, message: () => 'That event was not found. Pick it again or choose "Not sure".' },
+  INCOMING_EMPTY: { status: 400, message: () => 'Add the socks that arrived.' },
+  INCOMING_NOT_FOUND: { status: 404, message: () => 'Restock count not found.' },
+  // Admin only (the void is never a PT action), so it may name the figures.
+  INCOMING_BACK_SHORT: { status: 409, message: ([sku, have, need]) => `Cannot void: back stock for ${sku} holds ${have}, this restock added ${need}. Move or count the stock first.` },
 }
 
 export function cmDbError(message: string): { status: number; error: string } {
