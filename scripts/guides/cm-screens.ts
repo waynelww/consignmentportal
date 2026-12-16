@@ -437,6 +437,10 @@ async function topic8(browser: any, errors: string[], run: Run): Promise<void> {
   run.page = page
   await openLogin(page)
   await signIn(page, AMIRA)
+  // Open Sell once online so the phone has the sock list saved before going offline.
+  await openSell(page)
+  await named(page, '← Home').click().catch(async () => exactRe(page, /^← Home/).click())
+  await home(page)
   world.netDown = true
   await context.setOffline(true)
   await page.getByText('Offline', { exact: true }).first().waitFor()
@@ -466,10 +470,12 @@ async function topic8(browser: any, errors: string[], run: Run): Promise<void> {
   world.salesRefusals.push(NOT_ON_SHIFT_REFUSAL)
   world.netDown = false
   await context.setOffline(false)
-  await page.getByRole('button', { name: '2 need attention', exact: true }).waitFor()
-  await page.getByRole('button', { name: '2 need attention', exact: true }).click()
+  // The second sale is refused NOT_ON_SHIFT: the till parks it for the admin by itself.
+  await page.getByRole('button', { name: '1 need attention', exact: true }).waitFor()
+  await page.getByRole('button', { name: '1 need attention', exact: true }).click()
   await page.getByText('Waiting to sync').waitFor()
-  await run.shot('08-5', () => named(page, 'Remove'))
+  await page.getByText('Sent to the admin', { exact: true }).waitFor()
+  await run.shot('08-5', () => page.getByText('Sent to the admin', { exact: true }))
   await run.shot('08-6', () => named(page, 'Sync now'))
   await context.close()
 }

@@ -548,7 +548,7 @@
       "tap_path": "screens/08-sync-list/08-5-tap.png",
       "width": 780,
       "height": 1688,
-      "tap_target": "Remove button on the item",
+      "tap_target": "the 'Sent to the admin' heading",
       "tap_found": true
     },
     {
