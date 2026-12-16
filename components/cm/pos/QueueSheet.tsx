@@ -1,29 +1,25 @@
 'use client'
 
-// Everything this phone has not yet got onto the server. Nothing is dropped: an item the
-// server refuses stays here as "needs attention" with the reason, until it is retried.
+// Everything this phone has not yet got onto the server. Nothing is dropped, and a PT can
+// never delete an item (Vaernand): an item its shift can never take (the shift closed or was
+// wiped, or the PT / mode no longer fits) is sent to the admin, and leaves this phone only
+// once the server confirms it has the copy. Anything else the server refuses stays here as
+// "needs attention" with the reason, until it is retried.
 import { cn } from '@/lib/utils'
-import type { CmStaff, QueueItem } from '@/lib/cm/client-types'
-import { isNotOnShiftRefusal } from '@/lib/cm/errors'
-import { notOnShiftNotice, queuedStaffId } from '@/lib/cm/shift-role'
+import type { ParkedNote, QueueItem } from '@/lib/cm/client-types'
 import { Banner, Sheet, timeLabel } from './ui'
 
-export function QueueSheet({ queue, staff, online, needSignIn, onRetry, onRemove, onSyncNow, onClose }: {
+export function QueueSheet({ queue, parked, online, needSignIn, onRetry, onSyncNow, onClose }: {
   queue: QueueItem[]
-  staff: CmStaff[]
+  parked: ParkedNote[]
   online: boolean
   needSignIn: boolean
   onRetry: (id: string) => void
-  onRemove: (id: string) => void
   onSyncNow: () => void
   onClose: () => void
 }) {
   const waiting = queue.filter((q) => q.status === 'pending').length
   const attention = queue.length - waiting
-  const ptName = (q: QueueItem) => {
-    const id = queuedStaffId(q)
-    return staff.find((s) => s.id === id)?.name ?? 'a PT'
-  }
   return (
     <Sheet title="Waiting to sync" onClose={onClose}>
       <div className="space-y-3">
@@ -47,16 +43,10 @@ export function QueueSheet({ queue, staff, online, needSignIn, onRetry, onRemove
             <p className="text-sm text-gray-700">{q.summary}</p>
             {q.status === 'needs_attention' ? (
               <>
-                <p className="text-sm font-semibold text-red-700 mt-1">
-                  Needs attention: {isNotOnShiftRefusal(q.message) ? notOnShiftNotice(ptName(q)) : (q.message ?? 'The server refused this.')}
-                </p>
+                <p className="text-sm font-semibold text-red-700 mt-1">Needs attention: {q.message ?? 'The server refused this.'}</p>
                 <div className="mt-2 flex gap-2">
                   <button onClick={() => onRetry(q.id)} disabled={!online}
                     className="h-10 px-4 rounded-lg border border-gray-300 text-sm font-semibold disabled:opacity-40">Retry</button>
-                  {isNotOnShiftRefusal(q.message) && (
-                    <button onClick={() => onRemove(q.id)}
-                      className="h-10 px-4 rounded-lg border border-red-300 text-red-700 text-sm font-semibold">Remove</button>
-                  )}
                 </div>
               </>
             ) : (
@@ -64,6 +54,25 @@ export function QueueSheet({ queue, staff, online, needSignIn, onRetry, onRemove
             )}
           </div>
         ))}
+
+        {parked.length > 0 && (
+          <div className="pt-2 space-y-2">
+            <p className="text-sm font-semibold text-gray-900">Sent to the admin</p>
+            <p className="text-xs text-gray-500">
+              These could not go onto their shift (it had closed, or the PT was no longer on it). They are saved for the admin, who will add them to the right shift or sort them out. Nothing is lost.
+            </p>
+            {parked.map((n) => (
+              <div key={n.id} className="rounded-xl border border-gray-200 bg-gray-50 p-3">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-sm font-semibold text-gray-700">{KIND_LABEL[n.kind]}</span>
+                  <span className="text-xs text-gray-400 tabular-nums">Made {timeLabel(n.madeAt)}</span>
+                </div>
+                <p className="text-sm text-gray-600">{n.summary}</p>
+                <p className="text-xs text-gray-500 mt-1">With the admin since {timeLabel(n.parkedAt)}</p>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </Sheet>
   )

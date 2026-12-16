@@ -21,5 +21,5 @@ export function queuedStaffId(item: Pick<QueueItem, 'kind' | 'payload'>): string
 }
 
 export function notOnShiftNotice(ptName: string): string {
-  return `Rung up by ${ptName} after they left the shift. Remove it, or ask the shift owner to hand over to them and retry.`
+  return `Rung up by ${ptName} after they left the shift. It is sent to the admin to sort out. Nothing is lost.`
 }

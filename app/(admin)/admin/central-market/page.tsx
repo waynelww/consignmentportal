@@ -16,6 +16,8 @@ interface Overview {
   today: { business_day: string; sales_count: number; total: number; cash: number; card: number; qr: number; voided_count: number; card_voucher_count: number; card_voucher_total: number }
   below_par: { product_id: string; sku: string; name: string; display: number; par: number; need: number; back: number }[]
   flags_open: number
+  /** Parked sync items waiting for the admin (Parked sync tab). */
+  parked_open?: number
 }
 
 export default function CentralMarketOverviewPage() {
@@ -31,6 +33,17 @@ export default function CentralMarketOverviewPage() {
       <ErrorBanner message={error} />
 
       <TillLinkCard />
+
+      {data && (data.parked_open ?? 0) > 0 && (
+        <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          <AlertTriangle size={18} className="mt-0.5 shrink-0" />
+          <div>
+            <p className="font-medium">{data.parked_open} parked sync item{data.parked_open === 1 ? '' : 's'} need{data.parked_open === 1 ? 's' : ''} you.</p>
+            <p className="mt-1">A phone could not send {data.parked_open === 1 ? 'it' : 'them'} to {data.parked_open === 1 ? 'its' : 'their'} shift (it had closed, or the PT had left it).{' '}
+              <Link href="/admin/central-market/parked" className="font-semibold underline">Apply or discard</Link></p>
+          </div>
+        </div>
+      )}
 
       {data && !data.live && (
         <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">

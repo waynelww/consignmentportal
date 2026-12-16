@@ -3,6 +3,7 @@
 import type { PosDiscount } from '@/lib/pos/discounts'
 import type { PosProduct } from '@/lib/pos/catalog'
 import type { CashBreakdown } from './cash-count'
+import type { ParkCode } from './errors'
 
 export type CmPayment = 'cash' | 'card' | 'qr'
 export type CmScreen = 'home' | 'sell' | 'refill' | 'end' | 'start' | 'handover' | 'void' | 'result' | 'writeoff' | 'exchange' | 'restock'
@@ -165,7 +166,16 @@ export interface QueueItem {
   summary: string
   total?: number // sales: the total at the till, for the "today" figures
   payment?: CmPayment
+  /**
+   * Set once the server refused the item for good (its shift closed, or its PT / mode no
+   * longer fits): the next sync sends it to the admin's parked list instead of the shift.
+   * It stays on this phone until the server confirms the parked copy is saved.
+   */
+  park?: { code: ParkCode; message: string }
 }
+
+/** An item this phone handed to the admin (kept briefly so the Sync list can say so). No figures. */
+export interface ParkedNote { id: string; kind: QueueKind; summary: string; madeAt: number; parkedAt: number }
 
 export interface SaleRecord {
   client_id: string

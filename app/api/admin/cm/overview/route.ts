@@ -15,7 +15,7 @@ export async function GET(request: NextRequest) {
   const test = cmScope(request.nextUrl.searchParams)
   const today = cmBusinessDay()
   try {
-    const [settingsRes, shiftRes, zones, sales, flagsRes] = await Promise.all([
+    const [settingsRes, shiftRes, zones, sales, flagsRes, parkedRes] = await Promise.all([
       db.from('cm_settings').select('baseline_at').eq('id', 1).single(),
       db.from('cm_shifts')
         .select('id, opening_float, started_at, cm_staff!staff_id(name)')
@@ -32,6 +32,8 @@ export async function GET(request: NextRequest) {
           .order('sale_no')
           .range(from, to)),
       db.from('cm_flags').select('id', { count: 'exact', head: true }).is('resolved_at', null).eq('is_test', test),
+      // Parked sync items waiting for the admin. A missing table (migration not applied) reads as 0.
+      db.from('cm_parked_items').select('id', { count: 'exact', head: true }).eq('status', 'parked').eq('is_test', test),
     ])
     if (settingsRes.error) return dbError(settingsRes.error)
     if (shiftRes.error) return dbError(shiftRes.error)
@@ -86,6 +88,7 @@ export async function GET(request: NextRequest) {
       },
       below_par: belowPar,
       flags_open: flagsRes.count ?? 0,
+      parked_open: parkedRes.error ? 0 : parkedRes.count ?? 0,
     })
   } catch (e) {
     return dbError({ message: e instanceof Error ? e.message : String(e) })
