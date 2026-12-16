@@ -411,6 +411,8 @@ export async function installTillMocks(context: ContextLike, world: TillWorld, d
     if (method === 'POST' && (path === '/api/cm/refills' || path === '/api/cm/writeoffs' || path === '/api/cm/exchanges')) {
       return json(route, { ok: true, id: `test-${path.split('/').pop()}-1` })
     }
+    // A dead sync item handed to the admin (parked). Only the parked id comes back.
+    if (method === 'POST' && path === '/api/cm/parked') return json(route, { id: 'test-parked-1', duplicate: false })
     // Restock count: the event list and the save. No stock figure is sent back.
     if (method === 'GET' && path === '/api/cm/incoming/events') return json(route, { events: TEST_EVENTS })
     if (method === 'POST' && path === '/api/cm/incoming') {
