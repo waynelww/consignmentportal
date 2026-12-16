@@ -48,6 +48,7 @@ const TABS = [
   { label: 'Write-offs', href: '/admin/central-market/writeoffs' },
   { label: 'Exchanges', href: '/admin/central-market/exchanges' },
   { label: 'Restock counts', href: '/admin/central-market/restock' },
+  { label: 'Parked sync', href: '/admin/central-market/parked' },
   { label: 'Settings', href: '/admin/central-market/settings' },
   { label: 'Test activity', href: '/admin/central-market/test-activity' },
 ]

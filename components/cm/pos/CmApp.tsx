@@ -310,11 +310,10 @@ export function CmApp({ handoverToken }: { handoverToken?: string } = {}) {
         {queueOpen && (
           <QueueSheet
             queue={s.queue}
-            staff={s.staffList}
+            parked={s.parked}
             online={s.online}
             needSignIn={s.needSignIn}
             onRetry={(id) => { void s.retryItem(id) }}
-            onRemove={(id) => { void s.removeItem(id) }}
             onSyncNow={() => { void s.syncNow() }}
             onClose={() => setQueueOpen(false)}
           />

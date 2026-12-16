@@ -1097,7 +1097,7 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   event POS UI and imports only pure helpers (`lib/pos/catalog.ts`,
   `lib/pos/discounts.ts`, `lib/shopify/catalogue-source.ts`).
 - **Where it lives:** admin sidebar "Central Market" (`/admin/central-market`:
-  Overview, Shifts, Variance, Stock, Write-offs, Exchanges, Restock counts, Settings); PT POS at the public route `/cm`
+  Overview, Shifts, Variance, Stock, Write-offs, Exchanges, Restock counts, Parked sync, Settings); PT POS at the public route `/cm`
   (PIN login, `proxy.ts` public path). PT APIs: `/api/cm/*`. The device cookie
   `xcms_cm` holds up to **3 signed-in PTs** (`lib/cm/session.ts`); each PT's
   entry is tied to their PIN, so an admin PIN reset signs them out everywhere.
@@ -1190,9 +1190,10 @@ bonuses and products-sold never read CM data, and CM never reads event data.
     longer on the shift. Signing back in works, but Home says "This is <owner>'s shift. You
     are not on it…" and greys out Sell, Refill, Void, Damaged sock, Online exchange, Handover
     and End of day ("Not on this shift"); Sync list and Log out stay. A queued item refused
-    with `NOT_ON_SHIFT` shows "Rung up by <PT> after they left the shift…" with Retry and
-    Remove (removing a sale also drops it from that phone's sale list). Never resent
-    automatically. To work again the PT takes the shift back through a handover.
+    with `NOT_ON_SHIFT` is **parked for the admin** (see Offline → Parked sync items):
+    "Rung up by <PT> after they left the shift. It is sent to the admin to sort out. Nothing
+    is lost." PTs have no Remove button. To work again the PT takes the shift back through a
+    handover.
   - The outgoing PT sees the closing result (variance and cash) after it completes, as they
     always have. If they chose **Log out**, they are signed out after that result screen.
   - A **helper** leaves with **Log out** and no count (`cm_leave_shift`). The owner cannot log
@@ -1269,7 +1270,8 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   **Test activity** tab (`?scope=test`) shows test shifts, sales, counts and
   variance, with an orange "TEST DATA — not real" banner.
 - **Reset test data:** Test activity → "Reset test data" (asks for confirmation).
-  It calls `cm_test_reset()`: deletes every test shift, sale, refill, flag and restock count (with its photo), and
+  It calls `cm_test_reset()`: deletes every test shift, sale, refill, flag, restock count (with its photo)
+  and parked test sync item (with its photo), and
   re-copies `cm_stock_zones` into the sandbox. Real data is not touched. The route
   is `POST /api/admin/cm/test/reset` with `{"confirm":"RESET TEST DATA"}`.
 - **Scenario tests (run on a fresh database after the migration):**
@@ -1293,6 +1295,50 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   (Settings → Flags).
 - Starting a shift and the handover need a connection. Both PTs must be signed in
   on the device (their PIN sessions), so the handover can't be queued without them.
+
+### Parked sync items (dead queue items go to the admin)
+
+- **Why:** a queued item whose shift has closed (or was wiped by Reset test data), whose
+  PT left the shift, or whose mode no longer matches can never send. It used to sit in the
+  Sync list with only Retry and "1 need attention" forever. Decision (Vaernand): PTs must
+  **never** delete a sync item themselves, since they would remove real sales or stock
+  changes just to clear the badge. Dead items go to the admin.
+- **Which refusals park:** exactly `NO_OPEN_SHIFT`, `NOT_ON_SHIFT` and `MODE_MISMATCH`
+  (409 with the exact message; one helper `parkableRefusal` in `lib/cm/errors.ts`). Any other
+  refusal still shows Retry as before.
+- **Phone side (`lib/cm/sync.ts`):** the item is first marked `park` in IndexedDB, then
+  POSTed to `/api/cm/parked` (needs a signed-in PT on the device). It only leaves the phone
+  after the server answers with the parked row's id. Offline, signed out or a 5xx keep it
+  queued and marked, and it parks on the next sync. If the server says it is still sendable
+  (`STILL_SENDABLE`, e.g. the shift reopened), the mark is cleared and it shows Retry. The
+  Sync list shows "Sent to the admin · Nothing is lost." for items parked in the last 24h
+  (kept on the device only). PTs see no stock numbers, profit or costs there.
+- **Server:** table `cm_parked_items` (service role only, RLS on). `cm_park_item(...)` is
+  idempotent on `client_id`, refuses items that could still send, and sets `is_test` from
+  the original shift (or the PT if the shift was wiped). A write-off, exchange or incoming
+  photo is stored at the path the original record would have used, and the payload keeps
+  `photo_path` instead of the image bytes.
+- **Admin (Central Market → Parked sync, `/admin/central-market/parked`):** each item
+  shows the PT, why it was refused, the original shift, device, the lines and the photo.
+  Overview shows an amber banner when any are waiting. CSV export at
+  `GET /api/admin/cm/parked?format=csv`.
+  - **Apply to open shift** (refill, write-off, exchange, void, incoming): `cm_resolve_parked`
+    re-runs the action on the **currently open shift of the same mode** (test items only on a
+    test shift, never real stock) through the normal `cm_` function, with the original
+    `client_id` and PT, in one transaction. Ledger rows are stamped `created_by` = the admin
+    and their reason is prefixed "Parked item applied:". A void applies only if its sale
+    belongs to the open shift. Refused with no open shift.
+  - **Sales and end-of-shift counts cannot be applied** (the cash is already in the drawer
+    and the shift is closed): Discard only, with a note.
+  - **Discard** needs a note with at least 3 letters. Nothing is deleted; the row stays with
+    status `discarded`, who and when.
+  - Either action is refused if the item is already resolved.
+- **Migration:** `supabase/migrations/20261222_cm_parked_items.sql` (**not applied yet**;
+  apply with the operator's OK before deploying this code). It also redefines
+  `cm_open_shift_of` (a transaction-local `xcms.cm_parked_apply` setting, set only inside
+  `cm_resolve_parked`, skips the member and mode checks) and `cm_test_reset`.
+- **Tests:** `npx tsx scripts/test-cm.ts` covers which refusals park, the messages, the
+  apply and discard rules, and that the phone lets go only after a confirmed park.
 
 ### Damaged-sock write-offs and online exchanges
 

@@ -19,9 +19,33 @@ export function isNotOnShiftRefusal(message: string | undefined): boolean {
   return message === NOT_ON_SHIFT_MESSAGE
 }
 
+/** Shown when the shift an item was made in is no longer open (closed, or wiped by Reset test data). */
+export const NO_OPEN_SHIFT_MESSAGE = 'There is no open shift for you. Start or resume your shift first.'
+/** Shown when the shift and the PT are in different modes (real / test). */
+export const MODE_MISMATCH_MESSAGE = 'That shift belongs to the other mode (real or test). Sign in as a PT in the same mode.'
+
+/** The refusals a queued item can never get past: its shift is gone, or its PT / mode no longer fits it. */
+export type ParkCode = 'NO_OPEN_SHIFT' | 'NOT_ON_SHIFT' | 'MODE_MISMATCH'
+
+/**
+ * The one test for "this queued item can never be sent": the server refused it with
+ * NO_OPEN_SHIFT, NOT_ON_SHIFT or MODE_MISMATCH. Such an item is parked for the admin
+ * (never deleted by a PT, never retried forever). Null for any other answer.
+ */
+export function parkableRefusal(status: number, message: string | undefined): ParkCode | null {
+  if (status !== 409 || !message) return null
+  if (message === NO_OPEN_SHIFT_MESSAGE) return 'NO_OPEN_SHIFT'
+  if (message === NOT_ON_SHIFT_MESSAGE) return 'NOT_ON_SHIFT'
+  if (message === MODE_MISMATCH_MESSAGE) return 'MODE_MISMATCH'
+  return null
+}
+
+/** cm_park_item refused: the item's shift is open with its PT on it, so it must sync normally. */
+export const STILL_SENDABLE_MESSAGE = 'This item can still be sent to its shift. Sync again.'
+
 const MAP: Record<string, Mapper> = {
   NOT_LIVE: { status: 409, message: () => 'Central Market is not live yet: the go-live opening count has not been confirmed.' },
-  NO_OPEN_SHIFT: { status: 409, message: () => 'There is no open shift for you. Start or resume your shift first.' },
+  NO_OPEN_SHIFT: { status: 409, message: () => NO_OPEN_SHIFT_MESSAGE },
   SHIFT_OPEN: { status: 409, message: () => 'Another shift is still open. Its PT must end it first.' },
   FLOAT_REQUIRED: { status: 400, message: () => 'Enter the opening float.' },
   HANDOVER_MISSING: { status: 409, message: () => 'No previous handover count was found.' },
@@ -70,7 +94,7 @@ const MAP: Record<string, Mapper> = {
   EXCHANGE_EMPTY: { status: 400, message: () => 'Add the pairs returned and the pairs given.' },
   EXCHANGE_UNEVEN: { status: 400, message: () => 'Pairs given must equal pairs returned.' },
   EXCHANGE_SAME_SKU: { status: 400, message: () => 'Give a different colour or length, not the same SKU.' },
-  MODE_MISMATCH: { status: 409, message: () => 'That shift belongs to the other mode (real or test). Sign in as a PT in the same mode.' },
+  MODE_MISMATCH: { status: 409, message: () => MODE_MISMATCH_MESSAGE },
   // QR + spot-check handover. PT-safe: no stock figures, and no hint of which SKU was picked.
   HANDOVER_PENDING: { status: 409, message: () => HANDOVER_PENDING_MESSAGE },
   HANDOVER_NOT_FOUND: { status: 404, message: () => 'That handover code was not found. Check the code, or ask the outgoing PT to show it again.' },
@@ -90,6 +114,19 @@ const MAP: Record<string, Mapper> = {
   EVENT_NOT_FOUND: { status: 400, message: () => 'That event was not found. Pick it again or choose "Not sure".' },
   INCOMING_EMPTY: { status: 400, message: () => 'Add the socks that arrived.' },
   INCOMING_NOT_FOUND: { status: 404, message: () => 'Restock count not found.' },
+  // Parked sync items (cm_park_item: PT phone; cm_resolve_parked: admin only).
+  STILL_SENDABLE: { status: 409, message: () => STILL_SENDABLE_MESSAGE },
+  PARKED_BAD_KIND: { status: 400, message: () => 'That item cannot be parked.' },
+  PARKED_BAD_ACTION: { status: 400, message: () => 'Choose Apply or Discard.' },
+  PARKED_NOT_FOUND: { status: 404, message: () => 'Parked item not found.' },
+  PARKED_RESOLVED: { status: 409, message: ([status]) => `This item was already ${status ?? 'resolved'}.` },
+  PARKED_NOTE_REQUIRED: { status: 400, message: () => 'Write a note (at least 3 letters) saying why it is discarded.' },
+  PARKED_NOT_APPLICABLE: { status: 409, message: ([kind]) => (kind === 'sale'
+    ? 'A sale cannot be applied: its money belongs to the shift that closed. Discard it with a note (for example "cash already in drawer, recorded in shift note").'
+    : 'An end-of-shift count cannot be applied to another shift. Discard it with a note.') },
+  PARKED_NO_STAFF: { status: 409, message: () => 'The PT who made this item no longer exists. Discard it with a note, or adjust the stock by hand.' },
+  PARKED_NO_SHIFT: { status: 409, message: ([mode]) => `No ${mode === 'test' ? 'test' : 'real'} shift is open right now. Apply it while a shift is open.` },
+  PARKED_VOID_CLOSED: { status: 409, message: () => 'The sale this void is for belongs to a shift that has closed. Discard it with a note, and use a stock adjustment if the pairs came back.' },
   // Admin only (the void is never a PT action), so it may name the figures.
   INCOMING_BACK_SHORT: { status: 409, message: ([sku, have, need]) => `Cannot void: back stock for ${sku} holds ${have}, this restock added ${need}. Move or count the stock first.` },
 }

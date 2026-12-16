@@ -53,11 +53,12 @@ export const queueDelete = (id: string) => del('queue', id).then(() => undefined
 
 // ── Cache (catalogue, session state, staff tiles, last shift result) ───────
 type CacheRow<T> = { key: string; value: T }
-export const cacheGet = async <T>(key: 'me' | 'state' | 'catalog' | 'staff' | 'lastResult'): Promise<T | undefined> => {
+type CacheKey = 'me' | 'state' | 'catalog' | 'staff' | 'lastResult' | 'parked'
+export const cacheGet = async <T>(key: CacheKey): Promise<T | undefined> => {
   const row = await getOne<CacheRow<T>>('cache', key)
   return row?.value
 }
-export const cachePut = (key: 'me' | 'state' | 'catalog' | 'staff' | 'lastResult', value: unknown) =>
+export const cachePut = (key: CacheKey, value: unknown) =>
   put('cache', { key, value }).then(() => undefined)
 
 export type CachedValues = { me: CmStaff | null; state: CmState; catalog: CmCatalog; staff: CmStaff[]; lastResult: LastResult }

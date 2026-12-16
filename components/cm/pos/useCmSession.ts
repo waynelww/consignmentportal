@@ -7,11 +7,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { NET_EVENT, cmCall } from '@/lib/cm/client-api'
 import { cachePut, cacheGet, photoAll, photoPut, queueAll, salesAll, salesDelete, salesPut, type CachedValues } from '@/lib/cm/offline-queue'
-import { applySuccess, enqueue, flushQueue, newId, removeQueued, requeue, sendItem, QUEUE_EVENT, type FlushResult } from '@/lib/cm/sync'
+import { applySuccess, enqueue, flushQueue, newId, parkedNotes, requeue, sendItem, QUEUE_EVENT, type FlushResult } from '@/lib/cm/sync'
 import { formatRm, fromSen, toSen } from '@/lib/cm/money'
 import type { CashBreakdown } from '@/lib/cm/cash-count'
 import type {
-  CmCartLine, CmCatalog, CmPayment, CmStaff, CmState, EndPayload, LastResult, QueueItem, QueueKind,
+  CmCartLine, CmCatalog, CmPayment, CmStaff, CmState, EndPayload, LastResult, ParkedNote, QueueItem, QueueKind,
   QueuePayload, RefillPayload, SalePayload, SaleRecord, VoidPayload, WriteoffPayload, ExchangePayload,
 } from '@/lib/cm/client-types'
 
@@ -33,6 +33,8 @@ export function useCmSession() {
   const [catalog, setCatalog] = useState<CmCatalog | null>(null)
   const [staffList, setStaffList] = useState<CmStaff[]>([])
   const [queue, setQueue] = useState<QueueItem[]>([])
+  // Items this phone handed to the admin (parked) in the last day: for the Sync list note.
+  const [parked, setParked] = useState<ParkedNote[]>([])
   const [sales, setSales] = useState<SaleRecord[]>([])
   const [lastResult, setLastResult] = useState<LastResult | null>(null)
   const [photos, setPhotos] = useState<Record<string, string>>({})
@@ -41,7 +43,10 @@ export function useCmSession() {
 
   const setNet = useCallback((up: boolean) => { netRef.current = up; setNetUp(up) }, [])
   // Storage can be unavailable: a failed read keeps what is on screen rather than crashing.
-  const refreshQueue = useCallback(async () => { try { setQueue(await queueAll()) } catch { /* keep last */ } }, [])
+  const refreshQueue = useCallback(async () => {
+    try { setQueue(await queueAll()) } catch { /* keep last */ }
+    try { setParked(await parkedNotes()) } catch { /* keep last */ }
+  }, [])
   const refreshSales = useCallback(async () => { try { setSales(await salesAll()) } catch { /* keep last */ } }, [])
 
   const refreshStaff = useCallback(async (): Promise<boolean> => {
@@ -410,12 +415,6 @@ export function useCmSession() {
     await syncNow()
   }, [syncNow])
 
-  const removeItem = useCallback(async (id: string) => {
-    await removeQueued(id)
-    await refreshQueue()
-    await refreshSales()
-  }, [refreshQueue, refreshSales])
-
   const dismissLastResult = useCallback(async () => {
     setLastResult(null)
     await cachePut('lastResult', null)
@@ -446,10 +445,10 @@ export function useCmSession() {
   const attention = queue.filter((q) => q.status === 'needs_attention').length
 
   return {
-    booted, online: netUp, me, state, catalog, staffList, queue, sales, lastResult, photos, needSignIn,
+    booted, online: netUp, me, state, catalog, staffList, queue, parked, sales, lastResult, photos, needSignIn,
     today, openShift: state?.open_shift ?? null, waiting, attention,
     signIn, signOut, logoutPt, refreshStaff, recordSale, submitRefill, submitVoid, submitWriteoff, submitExchange, submitEnd, startShift, refreshState,
-    retryItem, removeItem, dismissLastResult, syncNow, syncFull,
+    retryItem, dismissLastResult, syncNow, syncFull,
   }
 }
 

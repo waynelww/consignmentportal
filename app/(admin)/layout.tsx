@@ -157,6 +157,7 @@ function getPageTitle(pathname: string): string {
   const map: Record<string, string> = {
     '/admin/central-market/writeoffs': 'Central Market · Write-offs',
     '/admin/central-market/exchanges': 'Central Market · Exchanges',
+    '/admin/central-market/parked': 'Central Market · Parked sync',
     '/admin/notifications': 'Notifications',
     '/admin/dashboard': 'Dashboard',
     '/admin/stores': 'Stores',

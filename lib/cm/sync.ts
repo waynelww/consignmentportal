@@ -4,15 +4,22 @@
 //     (a 5xx that keeps failing for MAX_RETRIES attempts is moved to needs_attention)
 //   - 409 HANDOVER_PENDING: a handover is open on the shift. Stop and keep the item pending,
 //     with no attempt counted. It is never moved to needs_attention for this reason.
+//   - 409 NO_OPEN_SHIFT / NOT_ON_SHIFT / MODE_MISMATCH: it can never reach its shift. It is
+//     PARKED: sent to the admin's parked list (/api/cm/parked). It leaves this phone only
+//     after the server confirms the parked copy is saved; until then it stays in the queue.
 //   - any other 4xx: the server refused it. Mark it needs_attention with the message and
 //     keep going. It is never silently dropped.
+// A PT never deletes a sync item (Vaernand): dead items go to the admin, who applies or
+// discards them (Central Market → Parked sync).
 import { cmCall } from './client-api'
-import { isHandoverPendingRefusal } from './errors'
-import { cachePut, queueAll, queueDelete, queuePut, salesAll, salesDelete, salesPut } from './offline-queue'
-import type { CmPayment, EndPayload, EndResponse, ExchangePayload, LastResult, QueueItem, QueueKind, QueuePayload, RefillPayload, SalePayload, VoidPayload, WriteoffPayload } from './client-types'
+import { isHandoverPendingRefusal, parkableRefusal, STILL_SENDABLE_MESSAGE, type ParkCode } from './errors'
+import { cacheGet, cachePut, queueAll, queueDelete, queuePut, salesAll, salesDelete, salesPut } from './offline-queue'
+import type { CmPayment, EndPayload, EndResponse, ExchangePayload, LastResult, ParkedNote, QueueItem, QueueKind, QueuePayload, RefillPayload, SalePayload, VoidPayload, WriteoffPayload } from './client-types'
 
 export const QUEUE_EVENT = 'cm:queue'
 const MAX_RETRIES = 8
+/** How long this phone remembers what it handed to the admin (for the Sync list note). */
+const PARKED_NOTE_MS = 24 * 60 * 60 * 1000
 
 export function notifyQueue() {
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(QUEUE_EVENT))
@@ -62,12 +69,14 @@ export async function enqueue(
 type SendOutcome =
   | { ok: true; data: Record<string, unknown> }
   | { ok: false; reason: 'network' | 'signin' | 'retry' | 'paused' | 'refused'; message: string }
+  | { ok: false; reason: 'park'; code: ParkCode; message: string }
 
 /** How a server refusal (not a network failure) is handled. Pure, so it is tested. */
-export function refusalKind(status: number, message: string): 'signin' | 'paused' | 'retry' | 'refused' {
+export function refusalKind(status: number, message: string): 'signin' | 'paused' | 'retry' | 'park' | 'refused' {
   if (status === 401) return 'signin'
   if (isHandoverPendingRefusal(status, message)) return 'paused'
   if (status === 408 || status === 429 || status >= 500) return 'retry'
+  if (parkableRefusal(status, message)) return 'park'
   return 'refused'
 }
 
@@ -100,7 +109,64 @@ export async function sendItem(kind: QueueKind, payload: QueuePayload, timeoutMs
   if (why === 'signin') return { ok: false, reason: 'signin', message: 'Sign in again to send this.' }
   if (why === 'paused') return { ok: false, reason: 'paused', message: 'Waiting for the handover on this shift to finish. It sends after that.' }
   if (why === 'retry') return { ok: false, reason: 'retry', message: r.error }
+  if (why === 'park') return { ok: false, reason: 'park', code: parkableRefusal(r.status, r.error) as ParkCode, message: r.error }
   return { ok: false, reason: 'refused', message: r.error }
+}
+
+/** The shift a queued item was made in (null for none). */
+function itemShiftId(item: QueueItem): string | null {
+  const id = (item.payload as { shift_id?: unknown }).shift_id
+  return typeof id === 'string' ? id : item.shiftId
+}
+
+/** The PT a queued item was made by. */
+function itemStaffId(item: QueueItem): string | null {
+  const p = item.payload as { staff_id?: unknown; outgoing_staff_id?: unknown }
+  const id = item.kind === 'end_shift' ? p.outgoing_staff_id : p.staff_id
+  return typeof id === 'string' ? id : null
+}
+
+/**
+ * Hand one dead item to the admin's parked list. The answer carries only the parked id.
+ * 'saved' means the server has the parked copy, so the phone may let go of the item.
+ */
+export async function parkItem(item: QueueItem, park: NonNullable<QueueItem['park']>): Promise<
+  { ok: true } | { ok: false; reason: 'network' | 'signin' | 'retry' | 'sendable' | 'refused'; message: string }
+> {
+  const r = await cmCall<{ id: string }>('/api/cm/parked', {
+    method: 'POST',
+    body: {
+      client_id: item.id,
+      kind: item.kind,
+      payload: item.payload,
+      summary: item.summary,
+      staff_id: itemStaffId(item),
+      shift_id: itemShiftId(item),
+      refusal_code: park.code,
+      refusal_message: park.message,
+      made_at: item.createdAt,
+    },
+  })
+  if (r.ok && typeof r.data?.id === 'string') return { ok: true }
+  if (r.ok) return { ok: false, reason: 'retry', message: 'The server did not confirm the parked copy.' }
+  if (r.network) return { ok: false, reason: 'network', message: r.error }
+  if (r.status === 401) return { ok: false, reason: 'signin', message: 'Sign in again to send this.' }
+  if (r.status === 408 || r.status === 429 || r.status >= 500) return { ok: false, reason: 'retry', message: r.error }
+  if (r.status === 409 && r.error === STILL_SENDABLE_MESSAGE) return { ok: false, reason: 'sendable', message: r.error }
+  return { ok: false, reason: 'refused', message: r.error }
+}
+
+/** The items this phone handed to the admin in the last day (newest first). */
+export async function parkedNotes(): Promise<ParkedNote[]> {
+  const list = (await cacheGet<ParkedNote[]>('parked').catch(() => undefined)) ?? []
+  const since = Date.now() - PARKED_NOTE_MS
+  return list.filter((n) => n.parkedAt >= since).sort((a, b) => b.parkedAt - a.parkedAt)
+}
+
+async function rememberParked(item: QueueItem) {
+  const kept = (await parkedNotes()).filter((n) => n.id !== item.id)
+  const note: ParkedNote = { id: item.id, kind: item.kind, summary: item.summary, madeAt: item.createdAt, parkedAt: Date.now() }
+  await cachePut('parked', [note, ...kept].slice(0, 50)).catch(() => undefined)
 }
 
 /** Local bookkeeping after the server accepted an item (direct or from the queue). */
@@ -144,6 +210,14 @@ async function runFlush(): Promise<{ result: FlushResult; synced: number }> {
     const item = (await queueAll()).find((i) => i.status === 'pending')
     if (!item) return { result: 'done', synced }
 
+    // Its shift refused it for good: hand it to the admin instead of resending it.
+    if (item.park) {
+      const step = await parkOne(item, item.park)
+      if (step === 'next') { synced += 1; continue }
+      if (step === 'continue') continue
+      return { result: step, synced }
+    }
+
     const out = await sendItem(item.kind, item.payload)
     if (out.ok) {
       await applySuccess(item.kind, item.payload, out.data)
@@ -154,6 +228,16 @@ async function runFlush(): Promise<{ result: FlushResult; synced: number }> {
     }
     if (out.reason === 'network') return { result: 'network', synced }
     if (out.reason === 'signin') return { result: 'signin', synced }
+    if (out.reason === 'park') {
+      // Remember why first, so a lost connection mid-park still parks it next time.
+      const park = { code: out.code, message: out.message }
+      await queuePut({ ...item, park, message: parkingMessage(park.code) })
+      notifyQueue()
+      const step = await parkOne({ ...item, park }, park)
+      if (step === 'next') { synced += 1; continue }
+      if (step === 'continue') continue
+      return { result: step, synced }
+    }
     if (out.reason === 'paused') {
       // Not a failure: no attempt is counted, the item stays pending and goes first next time.
       await queuePut({ ...item, message: out.message })
@@ -177,24 +261,61 @@ async function runFlush(): Promise<{ result: FlushResult; synced: number }> {
   }
 }
 
-/** Retry one refused item after the cause is fixed. It goes back in line. */
-export async function requeue(id: string) {
-  const item = (await queueAll()).find((i) => i.id === id)
-  if (!item) return
-  await queuePut({ ...item, status: 'pending', message: undefined, attempts: 0 })
-  notifyQueue()
+/** Shown on an item while it is on its way to the admin. No figures. */
+export function parkingMessage(code: ParkCode): string {
+  const why = code === 'NO_OPEN_SHIFT' ? 'Its shift has closed, so it cannot be added to it.'
+    : code === 'NOT_ON_SHIFT' ? 'It was made by a PT who is no longer on the shift.'
+    : 'It was made in the other mode (real or test).'
+  return `${why} Sending it to the admin to sort out.`
 }
 
 /**
- * Remove one item the server refused, on the PT's say-so (e.g. a sale rung up after the PT
- * left the shift). Only items that need attention can be removed; a removed sale is also
- * dropped from this phone's sale list. Nothing is ever removed automatically.
+ * Park one item. 'next' = the server saved the parked copy and the phone let go of it;
+ * 'continue' = it stays on the phone (needs attention) and the loop goes on;
+ * otherwise the loop stops with that result and the item stays pending.
  */
-export async function removeQueued(id: string): Promise<boolean> {
-  const item = (await queueAll()).find((i) => i.id === id)
-  if (!item || item.status !== 'needs_attention') return false
-  await queueDelete(id)
-  if (item.kind === 'sale') await salesDelete(item.payload.client_id)
+async function parkOne(item: QueueItem, park: NonNullable<QueueItem['park']>): Promise<'next' | 'continue' | FlushResult> {
+  const out = await parkItem(item, park)
+  if (out.ok) {
+    await rememberParked(item)
+    await queueDelete(item.id)
+    // The sale is with the admin now, not on any shift: it leaves this phone's void list.
+    if (item.kind === 'sale') await salesDelete(item.payload.client_id).catch(() => undefined)
+    notifyQueue()
+    return 'next'
+  }
+  if (out.reason === 'network') return 'network'
+  if (out.reason === 'signin') return 'signin'
+  if (out.reason === 'retry') {
+    const attempts = item.attempts + 1
+    if (attempts < MAX_RETRIES) {
+      await queuePut({ ...item, park, attempts, message: parkingMessage(park.code) })
+      notifyQueue()
+      return 'retry'
+    }
+    await queuePut({ ...item, park, attempts, status: 'needs_attention', message: `Could not send it to the admin yet. ${out.message}` })
+    notifyQueue()
+    return 'continue'
+  }
+  if (out.reason === 'sendable') {
+    // The server says its shift can still take it: drop the park mark, keep it for Retry.
+    await queuePut({ ...item, park: undefined, attempts: item.attempts + 1, status: 'needs_attention', message: out.message })
+    notifyQueue()
+    return 'continue'
+  }
+  await queuePut({ ...item, park, attempts: item.attempts + 1, status: 'needs_attention', message: `Could not send it to the admin. ${out.message}` })
   notifyQueue()
-  return true
+  return 'continue'
+}
+
+/**
+ * Retry one item that needs attention. It goes back in line; an item already marked for the
+ * admin keeps that mark, so Retry sends it to the admin again (never back to a closed shift).
+ * There is no "remove": a PT never deletes a sync item.
+ */
+export async function requeue(id: string) {
+  const item = (await queueAll()).find((i) => i.id === id)
+  if (!item) return
+  await queuePut({ ...item, status: 'pending', message: item.park ? parkingMessage(item.park.code) : undefined, attempts: 0 })
+  notifyQueue()
 }

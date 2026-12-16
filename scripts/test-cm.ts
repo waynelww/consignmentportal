@@ -5,7 +5,10 @@ import assert from 'node:assert/strict'
 import { classifyVariances, tallySummary } from '../lib/cm/variance'
 import { priceCart } from '../lib/cm/pricing'
 import { buildPosProducts, type RawProduct } from '../lib/pos/catalog'
-import { cmDbError, isNotOnShiftRefusal } from '../lib/cm/errors'
+import { cmDbError, isNotOnShiftRefusal, parkableRefusal, STILL_SENDABLE_MESSAGE } from '../lib/cm/errors'
+import { canApplyParked, deviceLabel, discardNoteOk, parkedProductIds } from '../lib/cm/parked'
+import { parkItem, parkingMessage, refusalKind, sendItem } from '../lib/cm/sync'
+import type { QueueItem, RefillPayload } from '../lib/cm/client-types'
 import { shiftRole, queuedStaffId, notOnShiftNotice } from '../lib/cm/shift-role'
 import { isCmEligible } from '../lib/cm/eligibility'
 import { toCsv } from '../lib/cm/csv'
@@ -337,8 +340,97 @@ const tiles = buildPosProducts([
   assert.ok(!isNotOnShiftRefusal(undefined))
   assert.equal(queuedStaffId({ kind: 'sale', payload: { staff_id: 'left' } as never }), 'left')
   assert.equal(queuedStaffId({ kind: 'end_shift', payload: { outgoing_staff_id: 'owner' } as never }), 'owner')
-  assert.equal(notOnShiftNotice('Test PT'), 'Rung up by Test PT after they left the shift. Remove it, or ask the shift owner to hand over to them and retry.')
+  assert.equal(notOnShiftNotice('Test PT'), 'Rung up by Test PT after they left the shift. It is sent to the admin to sort out. Nothing is lost.')
+  assert.ok(!/remove/i.test(notOnShiftNotice('X')), 'a PT is never told to remove an item')
   ok('not on shift: role, Sync list recognition and notice')
 }
 
-console.log(`\n${passed} CM checks passed`)
+// ── Parked sync items (dead queue items go to the admin; a PT never deletes one) ──
+{
+  const noShift = cmDbError('CM:NO_OPEN_SHIFT:')
+  const notOn = cmDbError('CM:NOT_ON_SHIFT:')
+  const mode = cmDbError('CM:MODE_MISMATCH:')
+  assert.equal(parkableRefusal(noShift.status, noShift.error), 'NO_OPEN_SHIFT')
+  assert.equal(parkableRefusal(notOn.status, notOn.error), 'NOT_ON_SHIFT')
+  assert.equal(parkableRefusal(mode.status, mode.error), 'MODE_MISMATCH')
+  for (const code of ['HANDOVER_PENDING', 'SHORT_BACK', 'ALREADY_VOIDED', 'NOT_LIVE', 'RECOUNT_MISMATCH']) {
+    const m = cmDbError(`CM:${code}:`)
+    assert.equal(parkableRefusal(m.status, m.error), null, `${code} is not parked`)
+  }
+  assert.equal(parkableRefusal(400, noShift.error), null, 'only a 409 is parked')
+  assert.equal(parkableRefusal(409, undefined), null)
+  assert.equal(refusalKind(noShift.status, noShift.error), 'park')
+  assert.equal(refusalKind(401, noShift.error), 'signin', 'sign-in still comes first')
+  assert.equal(refusalKind(503, noShift.error), 'retry')
+  assert.equal(cmDbError('CM:STILL_SENDABLE:').error, STILL_SENDABLE_MESSAGE)
+  for (const c of ['NO_OPEN_SHIFT', 'NOT_ON_SHIFT', 'MODE_MISMATCH'] as const) {
+    assert.ok(!/\d/.test(parkingMessage(c)), 'the PT message carries no figures')
+  }
+
+  assert.deepEqual(['refill', 'writeoff', 'exchange', 'void', 'incoming'].map(canApplyParked), [true, true, true, true, true])
+  assert.equal(canApplyParked('sale'), false, 'a sale is never applied: its money belongs to the closed shift')
+  assert.equal(canApplyParked('end_shift'), false)
+  assert.equal(discardNoteOk('ok'), false)
+  assert.equal(discardNoteOk('1 2 3 4 !!'), false, 'digits and marks are not letters')
+  assert.equal(discardNoteOk(' dup '), true)
+  assert.equal(discardNoteOk('cash already in drawer, recorded in shift note'), true)
+  assert.deepEqual(parkedProductIds({ items: [{ product_id: 'a', qty: 1 }, { product_id: 'b', qty: 2 }] }).sort(), ['a', 'b'])
+  assert.deepEqual(parkedProductIds({ product_id: 'w', qty: 1 }), ['w'])
+  assert.deepEqual(parkedProductIds({ returned: [{ product_id: 'r' }], given: [{ product_id: 'g' }, { product_id: 'r' }] }).sort(), ['g', 'r'])
+  assert.deepEqual(parkedProductIds(null), [])
+  assert.equal(deviceLabel('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit Version/17.0 Mobile Safari/604.1', ['Aina']), 'iPhone · Safari (signed in: Aina)')
+  assert.equal(deviceLabel(null, []), 'Device')
+  ok('parked sync: which refusals park, PT messages, apply rules, discard note, product lines, device label')
+}
+
+const parkChecks = async () => {
+  const realFetch = globalThis.fetch
+  let lastBody: Record<string, unknown> | null = null
+  const answer = (status: number, body: unknown) => {
+    globalThis.fetch = (async (_url: unknown, init?: { body?: string }) => {
+      lastBody = init?.body ? JSON.parse(init.body) : null
+      return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof fetch
+  }
+  const payload: RefillPayload = { client_id: 'c-refill', shift_id: 'closed-shift', staff_id: 'pt-1', items: [{ product_id: 'p', qty: 3 }] }
+  const item: QueueItem = { id: 'c-refill', kind: 'refill', payload, shiftId: 'closed-shift', createdAt: 1765867740000, attempts: 0, status: 'pending', summary: 'Refill 3 units (1 SKU)' }
+  const park = { code: 'NO_OPEN_SHIFT' as const, message: cmDbError('CM:NO_OPEN_SHIFT:').error }
+  try {
+    answer(409, { error: park.message })
+    const sent = await sendItem('refill', payload)
+    assert.equal(sent.ok ? '' : sent.reason, 'park', 'a refill refused NO_OPEN_SHIFT is parked, not left on Retry')
+
+    answer(200, { id: 'parked-1', duplicate: false })
+    assert.deepEqual(await parkItem(item, park), { ok: true })
+    const body = lastBody as Record<string, unknown> | null
+    assert.equal(body?.client_id, 'c-refill')
+    assert.equal(body?.staff_id, 'pt-1')
+    assert.equal(body?.shift_id, 'closed-shift')
+    assert.equal(body?.refusal_code, 'NO_OPEN_SHIFT')
+    assert.equal(body?.made_at, 1765867740000, 'the time the PT made it travels with it')
+    assert.deepEqual(body?.payload, payload, 'exactly what the phone tried to send')
+
+    answer(200, { duplicate: false })
+    const unconfirmed = await parkItem(item, park)
+    assert.equal(unconfirmed.ok ? '' : unconfirmed.reason, 'retry', 'no id back = not confirmed: the phone keeps it')
+
+    answer(409, { error: STILL_SENDABLE_MESSAGE })
+    const sendable = await parkItem(item, park)
+    assert.equal(sendable.ok ? '' : sendable.reason, 'sendable')
+
+    answer(401, { error: 'Sign in with your PIN.' })
+    const signin = await parkItem(item, park)
+    assert.equal(signin.ok ? '' : signin.reason, 'signin')
+
+    answer(500, { error: 'boom' })
+    const retry = await parkItem(item, park)
+    assert.equal(retry.ok ? '' : retry.reason, 'retry')
+    ok('parked sync: a dead refill is handed over, and only a confirmed park lets the phone let go')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+}
+
+parkChecks()
+  .then(() => console.log(`\n${passed} CM checks passed`))
+  .catch((err) => { console.error(err); process.exit(1) })
