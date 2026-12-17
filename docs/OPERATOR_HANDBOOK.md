@@ -82,6 +82,9 @@ env vars. Key names: `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`,
     build may read or change Office quantities: no code path may add to, take
     from, or check Office stock. Movements into and out of a sales location
     (events, Central Market) go from NULL or to NULL, never through Office.
+    Exception, approved by the operator (17 Dec 2026): the **Colour Catalogue**
+    reads Office (HQ) quantities live from Shopify, read-only, for display only
+    (see "Colour Catalogue" below). No other code may use those numbers to change stock.
 
 ## WhatsApp (Cloud API)
 
@@ -313,6 +316,46 @@ or DO are skipped. Anything that is not a Plain Series code gets no suggestion.
   replacement on the request in the Restocks queue.
 - **Store restock request** shows the similar colour codes and names only, never
   quantities.
+
+## Colour Catalogue (live, read-only Office HQ)
+
+Replaces the PDF that was made 3×/day outside XCMS. Admin + ops: Consignment →
+**Colour Catalogue** (`/admin/catalogue`, with quantities, "Preview store view"
+toggle) and **Catalogue photos** (`/admin/catalogue/photos`). Stores: dashboard →
+Colour Catalogue (`/store/catalogue`, codes only).
+
+- **Live every time, read-only.** Each page open, Retry and PDF download runs a
+  fresh Shopify Admin GraphQL *query* (`lib/catalogue/read-office-stock.ts`,
+  through `shopifyGraphQL` in `lib/shopify/gang-perk.ts`, server only, `no-store`,
+  20 s timeout). A guard refuses anything that is not a `query`. No cache, no use
+  of the hourly sync tables. It never writes to Shopify, `location_stock` or
+  `stock_transfers`, and never reserves or moves stock. Flexship is not read.
+  If Shopify fails: "Couldn't load stock from Shopify, try again" + Retry; old
+  numbers are cleared first, never shown.
+- **Products (exact titles):** "Ankle (Offline)", "Half (Offline)",
+  "Crew (Offline)", "Kids (Offline)", and the ONLINE "Plain Series - No Show
+  Socks" (not its "(Offline)" twin). Office (HQ) = `gid://shopify/Location/97815986484`.
+  Missing level or negative = 0. Collab SKUs (Luwis, We Want Jam) skipped.
+- **Kept vs flush:** kept colour numbers live in `lib/catalogue/config.ts`
+  (`KEPT_COLOUR_NUMBERS`); every other number is flush (discontinued). Ankle,
+  Half, Crew split into Regular / Flush colours; No Show only shows a flush
+  block if a non-kept number has stock; Kids is one block.
+- **Who sees what:** store view = codes only, 4+ pairs only (`STORE_MIN_PAIRS`).
+  Admin view = 1+ pairs plus kept colours at 0 ("out of stock"), 3 or fewer in red,
+  per-section summary. A store login always gets the store view from the
+  server (asking for `?view=admin` still returns no quantities).
+- **PDF:** "Download PDF" does its own fresh read. Names are
+  "Xocks Colour Catalog (with qty) - <D Mon YYYY> <h:mma>.pdf" and
+  "Xocks Colour Catalog - …" in MYT. Browsers replace the ":" with "_" when
+  saving (they do not allow ":" in file names); the server sends the exact name.
+- **Photos:** uploaded photo (private bucket `catalogue-photos`, table
+  `catalogue_photos`, audit log `catalogue_photo_log`; migration
+  `20261223_catalogue_photos.sql`, applied 17 Dec 2026) → Shopify variant image
+  → grey tile with the colour name. If the photo store is missing, the catalogue
+  falls back to Shopify photos and uploads are off.
+- **Tests:** `npx tsx scripts/test-colour-catalogue.ts [outDir]` (pure, sample
+  PDFs) and `npx tsx scripts/check-colour-catalogue-live.ts [outDir]` (live,
+  read-only).
 
 ## Stock list reader (paste or photo)
 

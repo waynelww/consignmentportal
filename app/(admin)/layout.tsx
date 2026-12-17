@@ -35,6 +35,8 @@ import {
   CreditCard,
   ShoppingBasket,
   Boxes,
+  Palette,
+  Images,
 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
@@ -65,6 +67,8 @@ const NAV_SECTIONS = [
       { label: 'Payments', href: '/admin/payments', icon: Wallet },
       { label: 'Commissions', href: '/admin/commissions', icon: DollarSign },
       { label: 'Follow-ups', href: '/admin/followups', icon: ClipboardCheck },
+      { label: 'Colour Catalogue', href: '/admin/catalogue', icon: Palette },
+      { label: 'Catalogue photos', href: '/admin/catalogue/photos', icon: Images },
     ],
   },
   {
@@ -124,9 +128,16 @@ const NAV_SECTIONS = [
 
 const NAV_OPEN_KEY = 'xcms_nav_sections_open'
 
-/** Is this nav item the current page? '/hr' is inside '/admin/hr/manage', so it needs an exact match. */
+const ALL_NAV_HREFS = NAV_SECTIONS.flatMap((s) => s.items.map((i) => i.href))
+
+/**
+ * Is this nav item the current page? '/hr' is inside '/admin/hr/manage', so it needs an exact
+ * match. When a longer nav address also matches (/admin/catalogue/photos), only that one is active.
+ */
 function isNavActive(pathname: string, href: string): boolean {
-  return href === '/hr' ? pathname === href : pathname.includes(href)
+  if (href === '/hr') return pathname === href
+  if (!pathname.includes(href)) return false
+  return !ALL_NAV_HREFS.some((h) => h !== href && h.startsWith(href + '/') && pathname.includes(h))
 }
 
 function getInitials(name: string): string {
@@ -183,6 +194,8 @@ function getPageTitle(pathname: string): string {
     '/admin/exports': 'Data Export',
     '/admin/commissions': 'Commissions',
     '/admin/followups': 'Follow-ups',
+    '/admin/catalogue/photos': 'Catalogue photos',
+    '/admin/catalogue': 'Colour Catalogue',
     '/admin/promos': 'Promos',
     '/admin/gang': 'Xocks Gang',
     '/admin/whatsapp': 'WhatsApp',
