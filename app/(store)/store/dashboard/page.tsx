@@ -392,6 +392,12 @@ export default function DashboardPage() {
             View Promos
           </Link>
         </div>
+        <Link
+          href="/store/catalogue"
+          className="block w-full h-12 bg-white border border-gray-300 text-[#0A0A0A] rounded-xl font-semibold text-sm text-center leading-[46px] shadow-sm hover:bg-gray-50 transition-colors"
+        >
+          Colour Catalogue
+        </Link>
       </section>
 
       {/* Recent transactions — grouped by sale_group_id */}

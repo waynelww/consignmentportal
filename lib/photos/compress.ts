@@ -45,3 +45,29 @@ export async function compressPhoto(file: File): Promise<string> {
   }
   return out
 }
+
+/**
+ * Resize any image Blob to a JPEG data URL with the longest side at most `maxSide`,
+ * stepping quality down until it is under `targetBytes`. Used for catalogue photos
+ * (screen copy and small PDF copy). Browser only.
+ */
+export async function compressImage(file: Blob, maxSide: number, targetBytes: number): Promise<string> {
+  const img = await loadImage(file)
+  const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight))
+  const w = Math.max(1, Math.round(img.naturalWidth * scale))
+  const h = Math.max(1, Math.round(img.naturalHeight * scale))
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('This device could not process the photo.')
+  ctx.fillStyle = '#fff'
+  ctx.fillRect(0, 0, w, h)
+  ctx.drawImage(img, 0, 0, w, h)
+  let out = ''
+  for (const q of [0.82, 0.72, 0.6, 0.48]) {
+    out = canvas.toDataURL('image/jpeg', q)
+    if (dataUrlBytes(out) <= targetBytes) return out
+  }
+  return out
+}

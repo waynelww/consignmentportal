@@ -9,7 +9,11 @@ interface ShopifyGraphQLResponse<T> {
   errors?: { message: string }[]
 }
 
-export async function shopifyGraphQL<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+export async function shopifyGraphQL<T>(
+  query: string,
+  variables: Record<string, unknown>,
+  opts: { signal?: AbortSignal } = {},
+): Promise<T> {
   const domain = process.env.SHOPIFY_STORE_DOMAIN
   const token = process.env.SHOPIFY_ADMIN_TOKEN
   if (!domain || !token) {
@@ -23,6 +27,8 @@ export async function shopifyGraphQL<T>(query: string, variables: Record<string,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ query, variables }),
+    cache: 'no-store',
+    signal: opts.signal,
   })
 
   if (!res.ok) {
