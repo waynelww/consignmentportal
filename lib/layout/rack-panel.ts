@@ -110,9 +110,10 @@ export interface PanelChange {
 }
 
 /**
- * Sets a pegboard rack's stock panels (3 or 4, only for a recipe with 4 panels). Hooks that no longer fit
- * are trimmed from the colour with the most hooks first (trimToFit). A colour pinned to a board that the
- * stock no longer covers (Board 4 with 3 stock panels) moves to Any board. Missing `panels` = the recipe's 4.
+ * Sets a pegboard rack's stock panels (3 or 4, only for a recipe with 4 or more panels). Hooks that no longer
+ * fit are trimmed from the colour with the most hooks first (trimToFit). A colour pinned to a board that the
+ * stock no longer covers (Board 4 with 3 stock panels) moves to Any board. Missing `panels` = 4 stock panels
+ * (the top 4 of a 5-panel recipe; the bottom panel stays bare).
  */
 export function setRackPanels(
   item: PlacedFixture,

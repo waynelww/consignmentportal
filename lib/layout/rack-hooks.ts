@@ -18,14 +18,23 @@ export function pegboardPanels(def: Pick<FixtureDef, 'recipe'> | undefined): num
   return (def?.recipe ?? []).filter((l) => l.role === 'pegboard').reduce((s, l) => s + l.qty, 0)
 }
 
+/** Most panels a rack is ever stocked on. A 5-panel rack (2 m) hangs socks on the top 4; the bottom one stays empty. */
+export const MAX_STOCK_PANELS = 4
+
+/** The Stock panels 3 | 4 switch is offered on a pegboard rack whose recipe has 4 or more panels. */
+export function offersStockPanels(def: Pick<FixtureDef, 'recipe'> | undefined): boolean {
+  return pegboardPanels(def) >= MAX_STOCK_PANELS
+}
+
 /**
- * Panels a placed rack runs with. A recipe with 4 panels can run with 3 (PlacedFixture.panels); any other
- * recipe uses its own count. Missing = the recipe's count.
+ * Stock panels a placed rack runs with: the panels that carry hooks, counted from the top. Default =
+ * min(4, recipe panels). A recipe with 4 or more panels can run with 3 (PlacedFixture.panels); the panels below
+ * the stock panels are bare. A recipe with fewer than 4 panels stocks all of them (short racks: 3).
  */
 export function rackPanels(item: Pick<PlacedFixture, 'panels'>, def: Pick<FixtureDef, 'recipe'> | undefined): number {
   const recipe = pegboardPanels(def)
-  if (recipe !== 4) return recipe
-  return item.panels === 3 ? 3 : 4
+  if (recipe < MAX_STOCK_PANELS) return recipe
+  return item.panels === 3 ? 3 : MAX_STOCK_PANELS
 }
 
 export interface RackLimits {
@@ -240,11 +249,11 @@ export function materialiseHooks(
 }
 
 /**
- * Keeps `panels` only on a pegboard recipe with 4 panels (the only racks the toggle is offered on).
+ * Keeps `panels` only on a pegboard recipe with 4 or more panels (the only racks the toggle is offered on).
  * Any other fixture's value is dropped before the save, as stack counts are (stacks.ts).
  */
 export function withoutStrayPanels(content: LayoutContent, defs: Map<string, Pick<FixtureDef, 'recipe'>>): LayoutContent {
-  const stray = (i: PlacedFixture) => i.panels !== undefined && pegboardPanels(defs.get(i.fixture_id)) !== 4
+  const stray = (i: PlacedFixture) => i.panels !== undefined && !offersStockPanels(defs.get(i.fixture_id))
   if (!content.items.some(stray)) return content
   return {
     ...content,

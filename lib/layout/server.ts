@@ -363,7 +363,7 @@ export async function saveLayout(svc: Svc, input: SaveInput): Promise<SaveResult
   if (unknownFixture) throw new LayoutError(400, 'A fixture in this layout is no longer in the library.')
   // A stack count is only kept on a Stock box: any other fixture's value is dropped before the save.
   input = { ...input, content: withoutStrayStacks(input.content, fixtureById) }
-  // Panels (3 or 4) are kept only on a pegboard recipe with 4 panels; any other value is dropped.
+  // Stock panels (3 or 4) are kept only on a pegboard recipe with 4 or more panels; any other value is dropped.
   input = { ...input, content: withoutStrayPanels(input.content, fixtureById) }
 
   const geometry = checkLayoutGeometry(input.content, fixtures, { fixtureName: (id) => fixtureById.get(id)?.name ?? 'A fixture' })

@@ -134,7 +134,12 @@ function draftSummary(draft: RecipeDraft[], partsById: Map<string, PartDef>): st
   }
   for (const l of draft) {
     if (!l.part_id) continue
-    if (l.role === 'pegboard') out.push(`Pegboard panels ${l.qty} → hooks = ${l.qty} × hooks per board (set on the layout)`)
+    if (l.role !== 'pegboard') continue
+    // Socks hang on at most the top 4 panels (rack-hooks.ts rackPanels); any panel below them is left bare.
+    const qty = Number(l.qty) || 0
+    const stock = Math.min(4, qty)
+    const bare = qty - stock
+    out.push(`Pegboard panels ${l.qty} → hooks = ${stock} × hooks per board (set on the layout)${bare > 0 ? `; bottom ${bare} ${bare === 1 ? 'panel' : 'panels'} left empty` : ''}`)
   }
   for (const l of draft) {
     if (!l.part_id) continue

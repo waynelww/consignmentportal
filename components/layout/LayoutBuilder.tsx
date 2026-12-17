@@ -18,7 +18,7 @@ import { checkLayoutGeometry } from '@/lib/layout/validate'
 import { diffLayout } from '@/lib/layout/diff'
 import { formatMeasure } from '@/lib/layout/format'
 import { itemHooks, layoutHooks } from '@/lib/layout/hooks'
-import { materialiseHooks, rackPanels } from '@/lib/layout/rack-hooks'
+import { materialiseHooks, offersStockPanels, rackPanels } from '@/lib/layout/rack-hooks'
 import { colourName, rackSummary, setRackHookType, setRackHooksPerPanel, setRackPanels, toggleRackColour } from '@/lib/layout/rack-panel'
 import { coloursOnOtherRacks, duplicateWarnings, duplicateWarningsOn } from '@/lib/layout/rack-colours'
 import { type HookType, RACK_PANEL_OPTIONS, type HooksPerBoard, type RackPanelCount } from '@/lib/layout/types'
@@ -763,7 +763,7 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
 
         {isRack && (
           <div className="space-y-2">
-            {pegboardPanels(def) === 4 && (
+            {offersStockPanels(def) && (
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-semibold text-gray-700">Stock panels:</p>
                 <div role="group" aria-label="Stock panels" className="flex overflow-hidden rounded-lg border border-gray-200">
