@@ -38,9 +38,15 @@ const VARIANTS = `query CatalogueVariants($id: ID!, $loc: ID!, $after: String, $
       nodes {
         sku
         title
-        image {
-          screen: url(transform: { maxWidth: 600, preferredContentType: JPG })
-          pdf: url(transform: { maxWidth: 320, preferredContentType: JPG })
+        media(first: 1) {
+          nodes {
+            ... on MediaImage {
+              image {
+                screen: url(transform: { maxWidth: 600, preferredContentType: JPG })
+                pdf: url(transform: { maxWidth: 400, preferredContentType: JPG })
+              }
+            }
+          }
         }
         inventoryItem {
           inventoryLevel(locationId: $loc) {
@@ -55,7 +61,7 @@ const VARIANTS = `query CatalogueVariants($id: ID!, $loc: ID!, $after: String, $
 type VariantNode = {
   sku: string | null
   title: string
-  image: { screen: string; pdf: string } | null
+  media: { nodes: { image?: { screen: string; pdf: string } | null }[] } | null
   inventoryItem: { inventoryLevel: { quantities: { name: string; quantity: number }[] } | null } | null
 }
 
@@ -88,7 +94,9 @@ export async function readProductVariants(productId: string, signal: AbortSignal
     for (const n of data.product.variants.nodes) {
       const level = n.inventoryItem?.inventoryLevel
       const available = level?.quantities.find((x) => x.name === 'available')?.quantity
-      variants.push({ sku: n.sku, title: n.title, imageUrl: n.image?.screen ?? null, pdfImageUrl: n.image?.pdf ?? null, qty: level ? available ?? 0 : null })
+      // Photo = the variant's own media, first image (Shopify only). None -> grey tile.
+      const photo = n.media?.nodes[0]?.image ?? null
+      variants.push({ sku: n.sku, title: n.title, imageUrl: photo?.screen ?? null, pdfImageUrl: photo?.pdf ?? null, qty: level ? available ?? 0 : null })
     }
     const pi = data.product.variants.pageInfo
     if (!pi.hasNextPage || !pi.endCursor) break

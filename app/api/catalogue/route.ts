@@ -17,8 +17,8 @@ export async function GET(request: NextRequest) {
   const view = resolveView(viewer.role, viewer.hasStore, request.nextUrl.searchParams.get('view'))
   if (!view) return Response.json({ error: 'Forbidden' }, { status: 403, headers: NO_STORE })
   try {
-    const { catalogue, photosReady } = await loadCatalogue(view)
-    return Response.json(view === 'admin' ? { ...catalogue, photosReady } : catalogue, { headers: NO_STORE })
+    const { catalogue } = await loadCatalogue(view)
+    return Response.json(catalogue, { headers: NO_STORE })
   } catch (e) {
     console.error(`[catalogue] Shopify read failed: ${e instanceof Error ? e.message : e}`)
     return Response.json({ error: SHOPIFY_ERROR_MESSAGE }, { status: 502, headers: NO_STORE })

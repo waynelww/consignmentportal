@@ -10,9 +10,9 @@ import {
 } from '../lib/catalogue/build'
 import { CATALOGUE_SECTIONS, KEPT_COLOUR_NUMBERS } from '../lib/catalogue/config'
 import { assertReadOnly } from '../lib/catalogue/read-office-stock'
-import { normaliseSkuKey } from '../lib/catalogue/photos'
-import { resolveView, canManagePhotos } from '../lib/catalogue/access'
-import { skuKeyFromName } from '../components/catalogue/CataloguePhotosManager'
+import { resolveView } from '../lib/catalogue/access'
+import { compressForPdf } from '../lib/catalogue/pdf-images'
+import sharp from 'sharp'
 import { generateColourCataloguePdf } from '../lib/pdf/generate-colour-catalogue'
 
 const outDir = process.argv[2]
@@ -140,24 +140,14 @@ assert.deepEqual(onlyFlush.sections[0].blocks.map((b) => b.kind), ['flush'])
 assert.equal(buildStoreCatalogue([], readAt).sections.length, 0)
 checks += 30
 
-// ── Photo order: uploaded -> Shopify -> none ─────────────────────────────
-const uploaded = new Map([['A9', 'https://signed/A9.jpg']])
-const withPhotos = buildStoreCatalogue(raw, readAt, (i) => uploaded.get(normaliseSkuKey(i.sku) ?? '') ?? i.shopifyImage ?? null)
+// ── Photo order: Shopify variant photo -> grey tile (default photoFor) ────
+const withPhotos = buildStoreCatalogue(raw, readAt)
 const tileBy = (label: string) => withPhotos.sections.flatMap((s) => s.blocks.flatMap((b) => b.tiles)).find((t) => t.label === label)!
-assert.equal(tileBy('A09').photo, 'https://signed/A9.jpg')
 assert.equal(tileBy('A14').photo, 'https://img/A14.jpg')
-assert.equal(tileBy('V06').photo, null) // grey tile with the colour name
+assert.equal(tileBy('V06').photo, null) // no Shopify photo -> grey tile with the colour name
 assert.equal(tileBy('V06').name, 'Aqua Blue')
+checks += 3
 
-// ── SKU keys for photos (server and zip names agree) ─────────────────────
-for (const [name, key] of [['A6.jpg', 'A6'], ['a06.JPG', 'A6'], ['photos/H13.jpeg', 'H13'], ['K3.png', 'K3'], ['V6.webp', 'V6']] as const) {
-  assert.equal(skuKeyFromName(name), key)
-  assert.equal(normaliseSkuKey(name.split('/').pop()!), key)
-}
-assert.equal(skuKeyFromName('__MACOSX/._A6.jpg'), null)
-assert.equal(skuKeyFromName('notes.txt'), null)
-assert.equal(normaliseSkuKey('../etc'), null)
-checks += 14
 
 // ── Who sees what ────────────────────────────────────────────────────────
 assert.equal(resolveView('super_admin', false, null), 'admin')
@@ -167,10 +157,7 @@ assert.equal(resolveView('store_owner', true, 'admin'), 'store') // a store can 
 assert.equal(resolveView('store_owner', true, null), 'store')
 assert.equal(resolveView('store_owner', false, null), null)
 assert.equal(resolveView(null, false, 'admin'), null)
-assert.equal(canManagePhotos('super_admin'), true)
-assert.equal(canManagePhotos('ops_manager'), true)
-assert.equal(canManagePhotos('store_owner'), false)
-checks += 10
+checks += 7
 
 // ── Read-only guard ──────────────────────────────────────────────────────
 assertReadOnly('query X { shop { name } }')
@@ -187,8 +174,21 @@ assert.equal(pdfFileName('store', '2026-12-16T16:00:00.000Z'), 'Xocks Colour Cat
 assert.equal(pdfFileName('store', '2026-12-17T04:30:00.000Z'), 'Xocks Colour Catalog - 17 Dec 2026 12:30pm.pdf')
 checks += 5
 
+// ── PDF image compression: at most 400 px wide, small JPEG, bad bytes kept ──
+async function testCompression() {
+  const big = await sharp({ create: { width: 1200, height: 1200, channels: 3, background: '#000', noise: { type: 'gaussian', mean: 128, sigma: 40 } } }).png().toBuffer()
+  const small = await compressForPdf(new Uint8Array(big))
+  const meta = await sharp(small).metadata()
+  assert.equal(meta.format, 'jpeg'); assert.ok((meta.width ?? 0) <= 400 && (meta.height ?? 0) <= 400)
+  assert.ok(small.length < big.length / 4, `compressed ${big.length} -> ${small.length}`)
+  const junk = new Uint8Array([1, 2, 3])
+  assert.deepEqual(await compressForPdf(junk), junk)
+  checks += 5
+}
+
 // ── PDFs ─────────────────────────────────────────────────────────────────
 async function main() {
+  await testCompression()
   const images = new Map<string, Uint8Array | null>() // no pictures -> grey tiles with names
   const a = await generateColourCataloguePdf(admin, images)
   const s = await generateColourCataloguePdf(store, images)

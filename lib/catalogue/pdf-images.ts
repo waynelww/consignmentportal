@@ -1,13 +1,14 @@
-// Server-only. Fetch the small picture of every PDF tile (uploaded copy first,
-// then the Shopify variant image), in parallel with a per-image timeout so the
-// PDF stays well under Vercel's 60 s limit. A picture that fails becomes a grey tile.
-import type { SupabaseClient } from '@supabase/supabase-js'
-import { CATALOGUE_PHOTO_BUCKET } from './photos'
-import type { PdfImageSource } from './load'
+// Server-only. Fetch the small Shopify picture of every PDF tile (the variant
+// image at about 400 px wide), re-compress it as a small JPEG, in parallel with a
+// per-image timeout so the PDF stays well under Vercel's 60 s limit and 4.5 MB
+// response cap. A picture that fails becomes a grey tile with the colour name.
+import sharp from 'sharp'
 
 const CONCURRENCY = 12
 const PER_IMAGE_MS = 6000
-const MAX_BYTES = 1_500_000
+const MAX_BYTES = 3_000_000
+export const PDF_IMAGE_WIDTH = 400
+const JPEG_QUALITY = 62
 
 async function fetchUrl(url: string): Promise<Uint8Array | null> {
   const ctrl = new AbortController()
@@ -24,29 +25,29 @@ async function fetchUrl(url: string): Promise<Uint8Array | null> {
   }
 }
 
-async function download(db: SupabaseClient, path: string): Promise<Uint8Array | null> {
+/** Resize to at most 400 px wide and save as a small JPEG. Keeps the original if that fails. */
+export async function compressForPdf(bytes: Uint8Array): Promise<Uint8Array> {
   try {
-    const { data, error } = await db.storage.from(CATALOGUE_PHOTO_BUCKET).download(path)
-    if (error || !data) return null
-    const buf = new Uint8Array(await data.arrayBuffer())
-    return buf.length > 0 && buf.length <= MAX_BYTES ? buf : null
+    const out = await sharp(bytes)
+      .rotate()
+      .resize({ width: PDF_IMAGE_WIDTH, height: PDF_IMAGE_WIDTH, fit: 'inside', withoutEnlargement: true })
+      .flatten({ background: '#ffffff' })
+      .jpeg({ quality: JPEG_QUALITY, mozjpeg: true })
+      .toBuffer()
+    return out.length < bytes.length ? new Uint8Array(out) : bytes
   } catch {
-    return null
+    return bytes
   }
 }
 
-export async function fetchPdfImages(
-  db: SupabaseClient, skus: string[], sourceFor: (sku: string) => PdfImageSource,
-): Promise<Map<string, Uint8Array | null>> {
+export async function fetchPdfImages(skus: string[], urlFor: (sku: string) => string | null): Promise<Map<string, Uint8Array | null>> {
   const out = new Map<string, Uint8Array | null>()
   const queue = [...new Set(skus)]
   async function worker() {
     for (let sku = queue.shift(); sku !== undefined; sku = queue.shift()) {
-      const src = sourceFor(sku)
-      let bytes: Uint8Array | null = null
-      if (src.uploadPath) bytes = await download(db, src.uploadPath)
-      if (!bytes && src.shopifyUrl) bytes = await fetchUrl(src.shopifyUrl)
-      out.set(sku, bytes)
+      const url = urlFor(sku)
+      const raw = url ? await fetchUrl(url) : null
+      out.set(sku, raw ? await compressForPdf(raw) : null)
     }
   }
   await Promise.all(Array.from({ length: CONCURRENCY }, worker))
