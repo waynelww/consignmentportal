@@ -94,7 +94,7 @@ export function buildPartsList(input: { content: LayoutContent; fixtures: Fixtur
       // A rack always counts its full recipe of pegboard panels (all physically there). Only hooks follow the stock panels.
       if (line.role !== 'stand') add(line.part_id, 'fixtures', line.qty * copies)
     }
-    // Stock panels (3 or 4 on a 4-panel recipe): hooks = stock panels × hooks per board.
+    // Stock panels (3 or 4 on a recipe of 4 or more panels): hooks = stock panels × hooks per board.
     const panels = rackPanels(item, def)
     if (panels > 0) {
       const hooks = itemHooks(item, layout)

@@ -1867,19 +1867,28 @@ changes those.
 - **Hook type is per rack** (Plan → rack inspector, next to Hooks per panel): **Hook type: Medium | Short**, saved as `hook_type` on the placed rack. New and duplicated racks start at Medium. A rack with nothing saved uses the layout's stored type (`content.hook_type`, Medium on all live layouts). The layout-wide Hook type select is gone. Pairs per hook: Medium = 8 ankle, 6 crew / half / others; Short = 5 for every type. Hooks, pairs, Auto fill, Manual trim, the Parts list hook lines, outputs, stock list, backup, 3D and the share link all follow each rack. Changing the type keeps the hooks and changes the pairs. History: "Regular rack 1: hook type medium → short". Test: `npx tsx scripts/test-layout-hook-type.ts`.
 - **Hooks needed** = the rack's panels (see **Stock panels** below) × its hooks per panel, counted as
   **Hook – medium** or **Hook – short** on the Parts list. Each rack is counted with its own value.
-- **Stock panels (3 or 4)** — only on a pegboard rack whose recipe has **4** pegboard panels (the four racks in
-  the starter recipes). The inspector has a **Stock panels: 3 | 4** toggle under the header; default **4**
-  (missing = the recipe's 4, so old layouts are unchanged). Stored as `panels` on the placed rack (the field
+- **The real racks (17 Dec 2026):** Regular rack and Wide rack (2 m) have **5 pegboard panels**. Socks hang
+  on the **top 4**; the bottom panel is always left empty. Short racks (1 m) have 3 panels, all stocked.
+  Rule: **stock panels = min(4, recipe panels)** by default (`rackPanels`, `MAX_STOCK_PANELS` in
+  `lib/layout/rack-hooks.ts`). The code works with a recipe of 4 (as before) and of 5; the two recipes in the
+  database are changed 4 → 5 by hand after the code is merged (no migration). The starter recipe
+  (`lib/layout/recipes.ts`) already says 5.
+- **Stock panels (3 or 4)** — on any pegboard rack whose recipe has **4 or more** pegboard panels
+  (`offersStockPanels`). The inspector has a **Stock panels: 3 | 4** toggle under the header; default **4**
+  (missing = 4, so old layouts are unchanged). Stored as `panels` on the placed rack (the field
   name is unchanged); the zod check allows 3 or 4 only, and the save strips it from any other fixture
   (`withoutStrayPanels`).
-  - The rack always keeps all **4** pegboard panels physically. With 3 stock panels the bottom panel is
-    left empty. Stock starts from the top, so Board 1 is the top panel.
+  - The rack always keeps all its recipe's pegboard panels physically (5 on a 2 m rack). Stock starts from
+    the top, so Board 1 is the top panel; every panel below the stock panels is left empty (1 with 4 stock
+    panels, 2 with 3 on a 5-panel rack).
   - With 3 stock panels: hooks on the rack = 3 × the rack's hooks per panel (18 at 6, 21 at 7). Pairs follow the same hook rules
     (8 per hook for ankle, 6 for crew, half and others; Short 5). The Parts list always counts the rack's
-    full recipe of 4 pegboard panels, whatever the toggle says; only the hook line follows the stock panels.
+    full recipe of pegboard panels (5 once the recipe says 5), whatever the toggle says; only the hook line
+    follows the stock panels (4 × 6 = 24 by default).
     Outputs, the stock list, backup and share link follow the stock panels.
-  - **Pinned boards:** a colour pinned to Board 4 on a 3-stock-panel rack moves to Any board, and the rack
-    panel shows one line saying so.
+  - **Pinned boards:** boards offered = the stock panels (1–4, never the bare bottom panel). A colour pinned to
+    a board below the stock panels (Board 4 on a 3-stock-panel rack) moves to Any board, and the rack panel
+    shows one line saying so.
   - The history line reads e.g. "Regular rack 1: stock panels 4 → 3".
   - **Trimming (Manual racks):** going 4 → 3 when the colours hold more hooks than fit takes hooks off one at a
     time from the colour with the most hooks first (ties: the first colour in order), until they fit. The
@@ -1898,7 +1907,8 @@ changes those.
   - Test: `npx tsx scripts/test-layout-hooks-per-panel.ts`.
   - Code: `rackPanels` and `trimToFit` in `lib/layout/rack-hooks.ts`, `setRackPanels` in `lib/layout/rack-panel.ts`,
     the 3D geometry in `lib/layout/racks.ts` (`slots`), `withoutStrayPanels` in `lib/layout/rack-hooks.ts`.
-    Tests: `npx tsx scripts/test-layout-rack-panels.ts`.
+    Tests: `npx tsx scripts/test-layout-rack-panels.ts` and `npx tsx scripts/test-layout-rack-5-panels.ts`
+    (5-panel recipe: 24 hooks, 5 panels on the Parts list, Stock panels 3, 3D, pins, old layouts).
 - **Hooks per colour** (pegboard racks, inspector "Colours"): each colour on a rack has − / + buttons for its whole hooks and × to remove it. Pairs are read-only: **pairs = hooks × pairs per hook** for the colour's type (Medium: 8 for ankle, 6 for crew, half and other types; Short: 5 for all). Saved in the layout content as `hooks` (colour id → hooks). No migration.
 - **Limits:** the hooks given out never go over the rack (panels × the rack's hooks per panel), or over
   a board for colours pinned to it. The + button stops at the limit (its tooltip gives the reason, e.g. "Board 2 is full: 6 / 6 hooks"). − stops at 0. A new colour takes 1 hook if the rack has one free, otherwise 0. The inspector header reads "17 / 24 hooks · 112 pairs" (hooks used / hooks on the rack, and pairs on display), live.
@@ -2038,8 +2048,11 @@ A mobile counter, not a display. It holds no sock stock.
   top logo board (the top board image, or black with the fixture name) and a light
   rail with the recipe's bulbs as small warm-white lights; on 1 m racks a second
   small panel on top and no light rail.
-- **3 stock panels** (Stock panels toggle): all 4 pegboard panels are drawn, and the bottom panel is left
-  bare (no hooks, no socks). Hooks and socks fill from the top board down (Board 1 = top). The top logo board
+- **5 panels (2 m racks):** every recipe panel is drawn (5), spaced to fit the same 2 m height (same logo
+  board and light rail). Hooks and socks are on the top 4 stock panels; the bottom panel is drawn bare.
+- **3 stock panels** (Stock panels toggle): all the recipe's pegboard panels are drawn, and the panels below
+  the stock panels are left bare (no hooks, no socks): the bottom 2 on a 5-panel rack, the bottom 1 on a
+  4-panel rack. Hooks and socks fill from the top board down (Board 1 = top). The top logo board
   and light rail stay. The hooks are drawn on the 3 stock panels only (18 at 6 per panel, 21 at 7).
 - A rack with no recipe draws with the defaults: 4 panels, a top board and a light
   rail with 4 bulbs (1 m racks: 3 panels, 2 small panels, no bulbs).

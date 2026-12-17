@@ -127,16 +127,16 @@ test('history: "Table 1: patches on" and "off" (numbered like the other fixture 
 // ── 2. Checklist amounts: the override lowers needed, progress and missing ─────────
 test('recipe amount with no override: needed is the recipe; the line is not "not bringing"', () => {
   const l = line(layout([item('r1', 'f-reg', 0, 0)]), PANEL)!
-  assert.equal(l.recipe, 4)
-  assert.equal(l.needed, 4)
+  assert.equal(l.recipe, 5)
+  assert.equal(l.needed, 5)
   assert.equal(l.override, null)
   assert.equal(l.not_bringing, false)
 })
 
-test('override 3: needed is 3, the line keeps its recipe 4, and shortfall uses 3 (owned 2)', () => {
+test('override 3: needed is 3, the line keeps its recipe 5 (2 m rack: 5 panels), and shortfall uses 3 (owned 2)', () => {
   const l = line(withOverrides({ [idOf(PANEL)]: ov(3) }), PANEL)!
   assert.equal(l.needed, 3)
-  assert.equal(l.recipe, 4)
+  assert.equal(l.recipe, 5)
   assert.equal(l.short, 1)
   assert.equal(l.override?.qty, 3)
 })
@@ -169,7 +169,7 @@ test('0 hides the line from the packing stages (not in progress totals) and keep
   const l = list.lines.find((x) => x.name === PANEL)!
   assert.equal(l.needed, 0)
   assert.equal(l.not_bringing, true)
-  assert.equal(l.recipe, 4)
+  assert.equal(l.recipe, 5)
   const packing = list.lines.filter((x) => !x.not_bringing)
   assert.equal(packing.some((x) => x.name === PANEL), false, 'not on the packing stages')
   assert.equal(stageProgress('packed_office', packing, new Map()).total, packing.length)
@@ -181,7 +181,7 @@ test('reset to recipe removes the override: the recipe amount comes back, the co
   const cleared = clearPackOverride(edited.pack_overrides, idOf(PANEL))
   assert.equal(cleared, undefined)
   const restored = { ...edited, pack_overrides: cleared }
-  assert.equal(line(restored, PANEL)!.needed, 4)
+  assert.equal(line(restored, PANEL)!.needed, 5)
   assert.equal(line(restored, PANEL)!.override, null)
   // Other overrides survive a reset of one.
   const two = setPackOverride({ other: ov(1) }, idOf(PANEL), 2, 'Two only')
@@ -196,7 +196,7 @@ test('old layouts (no overrides) behave exactly as before: needed = recipe on ev
     assert.equal(l.override, null, l.name)
     assert.equal(l.not_bringing, false, l.name)
   }
-  assert.equal(line(layout([item('r1', 'f-reg', 0, 0)]), PANEL)!.needed, 4)
+  assert.equal(line(layout([item('r1', 'f-reg', 0, 0)]), PANEL)!.needed, 5)
 })
 
 test('a layout with an empty override map is the same as no overrides at all', () => {
@@ -212,10 +212,10 @@ test('materialising hooks keeps the overrides (a save never drops them)', () => 
 })
 
 // ── 3. History lines ───────────────────────────────────────────────────────────────
-test('history line on set: "Checklist: Pegboard panel – regular 4 → 3 (reason)"', () => {
+test('history line on set: "Checklist: Pegboard panel – regular 5 → 3 (reason)"', () => {
   const before = layout([item('r1', 'f-reg', 0, 0)])
   const after = withOverrides({ [idOf(PANEL)]: ov(3, 'Booth is smaller this time') })
-  assert.deepEqual(diffLayout(before, after, names), ['Checklist: Pegboard panel – regular 4 → 3 (Booth is smaller this time)'])
+  assert.deepEqual(diffLayout(before, after, names), ['Checklist: Pegboard panel – regular 5 → 3 (Booth is smaller this time)'])
 })
 
 test('history line on change: "Checklist: Pegboard panel – regular 3 → 2 (reason)"; reason-only change reads "(reason: …)"', () => {
@@ -226,10 +226,10 @@ test('history line on change: "Checklist: Pegboard panel – regular 3 → 2 (re
   assert.deepEqual(diffLayout(before, reworded, names), ['Checklist: Pegboard panel – regular 3 (reason: Two panels went to the other booth)'])
 })
 
-test('history line on reset: "Checklist: Pegboard panel – regular 3 → 4 (reset to recipe)"', () => {
+test('history line on reset: "Checklist: Pegboard panel – regular 3 → 5 (reset to recipe)"', () => {
   const before = withOverrides({ [idOf(PANEL)]: ov(3) })
   const after = layout([item('r1', 'f-reg', 0, 0)])
-  assert.deepEqual(diffLayout(before, after, names), ['Checklist: Pegboard panel – regular 3 → 4 (reset to recipe)'])
+  assert.deepEqual(diffLayout(before, after, names), ['Checklist: Pegboard panel – regular 3 → 5 (reset to recipe)'])
 })
 
 test('history: an unchanged layout (same override) writes no checklist line', () => {
@@ -264,9 +264,9 @@ test('save keeps who and when on an override that did not change', () => {
 
 test('save refuses an amount above the recipe, below 0, or a reason under 3 letters', () => {
   const bad = (qty: number, reason: string) => stampOverrides({ prev: undefined, next: { [idOf(PANEL)]: { qty, reason, by: null, at: null } }, recipeOf, nameOf, by: 'Wayne', at: NOW })
-  const high = bad(5, 'Too many')
+  const high = bad(6, 'Too many')
   assert.equal(high.ok, false)
-  assert.match(high.ok ? '' : high.error, /0 to 4/)
+  assert.match(high.ok ? '' : high.error, /0 to 5/)
   assert.equal(bad(-1, 'Too few').ok, false)
   assert.equal(bad(2, 'ab').ok, false)
   assert.equal(bad(2, '12 ').ok, false, 'digits and spaces are not letters')
@@ -319,7 +319,7 @@ test('share page reads the edited amount: real public checklist shows needed, re
   const pub = publicChecklist(built.checklist)
   const panel = pub.lines.find((l) => l.name === PANEL)!
   assert.equal(panel.needed, 3)
-  assert.equal(panel.recipe, 4)
+  assert.equal(panel.recipe, 5)
   assert.equal(panel.edited, true)
   assert.equal(panel.override, null, 'the share page never sees who or why')
   assert.equal(pub.lines.find((l) => l.name === wide), undefined, 'a "not bringing" line is not on the share page')

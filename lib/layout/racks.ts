@@ -139,7 +139,7 @@ export interface PegboardSpec {
   depth: number
   /** Height, metres. */
   height: number
-  /** Pegboard panels physically on the rack (the recipe's count). All are drawn. */
+  /** Pegboard panels physically on the rack (the recipe's count, e.g. 5 on a 2 m rack). All are drawn, spaced to fit the height. */
   panels: number
   /**
    * Stock panels: the top this many panels carry hooks and socks. The bottom panels stay bare. Missing = `panels`.
@@ -258,7 +258,7 @@ export function pegboardSpecFor(args: {
   cellMetres: number
   hooksPerBoard: number
   partName: (partId: string) => string
-  /** Stock panels this placed rack runs with (rackPanels). Missing = the recipe's count. */
+  /** Stock panels this placed rack runs with (rackPanels). Missing = min(4, the recipe's count). */
   stockPanels?: number
 }): PegboardSpec {
   const { def, cellMetres, hooksPerBoard, partName } = args
@@ -282,7 +282,8 @@ export function pegboardSpecFor(args: {
   return {
     ...base,
     panels: recipePanels,
-    stockPanels: args.stockPanels ?? recipePanels,
+    // Missing = the default stock: min(4, recipe panels). A 5-panel rack stocks its top 4 (rack-hooks.ts rackPanels).
+    stockPanels: args.stockPanels ?? Math.min(4, recipePanels),
     bottomPanels: qtyOf((n) => n.startsWith('bottom small panel')),
     bulbs: qtyOf((n) => n === 'bulb'),
   }
