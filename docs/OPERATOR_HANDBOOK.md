@@ -82,9 +82,13 @@ env vars. Key names: `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`,
     build may read or change Office quantities: no code path may add to, take
     from, or check Office stock. Movements into and out of a sales location
     (events, Central Market) go from NULL or to NULL, never through Office.
-    Exception, approved by the operator (17 Dec 2026): the **Colour Catalogue**
-    reads Office (HQ) quantities live from Shopify, read-only, for display only
-    (see "Colour Catalogue" below). No other code may use those numbers to change stock.
+    Exception, approved by the operator (17 Dec 2026): two features read Office
+    (HQ) quantities live from Shopify, read-only, through the same read
+    (`lib/catalogue/read-office-stock.ts`): the **Colour Catalogue** (display only)
+    and the **store restock request check** (a store cannot request a colour with
+    fewer than 4 pairs at Office; see "Store restock request: Office (HQ) check"
+    below). Neither writes to Shopify, `location_stock` or `stock_transfers`, and
+    no code may use those numbers to change stock.
 
 ## WhatsApp (Cloud API)
 
@@ -231,7 +235,8 @@ only. Nothing else (no other Shopify location) feeds these numbers.
 - **Warnings only.** Nothing is blocked. Admins can still add or approve red and
   amber items.
 - **Stores** see only "Currently unavailable" on items HQ has 0 of, never the
-  quantities.
+  quantities (on the restock request page only for products not on the catalogue;
+  catalogue colours use the live Office check, see "Store restock request").
 - **A product with no record at HQ** counts as 0 (red), and the sync result lists
   up to 20 such SKUs in `not_at_hq_skus`. A product that has never been synced
   shows no colour and "—".
@@ -314,8 +319,48 @@ or DO are skipped. Anything that is not a Plain Series code gets no suggestion.
   store wants it before approving.
 - **Restock Calculator** shows the suggestions for information only. Add the
   replacement on the request in the Restocks queue.
-- **Store restock request** shows the similar colour codes and names only, never
-  quantities.
+- **Store restock request** no longer uses these suggestions for catalogue colours:
+  it has its own live Office check and tappable similar colours (next section).
+
+## Store restock request: Office (HQ) check
+
+Decision (Vaernand, 17 Dec 2026): a consignment store cannot request a colour that
+is out of stock at Office (HQ); it is offered a colour that LOOKS similar instead.
+
+- **Available** = 4 or more pairs at Office (HQ), the store catalogue's rule
+  (`OFFICE_AVAILABLE_MIN_PAIRS` in `lib/catalogue/config.ts`; 3 is blocked, 4 allowed).
+- **Page (`/store/restock-request`):** each open (and Retry) does ONE live,
+  read-only Shopify read via `/api/restock/office-availability` (the Colour
+  Catalogue's read). If it fails: "Couldn't load stock from Shopify, try again" +
+  Retry, and nothing can be requested until it works. Colours not available are
+  greyed with "Out of stock at Office" and cannot be selected (no quantity box).
+  Products not on the catalogue (e.g. bundle SKUs like A26X10) behave as before
+  (the old "Currently unavailable" note from the nightly sync still shows for them).
+- **Similar colours:** under an out colour, "Similar colours in stock:" with up to 3
+  tappable tiles (Shopify photo or grey tile, code, the "Flush" tag for flush colours).
+  Same cut only (Ankle→Ankle, Half→Half, Crew→Crew, No Show→No Show, Kids→Kids),
+  available colours only, by CIEDE2000 between the yarn hex colours
+  (`lib/stock/yarn-colours.ts`, Kids through `KIDS_COLOURS`), closest first, never
+  by name. Regular colours first, then flush. If none is within Delta E 25
+  (`SIMILAR_MAX_DELTA_E`), the 3 closest still show, labelled "Closest available".
+  A colour with no hex (K11, K12) gets no suggestions. Only colours that exist as
+  products in XCMS are offered. Rules: `lib/catalogue/restock-check.ts`.
+- **Tap a tile** = that colour is added to the request instead, with the same
+  quantity (added to it if it was already selected); it shows "New colour for your
+  store" if the store did not carry it. The out colour stays unselected.
+- **Server check:** `/api/restock/request` re-reads Office (HQ) for store logins and
+  refuses out colours with "<code> is out of stock at Office. Pick a similar colour."
+  (409, the page then greys them). If the Shopify read fails: "Couldn't check Office
+  stock, try again" (503), never let through unchecked. Admin/ops requests through
+  the same route (Restock Calculator "Create restock request") are not checked.
+- **No quantities** reach a store: the API answers carry yes/no, codes, names and
+  photos only.
+- **Admin side unchanged:** approve, dispatch and receive work as before; requests
+  sent before this change keep working.
+- **Tests:** `npx tsx scripts/test-restock-office-check.ts` (pure) and
+  `node scripts/e2e/restock-office/run.mjs [outDir]` (built app + mocked Shopify,
+  test stores AGK-001 / STR-009 only; submits 2 requests noted "E2E TEST
+  (automated) - safe to reject").
 
 ## Colour Catalogue (live, read-only Office HQ)
 
@@ -340,7 +385,8 @@ There is no photo upload: photos come only from Shopify (see Photos below).
   (`KEPT_COLOUR_NUMBERS`); every other number is flush (discontinued). Ankle,
   Half, Crew split into Regular / Flush colours; No Show only shows a flush
   block if a non-kept number has stock; Kids is one block.
-- **Who sees what:** store view = codes only, 4+ pairs only (`STORE_MIN_PAIRS`).
+- **Who sees what:** store view = codes only, 4+ pairs only (`OFFICE_AVAILABLE_MIN_PAIRS`
+  in `lib/catalogue/config.ts`, also used by the store restock request check).
   Admin view = 1+ pairs plus kept colours at 0 ("out of stock"), 3 or fewer in red,
   per-section summary. A store login always gets the store view from the
   server (asking for `?view=admin` still returns no quantities).

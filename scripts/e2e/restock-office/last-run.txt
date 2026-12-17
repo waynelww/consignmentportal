@@ -1,0 +1,208 @@
+PASS | AGK-001 @ desktop | Shopify read fails on open: shows "Couldn't load stock from Shopify, try again" + Retry
+PASS | AGK-001 @ desktop | Shopify read fails: no products can be requested (list and submit hidden)
+PASS | AGK-001 @ desktop | Retry works: products load after Shopify is back
+PASS | AGK-001 @ desktop | one Office read per open/Retry (1 product lookup, 5 variant reads) | 6 queries
+PASS | AGK-001 @ desktop | nothing overflows (page open) | 1280 <= 1280
+PASS | AGK-001 @ desktop | A19 greyed with "Out of stock at Office"
+PASS | AGK-001 @ desktop | A19 cannot be added (toggle disabled, no quantity box)
+PASS | AGK-001 @ desktop | A18 greyed with "Out of stock at Office"
+PASS | AGK-001 @ desktop | A18 cannot be added (toggle disabled, no quantity box)
+PASS | AGK-001 @ desktop | A12 greyed with "Out of stock at Office"
+PASS | AGK-001 @ desktop | A12 cannot be added (toggle disabled, no quantity box)
+PASS | AGK-001 @ desktop | A16 greyed with "Out of stock at Office"
+PASS | AGK-001 @ desktop | A16 cannot be added (toggle disabled, no quantity box)
+PASS | AGK-001 @ desktop | cutoff: A18 with 3 pairs blocked
+PASS | AGK-001 @ desktop | cutoff: A17 with 4 pairs allowed
+PASS | AGK-001 @ desktop | A19: up to 3 suggestions under "Similar colours in stock:" | A21, A27, A38 (Similar colours in stock:)
+PASS | AGK-001 @ desktop | A19: same cut only
+PASS | AGK-001 @ desktop | A19: only colours available at Office (none of the out ones)
+PASS | AGK-001 @ desktop | A19: regular before flush
+PASS | AGK-001 @ desktop | A19: flush ones carry the Flush tag
+PASS | AGK-001 @ desktop | A19: suggestions show codes only, no quantities | Similar colours in stock: Teddy Brown A21 Classic Black A27 A38
+PASS | AGK-001 @ desktop | A18: up to 3 suggestions under "Similar colours in stock:" | A27, A38, A21 (Similar colours in stock:)
+PASS | AGK-001 @ desktop | A18: same cut only
+PASS | AGK-001 @ desktop | A18: only colours available at Office (none of the out ones)
+PASS | AGK-001 @ desktop | A18: regular before flush
+PASS | AGK-001 @ desktop | A18: flush ones carry the Flush tag
+PASS | AGK-001 @ desktop | A18: suggestions show codes only, no quantities | Similar colours in stock: Classic Black A27 A38 Teddy Brown A21
+PASS | AGK-001 @ desktop | A12: up to 3 suggestions under "Similar colours in stock:" | A6, A14, A38 (Similar colours in stock:)
+PASS | AGK-001 @ desktop | A12: same cut only
+PASS | AGK-001 @ desktop | A12: only colours available at Office (none of the out ones)
+PASS | AGK-001 @ desktop | A12: regular before flush
+PASS | AGK-001 @ desktop | A12: flush ones carry the Flush tag
+PASS | AGK-001 @ desktop | A12: suggestions show codes only, no quantities | Similar colours in stock: A6 A14 A38
+PASS | AGK-001 @ desktop | A16: up to 3 suggestions under "Similar colours in stock:" | A38, A6, A14 (Similar colours in stock:)
+PASS | AGK-001 @ desktop | A16: same cut only
+PASS | AGK-001 @ desktop | A16: only colours available at Office (none of the out ones)
+PASS | AGK-001 @ desktop | A16: regular before flush
+PASS | AGK-001 @ desktop | A16: flush ones carry the Flush tag
+PASS | AGK-001 @ desktop | A16: suggestions show codes only, no quantities | Similar colours in stock: A38 A6 A14
+PASS | AGK-001 @ desktop | A12 Deem Blue: blues offered, no grey/white (A17 Light Grey, A9 Grey Blue, A26) | A6, A14, A38
+PASS | AGK-001 @ desktop | nothing overflows (suggestions) | 1280 <= 1280
+PASS | AGK-001 @ desktop | tap A21 under A19: A21 is added to the request with the same quantity | qty 24, expected 24
+PASS | AGK-001 @ desktop | swapped-in A21 shows its product name
+PASS | AGK-001 @ desktop | after the swap A19 stays out and unselected
+PASS | AGK-001 @ desktop | nothing overflows (after swap) | 1280 <= 1280
+PASS | AGK-001 @ desktop | available A17 can be selected
+PASS | AGK-001 @ desktop | API refusal shows "A21 is out of stock at Office. Pick a similar colour."
+PASS | AGK-001 @ desktop | refused A21 is greyed out on the page
+PASS | AGK-001 @ desktop | Shopify read fails on submit: "Couldn't check Office stock, try again", nothing saved
+PASS | AGK-001 @ desktop | nothing overflows (after refusals) | 1280 <= 1280
+PASS | AGK-001 @ desktop | request submits (success screen)
+PASS | AGK-001 @ desktop | no quantities in any store API response (6 responses checked)
+PASS | AGK-001 @ desktop | API returned 409 with the refused product for the out colour
+PASS | AGK-001 @ desktop | API returned 503 when the Shopify read failed
+PASS | AGK-001 @ desktop | no console errors
+PASS | AGK-001 @ desktop | no failed requests (other than the ones forced on purpose)
+PASS | AGK-001 @ phone390 | Shopify read fails on open: shows "Couldn't load stock from Shopify, try again" + Retry
+PASS | AGK-001 @ phone390 | Shopify read fails: no products can be requested (list and submit hidden)
+PASS | AGK-001 @ phone390 | Retry works: products load after Shopify is back
+PASS | AGK-001 @ phone390 | one Office read per open/Retry (1 product lookup, 5 variant reads) | 6 queries
+PASS | AGK-001 @ phone390 | nothing overflows (page open) | 390 <= 390
+PASS | AGK-001 @ phone390 | A19 greyed with "Out of stock at Office"
+PASS | AGK-001 @ phone390 | A19 cannot be added (toggle disabled, no quantity box)
+PASS | AGK-001 @ phone390 | A18 greyed with "Out of stock at Office"
+PASS | AGK-001 @ phone390 | A18 cannot be added (toggle disabled, no quantity box)
+PASS | AGK-001 @ phone390 | A12 greyed with "Out of stock at Office"
+PASS | AGK-001 @ phone390 | A12 cannot be added (toggle disabled, no quantity box)
+PASS | AGK-001 @ phone390 | A16 greyed with "Out of stock at Office"
+PASS | AGK-001 @ phone390 | A16 cannot be added (toggle disabled, no quantity box)
+PASS | AGK-001 @ phone390 | cutoff: A18 with 3 pairs blocked
+PASS | AGK-001 @ phone390 | cutoff: A17 with 4 pairs allowed
+PASS | AGK-001 @ phone390 | A19: up to 3 suggestions under "Similar colours in stock:" | A21, A27, A38 (Similar colours in stock:)
+PASS | AGK-001 @ phone390 | A19: same cut only
+PASS | AGK-001 @ phone390 | A19: only colours available at Office (none of the out ones)
+PASS | AGK-001 @ phone390 | A19: regular before flush
+PASS | AGK-001 @ phone390 | A19: flush ones carry the Flush tag
+PASS | AGK-001 @ phone390 | A19: suggestions show codes only, no quantities | Similar colours in stock: Teddy Brown A21 Classic Black A27 A38
+PASS | AGK-001 @ phone390 | A18: up to 3 suggestions under "Similar colours in stock:" | A27, A38, A21 (Similar colours in stock:)
+PASS | AGK-001 @ phone390 | A18: same cut only
+PASS | AGK-001 @ phone390 | A18: only colours available at Office (none of the out ones)
+PASS | AGK-001 @ phone390 | A18: regular before flush
+PASS | AGK-001 @ phone390 | A18: flush ones carry the Flush tag
+PASS | AGK-001 @ phone390 | A18: suggestions show codes only, no quantities | Similar colours in stock: Classic Black A27 A38 Teddy Brown A21
+PASS | AGK-001 @ phone390 | A12: up to 3 suggestions under "Similar colours in stock:" | A6, A14, A38 (Similar colours in stock:)
+PASS | AGK-001 @ phone390 | A12: same cut only
+PASS | AGK-001 @ phone390 | A12: only colours available at Office (none of the out ones)
+PASS | AGK-001 @ phone390 | A12: regular before flush
+PASS | AGK-001 @ phone390 | A12: flush ones carry the Flush tag
+PASS | AGK-001 @ phone390 | A12: suggestions show codes only, no quantities | Similar colours in stock: A6 A14 A38
+PASS | AGK-001 @ phone390 | A16: up to 3 suggestions under "Similar colours in stock:" | A38, A6, A14 (Similar colours in stock:)
+PASS | AGK-001 @ phone390 | A16: same cut only
+PASS | AGK-001 @ phone390 | A16: only colours available at Office (none of the out ones)
+PASS | AGK-001 @ phone390 | A16: regular before flush
+PASS | AGK-001 @ phone390 | A16: flush ones carry the Flush tag
+PASS | AGK-001 @ phone390 | A16: suggestions show codes only, no quantities | Similar colours in stock: A38 A6 A14
+PASS | AGK-001 @ phone390 | A12 Deem Blue: blues offered, no grey/white (A17 Light Grey, A9 Grey Blue, A26) | A6, A14, A38
+PASS | AGK-001 @ phone390 | nothing overflows (suggestions) | 390 <= 390
+PASS | AGK-001 @ phone390 | tap A21 under A19: A21 is added to the request with the same quantity | qty 24, expected 24
+PASS | AGK-001 @ phone390 | swapped-in A21 shows its product name
+PASS | AGK-001 @ phone390 | after the swap A19 stays out and unselected
+PASS | AGK-001 @ phone390 | nothing overflows (after swap) | 390 <= 390
+PASS | AGK-001 @ phone390 | available A17 can be selected
+PASS | AGK-001 @ phone390 | API refusal shows "A21 is out of stock at Office. Pick a similar colour."
+PASS | AGK-001 @ phone390 | refused A21 is greyed out on the page
+PASS | AGK-001 @ phone390 | Shopify read fails on submit: "Couldn't check Office stock, try again", nothing saved
+PASS | AGK-001 @ phone390 | nothing overflows (after refusals) | 390 <= 390
+PASS | AGK-001 @ phone390 | no quantities in any store API response (5 responses checked)
+PASS | AGK-001 @ phone390 | API returned 409 with the refused product for the out colour
+PASS | AGK-001 @ phone390 | API returned 503 when the Shopify read failed
+PASS | AGK-001 @ phone390 | no console errors
+PASS | AGK-001 @ phone390 | no failed requests (other than the ones forced on purpose)
+PASS | STR-009 @ desktop | Shopify read fails on open: shows "Couldn't load stock from Shopify, try again" + Retry
+PASS | STR-009 @ desktop | Shopify read fails: no products can be requested (list and submit hidden)
+PASS | STR-009 @ desktop | Retry works: products load after Shopify is back
+PASS | STR-009 @ desktop | one Office read per open/Retry (1 product lookup, 5 variant reads) | 6 queries
+PASS | STR-009 @ desktop | nothing overflows (page open) | 1280 <= 1280
+PASS | STR-009 @ desktop | H26 greyed with "Out of stock at Office"
+PASS | STR-009 @ desktop | H26 cannot be added (toggle disabled, no quantity box)
+PASS | STR-009 @ desktop | C27 greyed with "Out of stock at Office"
+PASS | STR-009 @ desktop | C27 cannot be added (toggle disabled, no quantity box)
+PASS | STR-009 @ desktop | A16 greyed with "Out of stock at Office"
+PASS | STR-009 @ desktop | A16 cannot be added (toggle disabled, no quantity box)
+PASS | STR-009 @ desktop | cutoff: C27 with 3 pairs blocked
+PASS | STR-009 @ desktop | cutoff: C26 with 20 pairs allowed
+PASS | STR-009 @ desktop | H26: up to 3 suggestions under "Similar colours in stock:" | H46, H54, H55 (Similar colours in stock:)
+PASS | STR-009 @ desktop | H26: same cut only
+PASS | STR-009 @ desktop | H26: only colours available at Office (none of the out ones)
+PASS | STR-009 @ desktop | H26: regular before flush
+PASS | STR-009 @ desktop | H26: flush ones carry the Flush tag
+PASS | STR-009 @ desktop | H26: suggestions show codes only, no quantities | Similar colours in stock: H46 H54 Grey Green H55
+PASS | STR-009 @ desktop | C27: up to 3 suggestions under "Similar colours in stock:" | C18, C19, C38 (Similar colours in stock:)
+PASS | STR-009 @ desktop | C27: same cut only
+PASS | STR-009 @ desktop | C27: only colours available at Office (none of the out ones)
+PASS | STR-009 @ desktop | C27: regular before flush
+PASS | STR-009 @ desktop | C27: flush ones carry the Flush tag
+PASS | STR-009 @ desktop | C27: suggestions show codes only, no quantities | Similar colours in stock: C18 Dark Coffee C19 C38
+PASS | STR-009 @ desktop | A16: up to 3 suggestions under "Similar colours in stock:" | A38, A6, A14 (Similar colours in stock:)
+PASS | STR-009 @ desktop | A16: same cut only
+PASS | STR-009 @ desktop | A16: only colours available at Office (none of the out ones)
+PASS | STR-009 @ desktop | A16: regular before flush
+PASS | STR-009 @ desktop | A16: flush ones carry the Flush tag
+PASS | STR-009 @ desktop | A16: suggestions show codes only, no quantities | Similar colours in stock: A38 A6 A14
+PASS | STR-009 @ desktop | nothing overflows (suggestions) | 1280 <= 1280
+PASS | STR-009 @ desktop | tap H46 under H26: H46 is added to the request with the same quantity | qty 20, expected 20
+PASS | STR-009 @ desktop | swapped-in H46 shows its product name
+PASS | STR-009 @ desktop | after the swap H26 stays out and unselected
+PASS | STR-009 @ desktop | nothing overflows (after swap) | 1280 <= 1280
+PASS | STR-009 @ desktop | available C26 can be selected
+PASS | STR-009 @ desktop | API refusal shows "H46 is out of stock at Office. Pick a similar colour."
+PASS | STR-009 @ desktop | refused H46 is greyed out on the page
+PASS | STR-009 @ desktop | Shopify read fails on submit: "Couldn't check Office stock, try again", nothing saved
+PASS | STR-009 @ desktop | nothing overflows (after refusals) | 1280 <= 1280
+PASS | STR-009 @ desktop | no quantities in any store API response (5 responses checked)
+PASS | STR-009 @ desktop | API returned 409 with the refused product for the out colour
+PASS | STR-009 @ desktop | API returned 503 when the Shopify read failed
+PASS | STR-009 @ desktop | no console errors
+PASS | STR-009 @ desktop | no failed requests (other than the ones forced on purpose)
+PASS | STR-009 @ phone390 | Shopify read fails on open: shows "Couldn't load stock from Shopify, try again" + Retry
+PASS | STR-009 @ phone390 | Shopify read fails: no products can be requested (list and submit hidden)
+PASS | STR-009 @ phone390 | Retry works: products load after Shopify is back
+PASS | STR-009 @ phone390 | one Office read per open/Retry (1 product lookup, 5 variant reads) | 6 queries
+PASS | STR-009 @ phone390 | nothing overflows (page open) | 390 <= 390
+PASS | STR-009 @ phone390 | H26 greyed with "Out of stock at Office"
+PASS | STR-009 @ phone390 | H26 cannot be added (toggle disabled, no quantity box)
+PASS | STR-009 @ phone390 | C27 greyed with "Out of stock at Office"
+PASS | STR-009 @ phone390 | C27 cannot be added (toggle disabled, no quantity box)
+PASS | STR-009 @ phone390 | A16 greyed with "Out of stock at Office"
+PASS | STR-009 @ phone390 | A16 cannot be added (toggle disabled, no quantity box)
+PASS | STR-009 @ phone390 | cutoff: C27 with 3 pairs blocked
+PASS | STR-009 @ phone390 | cutoff: C26 with 20 pairs allowed
+PASS | STR-009 @ phone390 | H26: up to 3 suggestions under "Similar colours in stock:" | H46, H54, H55 (Similar colours in stock:)
+PASS | STR-009 @ phone390 | H26: same cut only
+PASS | STR-009 @ phone390 | H26: only colours available at Office (none of the out ones)
+PASS | STR-009 @ phone390 | H26: regular before flush
+PASS | STR-009 @ phone390 | H26: flush ones carry the Flush tag
+PASS | STR-009 @ phone390 | H26: suggestions show codes only, no quantities | Similar colours in stock: H46 H54 Grey Green H55
+PASS | STR-009 @ phone390 | C27: up to 3 suggestions under "Similar colours in stock:" | C18, C19, C38 (Similar colours in stock:)
+PASS | STR-009 @ phone390 | C27: same cut only
+PASS | STR-009 @ phone390 | C27: only colours available at Office (none of the out ones)
+PASS | STR-009 @ phone390 | C27: regular before flush
+PASS | STR-009 @ phone390 | C27: flush ones carry the Flush tag
+PASS | STR-009 @ phone390 | C27: suggestions show codes only, no quantities | Similar colours in stock: C18 Dark Coffee C19 C38
+PASS | STR-009 @ phone390 | A16: up to 3 suggestions under "Similar colours in stock:" | A38, A6, A14 (Similar colours in stock:)
+PASS | STR-009 @ phone390 | A16: same cut only
+PASS | STR-009 @ phone390 | A16: only colours available at Office (none of the out ones)
+PASS | STR-009 @ phone390 | A16: regular before flush
+PASS | STR-009 @ phone390 | A16: flush ones carry the Flush tag
+PASS | STR-009 @ phone390 | A16: suggestions show codes only, no quantities | Similar colours in stock: A38 A6 A14
+PASS | STR-009 @ phone390 | nothing overflows (suggestions) | 390 <= 390
+PASS | STR-009 @ phone390 | tap H46 under H26: H46 is added to the request with the same quantity | qty 20, expected 20
+PASS | STR-009 @ phone390 | swapped-in H46 shows its product name
+PASS | STR-009 @ phone390 | after the swap H26 stays out and unselected
+PASS | STR-009 @ phone390 | nothing overflows (after swap) | 390 <= 390
+PASS | STR-009 @ phone390 | available C26 can be selected
+PASS | STR-009 @ phone390 | API refusal shows "H46 is out of stock at Office. Pick a similar colour."
+PASS | STR-009 @ phone390 | refused H46 is greyed out on the page
+PASS | STR-009 @ phone390 | Shopify read fails on submit: "Couldn't check Office stock, try again", nothing saved
+PASS | STR-009 @ phone390 | nothing overflows (after refusals) | 390 <= 390
+PASS | STR-009 @ phone390 | request submits (success screen)
+PASS | STR-009 @ phone390 | no quantities in any store API response (6 responses checked)
+PASS | STR-009 @ phone390 | API returned 409 with the refused product for the out colour
+PASS | STR-009 @ phone390 | API returned 503 when the Shopify read failed
+PASS | STR-009 @ phone390 | no console errors
+PASS | STR-009 @ phone390 | no failed requests (other than the ones forced on purpose)
+PASS | global | no rows added to location_stock / stock_transfers | {"before":{"location_stock":"476 rows, latest 2026-12-17T02:48:09.158809+00:00","stock_transfers":"1064 rows, latest 2026-12-17T02:48:09.158809+00:00"},"after":{"location_stock":"476 rows, latest 2026-12-17T02:48:09.158809+00:00","stock_transfers":"1064 rows, latest 2026-12-17T02:48:09.158809+00:00"}}
+PASS | global | Shopify got read-only queries only (no mutation ever sent) | 92 requests
+PASS | global | app used the mock token, never a real Shopify token
+PASS | global | the 2 submitted test requests are saved with only available colours | 9bb16fa3-b693-4785-bda3-476684265a39 (C26); 9eaa1317-0832-4209-af3a-52e847680a67 (A20 A10 A11 A13 A14 A15 A17 A1)

@@ -26,8 +26,18 @@ export const CATALOGUE_SECTIONS: readonly { key: CutKey; title: string; productT
   { key: 'V', title: 'No Show', productTitle: 'Plain Series - No Show Socks', flushSplit: true },
 ]
 
-/** Store view shows a colour only from this many pairs (exactly 3 is left out). */
-export const STORE_MIN_PAIRS = 4
+/**
+ * "Available at Office": this many pairs or more at Office (HQ) (exactly 3 is not).
+ * ONE cutoff for the store catalogue AND the store restock request (page + API).
+ */
+export const OFFICE_AVAILABLE_MIN_PAIRS = 4
+/** Store view shows a colour only from this many pairs (same cutoff as above). */
+export const STORE_MIN_PAIRS = OFFICE_AVAILABLE_MIN_PAIRS
+
+/** True when Office (HQ) holds enough pairs for a store to see / request the colour. */
+export function isAvailableAtOffice(qty: number): boolean {
+  return qty >= OFFICE_AVAILABLE_MIN_PAIRS
+}
 /** Admin view: this many pairs or fewer (incl. out of stock) shows in red. */
 export const LOW_RED_MAX = 3
 /** Admin summary "close to cutoff": STORE_MIN_PAIRS .. this many pairs. */
@@ -41,3 +51,12 @@ export const SHOPIFY_ERROR_MESSAGE = "Couldn't load stock from Shopify, try agai
 
 /** Collab products reuse our SKUs; never show them. */
 export const COLLAB_PATTERN = /luwis|we\s*want\s*jam|\bwwj\b/i
+
+// Store restock request: Office (HQ) check and similar-colour suggestions.
+/** Up to this many similar colours are offered for an out-of-stock colour. */
+export const RESTOCK_MAX_SUGGESTIONS = 3
+/** CIEDE2000 above this = not really similar: the options are labelled "Closest available". */
+export const SIMILAR_MAX_DELTA_E = 25
+export const OFFICE_OUT_LABEL = 'Out of stock at Office'
+export const OFFICE_CHECK_ERROR_MESSAGE = "Couldn't check Office stock, try again"
+export const officeOutMessage = (code: string) => `${code} is out of stock at Office. Pick a similar colour.`
