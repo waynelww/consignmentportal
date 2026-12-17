@@ -1,11 +1,10 @@
 // READ-ONLY live check of the Colour Catalogue against Shopify Office (HQ).
 // Runs Shopify queries only; writes nothing anywhere except the optional PDFs to outDir.
 // Run: npx tsx scripts/check-colour-catalogue-live.ts [outDir]
-// Needs SHOPIFY_STORE_DOMAIN + SHOPIFY_ADMIN_TOKEN (and Supabase keys for uploaded photos).
+// Needs SHOPIFY_STORE_DOMAIN + SHOPIFY_ADMIN_TOKEN. Photos come only from Shopify.
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createClient } from '@supabase/supabase-js'
 import { findCatalogueProducts, readOfficeStock, readProductVariants } from '../lib/catalogue/read-office-stock'
 import { buildAdminCatalogue, buildStoreCatalogue, pdfFileName, toItems } from '../lib/catalogue/build'
 import { CATALOGUE_SECTIONS } from '../lib/catalogue/config'
@@ -42,20 +41,31 @@ async function main() {
     console.log(`  ${s.title}: store regular ${m.regularInStore}/${m.regularTotal}, flush ${m.flushInStore}/${m.flushWithStock}; left out ${m.leftOut.map((c) => `${c.label}(${c.qty})`).join(' ') || '-'}; out ${m.outOfStock}; close ${m.closeToCutoff.map((c) => `${c.label}(${c.qty})`).join(' ') || '-'}`)
   }
 
-  if (outDir) {
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL
-    const key = process.env.SUPABASE_SERVICE_ROLE_KEY
-    const db = createClient(url!, key!, { auth: { persistSession: false } })
-    const shopifyPdf = new Map<string, string>()
-    for (const s of read.sections) for (const i of toItems(s)) if (i.shopifyPdfImage) shopifyPdf.set(i.sku, i.shopifyPdfImage)
+  // Every colour in all 5 sections has its Shopify variant photo (screen + small PDF copy).
+  const allItems = read.sections.flatMap((s) => toItems(s))
+  const noPhoto = allItems.filter((i) => !i.shopifyImage || !i.shopifyPdfImage).map((i) => i.label)
+  console.log(`  Shopify photos: ${allItems.length - noPhoto.length}/${allItems.length} colours${noPhoto.length ? `, missing: ${noPhoto.join(' ')}` : ''}`)
+  assert.equal(noPhoto.length, 0, 'every colour has a Shopify photo')
+  assert.ok(allItems.every((i) => /_400x\./.test(i.shopifyPdfImage ?? '')), 'PDF images are asked for at 400 px wide')
+  for (const cat of [admin, store]) {
+    const tiles = cat.sections.flatMap((s) => s.blocks.flatMap((b) => b.tiles))
+    assert.ok(tiles.every((t) => t.photo), `${cat.view}: every tile on screen has a photo`)
+  }
+
+  {
+    const pdfUrls = new Map(allItems.map((i) => [i.sku, i.shopifyPdfImage ?? null]))
     for (const cat of [admin, store]) {
       const t1 = Date.now()
       const skus = cat.sections.flatMap((s) => s.blocks.flatMap((b) => b.tiles.map((t) => t.sku)))
-      const images = await fetchPdfImages(db, skus, (sku) => ({ uploadPath: null, shopifyUrl: shopifyPdf.get(sku) ?? null }))
+      const images = await fetchPdfImages(skus, (sku) => pdfUrls.get(sku) ?? null)
       const { bytes, layout } = await generateColourCataloguePdf(cat, images)
       const name = pdfFileName(cat.view, cat.readAt)
-      writeFileSync(join(outDir, name), bytes)
-      console.log(`  ${name}: ${layout.pages} pages, ${layout.tiles.length} tiles (${layout.tiles.filter((t) => t.photo).length} photos), ${(bytes.length / 1024).toFixed(0)} KB, ${Date.now() - t1} ms`)
+      if (outDir) writeFileSync(join(outDir, name), bytes)
+      const ms = Date.now() - t1
+      console.log(`  ${name}: ${layout.pages} pages, ${layout.tiles.length} tiles (${layout.tiles.filter((t) => t.photo).length} photos), ${(bytes.length / 1024).toFixed(0)} KB, ${ms} ms`)
+      assert.ok(layout.tiles.length > 0 && layout.tiles.every((t) => t.photo), `${cat.view} PDF: every tile has its photo`)
+      assert.ok(bytes.length < 4_000_000, `${cat.view} PDF under Vercel's 4.5 MB response cap`)
+      assert.ok(ms < 30_000, `${cat.view} PDF well inside the 60 s limit`)
     }
   }
   console.log('Live check passed (read-only)')

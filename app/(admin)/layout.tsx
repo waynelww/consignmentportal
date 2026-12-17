@@ -36,7 +36,6 @@ import {
   ShoppingBasket,
   Boxes,
   Palette,
-  Images,
 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
@@ -68,7 +67,6 @@ const NAV_SECTIONS = [
       { label: 'Commissions', href: '/admin/commissions', icon: DollarSign },
       { label: 'Follow-ups', href: '/admin/followups', icon: ClipboardCheck },
       { label: 'Colour Catalogue', href: '/admin/catalogue', icon: Palette },
-      { label: 'Catalogue photos', href: '/admin/catalogue/photos', icon: Images },
     ],
   },
   {
@@ -132,7 +130,7 @@ const ALL_NAV_HREFS = NAV_SECTIONS.flatMap((s) => s.items.map((i) => i.href))
 
 /**
  * Is this nav item the current page? '/hr' is inside '/admin/hr/manage', so it needs an exact
- * match. When a longer nav address also matches (/admin/catalogue/photos), only that one is active.
+ * match. When a longer nav address also matches, only that one is active.
  */
 function isNavActive(pathname: string, href: string): boolean {
   if (href === '/hr') return pathname === href
@@ -194,7 +192,6 @@ function getPageTitle(pathname: string): string {
     '/admin/exports': 'Data Export',
     '/admin/commissions': 'Commissions',
     '/admin/followups': 'Follow-ups',
-    '/admin/catalogue/photos': 'Catalogue photos',
     '/admin/catalogue': 'Colour Catalogue',
     '/admin/promos': 'Promos',
     '/admin/gang': 'Xocks Gang',

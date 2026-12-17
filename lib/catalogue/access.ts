@@ -11,10 +11,6 @@ export function resolveView(role: string | null | undefined, hasStore: boolean, 
   return null
 }
 
-export function canManagePhotos(role: string | null | undefined): boolean {
-  return role === 'super_admin' || role === 'ops_manager'
-}
-
 export async function currentViewer(): Promise<{ userId: string; role: string | null; hasStore: boolean } | null> {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()

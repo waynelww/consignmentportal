@@ -4,8 +4,7 @@
 // Every open (and every Retry / view switch) asks the server for a fresh,
 // read-only Shopify read; old numbers are cleared first and never shown as current.
 import { useCallback, useEffect, useRef, useState } from 'react'
-import Link from 'next/link'
-import { Download, RefreshCw, Images } from 'lucide-react'
+import { Download, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import {
@@ -24,7 +23,6 @@ export function CatalogueView({ mode }: { mode: Mode }) {
   const [preview, setPreview] = useState(false)
   const view: Mode = mode === 'admin' && !preview ? 'admin' : 'store'
   const [data, setData] = useState<Catalogue | null>(null)
-  const [photosReady, setPhotosReady] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [downloading, setDownloading] = useState(false)
@@ -44,7 +42,6 @@ export function CatalogueView({ mode }: { mode: Mode }) {
         return
       }
       setData(json as unknown as Catalogue)
-      if (typeof json.photosReady === 'boolean') setPhotosReady(json.photosReady)
     } catch {
       if (id === reqId.current) setError(SHOPIFY_ERROR_MESSAGE)
     } finally {
@@ -96,11 +93,6 @@ export function CatalogueView({ mode }: { mode: Mode }) {
           </label>
         ) : <span />}
         <div className="flex items-center gap-2">
-          {mode === 'admin' && (
-            <Link href="/admin/catalogue/photos" className="inline-flex items-center gap-1.5 text-sm font-medium text-gray-700 bg-white border border-gray-200 px-3 py-2 rounded-lg hover:bg-gray-50">
-              <Images size={16} /> Catalogue photos
-            </Link>
-          )}
           <button
             type="button"
             onClick={downloadPdf}
@@ -114,11 +106,6 @@ export function CatalogueView({ mode }: { mode: Mode }) {
 
       {mode === 'admin' && preview && (
         <p className="mb-3 text-xs text-gray-500">This is what stores see: codes only, colours with 4 pairs or more.</p>
-      )}
-      {mode === 'admin' && !photosReady && (
-        <p className="mb-3 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-          Catalogue photo store is not set up yet, so Shopify photos are used.
-        </p>
       )}
 
       <div className="bg-white rounded-xl border border-gray-100 shadow-sm p-4 sm:p-6">

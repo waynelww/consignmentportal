@@ -7,7 +7,6 @@ import { fetchPdfImages } from '@/lib/catalogue/pdf-images'
 import { pdfFileName } from '@/lib/catalogue/build'
 import { SHOPIFY_ERROR_MESSAGE } from '@/lib/catalogue/config'
 import { generateColourCataloguePdf } from '@/lib/pdf/generate-colour-catalogue'
-import { createServiceClient } from '@/lib/supabase/server'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -22,14 +21,14 @@ export async function GET(request: NextRequest) {
 
   let loaded
   try {
-    loaded = await loadCatalogue(view, { signScreenUrls: false })
+    loaded = await loadCatalogue(view)
   } catch (e) {
     console.error(`[catalogue] PDF Shopify read failed: ${e instanceof Error ? e.message : e}`)
     return Response.json({ error: SHOPIFY_ERROR_MESSAGE }, { status: 502, headers: NO_STORE })
   }
   try {
     const skus = loaded.catalogue.sections.flatMap((s) => s.blocks.flatMap((b) => b.tiles.map((t) => t.sku)))
-    const images = await fetchPdfImages(await createServiceClient(), skus, loaded.pdfImageFor)
+    const images = await fetchPdfImages(skus, loaded.pdfImageUrlFor)
     const { bytes } = await generateColourCataloguePdf(loaded.catalogue, images)
     const name = pdfFileName(view, loaded.catalogue.readAt)
     return new Response(Buffer.from(bytes), {

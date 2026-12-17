@@ -321,8 +321,8 @@ or DO are skipped. Anything that is not a Plain Series code gets no suggestion.
 
 Replaces the PDF that was made 3×/day outside XCMS. Admin + ops: Consignment →
 **Colour Catalogue** (`/admin/catalogue`, with quantities, "Preview store view"
-toggle) and **Catalogue photos** (`/admin/catalogue/photos`). Stores: dashboard →
-Colour Catalogue (`/store/catalogue`, codes only).
+toggle). Stores: dashboard → Colour Catalogue (`/store/catalogue`, codes only).
+There is no photo upload: photos come only from Shopify (see Photos below).
 
 - **Live every time, read-only.** Each page open, Retry and PDF download runs a
   fresh Shopify Admin GraphQL *query* (`lib/catalogue/read-office-stock.ts`,
@@ -348,11 +348,20 @@ Colour Catalogue (`/store/catalogue`, codes only).
   "Xocks Colour Catalog (with qty) - <D Mon YYYY> <h:mma>.pdf" and
   "Xocks Colour Catalog - …" in MYT. Browsers replace the ":" with "_" when
   saving (they do not allow ":" in file names); the server sends the exact name.
-- **Photos:** uploaded photo (private bucket `catalogue-photos`, table
-  `catalogue_photos`, audit log `catalogue_photo_log`; migration
-  `20261223_catalogue_photos.sql`, applied 17 Dec 2026) → Shopify variant image
-  → grey tile with the colour name. If the photo store is missing, the catalogue
-  falls back to Shopify photos and uploads are off.
+- **Photos (Shopify only, since 17 Dec 2026):** each colour shows its Shopify
+  variant photo (the variant's media, first image), read in the same live query.
+  No photo → plain grey tile with the colour name. To change a photo, change the
+  variant's image in Shopify. The screen asks Shopify for a 600 px copy; the PDF
+  asks for a 400 px copy and re-compresses it to a small JPEG with `sharp`
+  (`lib/catalogue/pdf-images.ts`), 12 images at a time, 6 s per image, so the
+  PDFs stay small (about 1.9 MB admin, 1.5 MB store) and quick (about 1–2 s for
+  the images) — well inside Vercel's 60 s and 4.5 MB limits.
+- **No longer used (left in the database on purpose, not dropped):** the
+  `catalogue_photos` and `catalogue_photo_log` tables and the private
+  `catalogue-photos` bucket from migration `20261223_catalogue_photos.sql`
+  (applied 17 Dec 2026). The Catalogue photos page, menu item and upload API
+  were removed on 17 Dec 2026, and no code reads or writes them. Drop them
+  only with the operator's explicit OK, through a new migration.
 - **Tests:** `npx tsx scripts/test-colour-catalogue.ts [outDir]` (pure, sample
   PDFs) and `npx tsx scripts/check-colour-catalogue-live.ts [outDir]` (live,
   read-only).
