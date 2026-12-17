@@ -77,7 +77,7 @@ export type HookType = (typeof HOOK_TYPES)[number]
 export const DEFAULT_HOOK_TYPE: HookType = 'medium'
 export const HOOK_TYPE_LABELS: Record<HookType, string> = { medium: 'Medium', short: 'Short' }
 
-/** Panels on a pegboard rack whose recipe has 4 panels: the owner can run it with 3 (see PlacedFixture.panels). */
+/** Stock panels on a pegboard rack whose recipe has 4 or more panels: 3 by default, 4 optional (see PlacedFixture.panels). */
 export const RACK_PANEL_OPTIONS = [3, 4] as const
 export type RackPanelCount = (typeof RACK_PANEL_OPTIONS)[number]
 
@@ -153,8 +153,9 @@ export interface PlacedFixture {
    */
   bring_patch_machines?: boolean
   /**
-   * Pegboard racks whose recipe has 4 panels only: 3 or 4 panels on this rack. Missing = the recipe's
-   * count (4). Hooks are counted from it (rack-hooks.ts rackPanels). Stripped on save for any other fixture.
+   * Pegboard racks whose recipe has 4 or more panels only: the stock panels (from the top). Missing = 3;
+   * 4 = the optional 4th panel is used too. Hooks are counted from it (rack-hooks.ts rackPanels). Stripped on
+   * save for any other fixture.
    */
   panels?: RackPanelCount
   /**

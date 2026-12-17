@@ -31,9 +31,10 @@ const LAYOUT = layoutHooks({})
 const CAT: Record<string, string> = { A: 'ankle', B: 'crew', C: 'half', D: 'crew' }
 const categoryOf = (pid: string) => CAT[pid] ?? 'other'
 
+// The rack is set to 4 stock panels (24 hooks at 6); with nothing stored it would run the default 3.
 function rack(over: Partial<PlacedFixture> = {}): PlacedFixture {
   return {
-    id: 'r1', fixture_id: 'fx-rack', x: 0, y: 0, rotation: 0, types: ['ankle', 'crew'], product_ids: ['A', 'B'],
+    id: 'r1', fixture_id: 'fx-rack', x: 0, y: 0, rotation: 0, panels: 4, types: ['ankle', 'crew'], product_ids: ['A', 'B'],
     patches: false, colour_mode: 'auto', hooks: { A: 0, B: 0 }, ...over,
   }
 }

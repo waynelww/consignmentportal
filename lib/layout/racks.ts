@@ -10,6 +10,7 @@
 import { metresPerUnit } from './heights'
 import { rectOf, type Rect } from './geometry'
 import type { FixtureDef, LayoutContent, RecipeLine } from './types'
+import { defaultStockPanels } from './rack-hooks'
 
 /** A rack taller than this is a "tall" rack (top logo board and light rail). Short racks are 1 m. */
 export const TALL_RACK_MIN_M = 1.5
@@ -258,7 +259,7 @@ export function pegboardSpecFor(args: {
   cellMetres: number
   hooksPerBoard: number
   partName: (partId: string) => string
-  /** Stock panels this placed rack runs with (rackPanels). Missing = min(4, the recipe's count). */
+  /** Stock panels this placed rack runs with (rackPanels). Missing = the default: 3 on a recipe of 4 or more, else all. */
   stockPanels?: number
 }): PegboardSpec {
   const { def, cellMetres, hooksPerBoard, partName } = args
@@ -282,8 +283,8 @@ export function pegboardSpecFor(args: {
   return {
     ...base,
     panels: recipePanels,
-    // Missing = the default stock: min(4, recipe panels). A 5-panel rack stocks its top 4 (rack-hooks.ts rackPanels).
-    stockPanels: args.stockPanels ?? Math.min(4, recipePanels),
+    // Missing = the default stock (rack-hooks.ts rackPanels): 3 on a recipe of 4 or more panels, else all of them.
+    stockPanels: args.stockPanels ?? defaultStockPanels(recipePanels),
     bottomPanels: qtyOf((n) => n.startsWith('bottom small panel')),
     bulbs: qtyOf((n) => n === 'bulb'),
   }

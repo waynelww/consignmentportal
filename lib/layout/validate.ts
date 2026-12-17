@@ -44,7 +44,7 @@ const PlacedSchema = z.object({
   auto_pairs: z.boolean().optional(),
   pairs: z.record(z.string().max(64), z.number().int().min(0).max(100000)).optional(),
   hooks: z.record(z.string().max(64), z.number().int().min(0).max(1000)).optional(),
-  // 3 or 4 stock panels on a pegboard rack whose recipe has 4 or more (rack-hooks.ts rackPanels). Stripped on save for any other fixture.
+  // 3 or 4 stock panels on a pegboard rack whose recipe has 4 or more (rack-hooks.ts rackPanels; missing = 3). Stripped on save for any other fixture.
   panels: z.number().int('Panels must be 3 or 4').min(3, 'Panels must be 3 or 4').max(4, 'Panels must be 3 or 4').optional(),
   patches: z.boolean(),
   hooks_per_board: z.union([z.literal(6), z.literal(7)]).nullable().optional(),

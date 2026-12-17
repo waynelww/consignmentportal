@@ -19,7 +19,7 @@ import { diffLayout } from '@/lib/layout/diff'
 import { formatMeasure } from '@/lib/layout/format'
 import { itemHooks, layoutHooks } from '@/lib/layout/hooks'
 import { materialiseHooks, offersStockPanels, rackPanels } from '@/lib/layout/rack-hooks'
-import { colourName, rackSummary, setRackHookType, setRackHooksPerPanel, setRackPanels, toggleRackColour } from '@/lib/layout/rack-panel'
+import { colourName, rackSummary, setRackHookType, setRackHooksPerPanel, setRackPanels, stockPanelFit, toggleRackColour } from '@/lib/layout/rack-panel'
 import { coloursOnOtherRacks, duplicateWarnings, duplicateWarningsOn } from '@/lib/layout/rack-colours'
 import { type HookType, RACK_PANEL_OPTIONS, type HooksPerBoard, type RackPanelCount } from '@/lib/layout/types'
 import { RackHookEditor } from './RackHookEditor'
@@ -126,9 +126,31 @@ export function LayoutBuilder({ view, eventId, onSaved, onDirtyChange }: { view:
   // One-line note under a rack's Panels toggle, e.g. "Hooks trimmed to fit 3 panels". Not stored.
   const [panelNotes, setPanelNotes] = useState<Record<string, string>>({})
 
+  // Notes for saved Manual racks that no longer fit their stock panels (an old layout without `panels` reads
+  // as 3 on a 4- or 5-panel rack): hooks are read trimmed, most hooks first, and a pin below the stock panels
+  // reads as Any board. Auto racks are refilled by the page-open refresh instead. Not stored.
+  const loadPanelNotes = useMemo(() => {
+    const cat = new Map(view.colours.map((c) => [c.id, c.category ?? 'other']))
+    const names = new Map(view.colours.map((c) => [c.id, c]))
+    const out: Record<string, string> = {}
+    const layout = layoutHooks(savedContent)
+    for (const item of savedContent.items) {
+      const def = view.fixtures.find((f) => f.id === item.fixture_id)
+      if (!def || !offersStockPanels(def) || colourModeOf(item) !== 'manual') continue
+      const fit = stockPanelFit(item, def, layout, view.hook_pairs, (pid) => cat.get(pid) ?? 'other')
+      const n = rackPanels(item, def)
+      const lines: string[] = []
+      if (fit.trimmed > 0) lines.push(`Hooks trimmed to fit ${n} panels`)
+      for (const p of fit.pinsOff) lines.push(`${colourName(names.get(p.id))} was on Board ${p.board}, which is not on a ${n}-stock-panel rack: now Any board`)
+      if (lines.length) out[item.id] = lines.join('. ')
+    }
+    return out
+  }, [savedContent, view.fixtures, view.colours, view.hook_pairs])
+
   // Reset the editor when another version is saved (page reload).
   useEffect(() => {
     setDraft(savedContent)
+    setPanelNotes(loadPanelNotes)
     setSelectedId(null)
     setAutoFilled(new Set())
     setAutoNote(null)

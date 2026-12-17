@@ -1,8 +1,8 @@
 // Event Layout Builder — pegboard boards: which board each colour hangs on, and how its
 // hooks fill the rack. Pure: no React, no three.js, no I/O.
 //
-// A pegboard rack has `panels` boards: its stock panels (rack-hooks.ts rackPanels; at most 4, so a 5-panel
-// rack offers the top 4; with no recipe, 4 for a full-height rack and 3 for a short one). Board 1 is the TOP board. Each board
+// A pegboard rack has `panels` boards: its stock panels (rack-hooks.ts rackPanels: 3 by default on a 4- or
+// 5-panel rack, 4 when the rack is set to 4; a short rack's 3). Board 1 is the TOP board. Each board
 // has `perBoard` hooks, counted left to right. Each colour has whole hooks (rack-hooks.ts);
 // its pairs are hooks × pairs per hook.
 //
@@ -12,15 +12,15 @@
 //
 // Boards only change where stock hangs. Hooks given out are what the totals count.
 import { pegboardSpecFor } from './racks'
-import { MAX_STOCK_PANELS } from './rack-hooks'
+import { defaultStockPanels } from './rack-hooks'
 import type { FixtureDef, PlacedFixture } from './types'
 
 /**
- * How many boards a rack offers in the picker: its recipe's pegboard panels (or the default), at most 4. The
- * panels below the top 4 of a 5-panel rack are never stocked. The placed rack's own count is rackPanels.
+ * How many boards a rack offers by default: 3 on a recipe of 4 or more panels (the 4th is optional, the 5th
+ * always bare), else all its panels. The placed rack's own count is rackPanels.
  */
 export function boardCountFor(def: Pick<FixtureDef, 'name' | 'height' | 'unit' | 'width' | 'depth' | 'recipe'>, cellMetres: number): number {
-  return Math.min(MAX_STOCK_PANELS, pegboardSpecFor({ def, cellMetres, hooksPerBoard: 6, partName: () => '' }).panels)
+  return defaultStockPanels(pegboardSpecFor({ def, cellMetres, hooksPerBoard: 6, partName: () => '' }).panels)
 }
 
 /** The board a colour is pinned to on this fixture, or null (Any board). Out-of-range values count as Any. */

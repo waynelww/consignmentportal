@@ -157,12 +157,14 @@ test('tall rack: logo board, light rail and bulbs; hooks = panels × hooks per b
   assert.ok(r.boxes.some((b) => b.kind === 'light_rail'))
   assert.equal(r.bulbs.length, 4)
   assert.equal(r.boxes.filter((b) => b.kind === 'pegboard').length, 4)
-  assert.equal(r.hooks.length, 4 * 6)
+  // 3 stock panels by default (the 4th is optional): 3 × 6 hooks; set to 4: 4 × 6.
+  assert.equal(r.hooks.length, 3 * 6)
+  assert.equal(racksFor([placed('a', 'f', 0, 0, 0, { panels: 4 })], [fixture('f', 'Pegboard rack')], 'south')[0].hooks.length, 4 * 6)
 })
 
 test('hooks per board override (7) changes the hook count', () => {
   const racks = racksFor([placed('a', 'f', 0, 0, 0, { hooks_per_board: 7 })], [fixture('f', 'Pegboard rack')], 'south')
-  assert.equal(racks[0].hooks.length, 4 * 7)
+  assert.equal(racks[0].hooks.length, 3 * 7)
   assert.equal(racks[0].hooksPerBoard, 7)
 })
 

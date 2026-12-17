@@ -18,8 +18,19 @@ export function pegboardPanels(def: Pick<FixtureDef, 'recipe'> | undefined): num
   return (def?.recipe ?? []).filter((l) => l.role === 'pegboard').reduce((s, l) => s + l.qty, 0)
 }
 
-/** Most panels a rack is ever stocked on. A 5-panel rack (2 m) hangs socks on the top 4; the bottom one stays empty. */
+/** Most panels a rack is ever stocked on. A 5-panel rack (2 m) can hang socks on the top 4; the bottom one is always empty. */
 export const MAX_STOCK_PANELS = 4
+
+/**
+ * Stock panels a rack runs with when nothing is stored: 3. A 2 m rack (5 panels) hangs socks on the top 3; the
+ * 4th panel is optional (stored `panels: 4`) and the 5th is always empty.
+ */
+export const DEFAULT_STOCK_PANELS = 3
+
+/** Default stock panels for a recipe with this many pegboard panels: 3 on a recipe of 4 or more, else all of them. */
+export function defaultStockPanels(recipePanels: number): number {
+  return recipePanels >= MAX_STOCK_PANELS ? DEFAULT_STOCK_PANELS : Math.max(0, recipePanels)
+}
 
 /** The Stock panels 3 | 4 switch is offered on a pegboard rack whose recipe has 4 or more panels. */
 export function offersStockPanels(def: Pick<FixtureDef, 'recipe'> | undefined): boolean {
@@ -27,14 +38,15 @@ export function offersStockPanels(def: Pick<FixtureDef, 'recipe'> | undefined): 
 }
 
 /**
- * Stock panels a placed rack runs with: the panels that carry hooks, counted from the top. Default =
- * min(4, recipe panels). A recipe with 4 or more panels can run with 3 (PlacedFixture.panels); the panels below
- * the stock panels are bare. A recipe with fewer than 4 panels stocks all of them (short racks: 3).
+ * Stock panels a placed rack runs with: the panels that carry hooks, counted from the top. On a recipe with 4 or
+ * more panels the default (no `panels` stored) is 3; stored `panels: 4` uses the 4th panel too, and `panels: 3`
+ * stays 3. The panels below the stock panels are bare. A recipe with fewer than 4 panels stocks all of them
+ * (short racks: 3).
  */
 export function rackPanels(item: Pick<PlacedFixture, 'panels'>, def: Pick<FixtureDef, 'recipe'> | undefined): number {
   const recipe = pegboardPanels(def)
   if (recipe < MAX_STOCK_PANELS) return recipe
-  return item.panels === 3 ? 3 : MAX_STOCK_PANELS
+  return item.panels === MAX_STOCK_PANELS ? MAX_STOCK_PANELS : DEFAULT_STOCK_PANELS
 }
 
 export interface RackLimits {
@@ -207,8 +219,12 @@ export function rackHooks(
   const limits: RackLimits = { panels, perBoard: eff.perBoard }
   const seats = seatsOf(item, panels)
   if (item.hooks) {
+    // Saved hooks that no longer fit (e.g. an old layout read at 3 stock panels) are taken off the colour with
+    // the most hooks first (trimToFit), the same rule as a hand change of the panels.
     const saved = seats.map((s) => ({ ...s, hooks: item.hooks?.[s.id] ?? 0 }))
-    return { hooks: fitHooks(saved, limits), legacy: false, typed: false, limits }
+    const fit = trimToFit(saved, Object.fromEntries(saved.map((s) => [s.id, whole(s.hooks)])), limits)
+    const trimmed = saved.map((s) => ({ ...s, hooks: fit.hooks[s.id] ?? 0 }))
+    return { hooks: fitHooks(trimmed, limits), legacy: false, typed: false, limits }
   }
   // Older layout: pairs. The automatic split gave every colour the same whole share of hooks.
   const typed = item.auto_pairs === false

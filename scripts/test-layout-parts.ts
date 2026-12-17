@@ -89,7 +89,7 @@ test('starter parts: 26 names, all unique by key, Regular and Wide separate, con
   assert.equal(HOOK_PART_NAME.medium, 'Hook – medium')
 })
 
-test('starter recipes: four racks and the Table, stand 2 per rack, five pegboard for tall racks (top 4 stocked), two bottom panels for short', () => {
+test('starter recipes: four racks and the Table, stand 2 per rack, five pegboard for tall racks (top 3 stocked by default, 4th optional), two bottom panels for short', () => {
   assert.equal(STARTER_RECIPES.length, 5)
   const reg = resolveStarterLines(starterRecipeFor('Regular rack')!, partIdByKey)
   assert.deepEqual(reg.missing, [])
@@ -208,16 +208,17 @@ test('rack height comes from the stored height, else the name ("short" = 1 m, ot
 })
 
 // ── Pegboard model ─────────────────────────────────────────────────────────────────
-test('tall pegboard rack: 5 panels drawn, top 4 stocked × 6 hooks = 24 hooks, logo board, light rail, 4 bulbs', () => {
+test('tall pegboard rack: 5 panels drawn, top 3 stocked by default × 6 hooks = 18 hooks (4 optional = 24), logo board, light rail, 4 bulbs', () => {
   const spec = pegboardSpecFor({ def: regular, cellMetres: 0.5, hooksPerBoard: 6, partName: (id) => partNames.get(id) ?? '' })
   assert.equal(spec.panels, 5)
-  assert.equal(spec.stockPanels, 4)
+  assert.equal(spec.stockPanels, 3)
   assert.equal(spec.bulbs, 4)
   const g = pegboardGeometry(spec)
   assert.equal(g.tall, true)
   assert.equal(g.boxes.filter((b) => b.kind === 'pegboard').length, 5)
-  assert.equal(g.panelCount, 4)
-  assert.equal(g.hooks.length, 24)
+  assert.equal(g.panelCount, 3)
+  assert.equal(g.hooks.length, 18)
+  assert.equal(pegboardGeometry({ ...spec, stockPanels: 4 }).hooks.length, 24)
   assert.ok(g.boxes.some((b) => b.kind === 'logo_board'))
   assert.ok(g.boxes.some((b) => b.kind === 'light_rail'))
   assert.equal(g.bulbs.length, 4)
@@ -246,7 +247,7 @@ test('a rack without a recipe still draws with the defaults (4 panels, top board
 })
 
 // ── Parts list ─────────────────────────────────────────────────────────────────────
-test('parts list: three regular racks in a row → stands 4, 15 pegboard panels (5 each), hooks 72 (top 4 × 6 each), bulbs 12', () => {
+test('parts list: three regular racks in a row → stands 4, 15 pegboard panels (5 each), hooks 54 (top 3 × 6 each), bulbs 12', () => {
   const content = layout([
     item('r1', 'f-reg', 0, 0),
     item('r2', 'f-reg', 2, 0),
@@ -256,11 +257,11 @@ test('parts list: three regular racks in a row → stands 4, 15 pegboard panels 
   const line = (n: string) => list.lines.find((l) => l.name === n)!
   assert.equal(line('Rack stand (2 m)').needed, 4)
   assert.equal(line('Pegboard panel – regular').needed, 15)
-  assert.equal(line('Hook – medium').needed, 72)
-  assert.equal(line('Hook – medium').from.hooks, 72)
+  assert.equal(line('Hook – medium').needed, 54)
+  assert.equal(line('Hook – medium').from.hooks, 54)
   assert.equal(line('Bulb').needed, 12)
   assert.equal(list.stand_runs[0].text, '3 racks in a row → 4 stands')
-  assert.equal(list.hook_notes[0].hooks, 24)
+  assert.equal(list.hook_notes[0].hooks, 18)
   assert.equal(list.totals.stands, 4)
 })
 
