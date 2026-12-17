@@ -60,8 +60,9 @@ const BASE: LayoutContent = {
   extras: [],
 }
 
+// Set to 4 stock panels (24 hooks at 6); with nothing stored a 4-panel recipe runs the default 3.
 const rackItem = (over: Partial<PlacedFixture>): PlacedFixture => ({
-  id: 'r1', fixture_id: 'rack', x: 0, y: 0, rotation: 0, types: ['crew'], product_ids: [], patches: false, ...over,
+  id: 'r1', fixture_id: 'rack', x: 0, y: 0, rotation: 0, panels: 4, types: ['crew'], product_ids: [], patches: false, ...over,
 })
 
 /** Builds the 3D racks for one content, the way the 3D view does. */
@@ -195,8 +196,8 @@ test('labels: Any board and Board n', () => {
   assert.equal(boardLabel(2), 'Board 2')
 })
 
-test('board count: recipe pegboard qty, else 4 for a full-height rack and 3 for a short one', () => {
-  assert.equal(boardCountFor(RACK, 0.5), 4)
+test('board count: 3 on a recipe of 4 or more panels (4th optional), else the recipe qty; 3 for a short rack', () => {
+  assert.equal(boardCountFor(RACK, 0.5), 3)
   assert.equal(boardCountFor(fixture({ name: 'Short regular rack' }), 0.5), 3)
   assert.equal(boardCountFor(fixture({ height: 2, recipe: [{ part_id: 'pb', qty: 2, role: 'pegboard' }] }), 0.5), 2)
 })

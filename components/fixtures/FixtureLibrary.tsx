@@ -18,6 +18,7 @@ import {
 } from '@/lib/layout/types'
 import { PART_VARIANTS, PART_VARIANT_LABELS, type PartDef } from '@/lib/layout/parts'
 import { checkRecipe } from '@/lib/layout/recipes'
+import { defaultStockPanels, MAX_STOCK_PANELS } from '@/lib/layout/rack-hooks'
 import { StickyActionBar } from '@/components/shared/mobile'
 
 type Body = Record<string, unknown>
@@ -135,11 +136,12 @@ function draftSummary(draft: RecipeDraft[], partsById: Map<string, PartDef>): st
   for (const l of draft) {
     if (!l.part_id) continue
     if (l.role !== 'pegboard') continue
-    // Socks hang on at most the top 4 panels (rack-hooks.ts rackPanels); any panel below them is left bare.
+    // Socks hang on the top 3 panels by default; a 4th is optional per rack (rack-hooks.ts rackPanels).
     const qty = Number(l.qty) || 0
-    const stock = Math.min(4, qty)
+    const stock = defaultStockPanels(qty)
     const bare = qty - stock
-    out.push(`Pegboard panels ${l.qty} → hooks = ${stock} × hooks per board (set on the layout)${bare > 0 ? `; bottom ${bare} ${bare === 1 ? 'panel' : 'panels'} left empty` : ''}`)
+    const optional = qty >= MAX_STOCK_PANELS ? ` (4th optional per rack: Stock panels 3 | 4)` : ''
+    out.push(`Pegboard panels ${l.qty} → hooks = ${stock} × hooks per board (set on the layout)${optional}${bare > 0 ? `; bottom ${bare} ${bare === 1 ? 'panel' : 'panels'} left empty by default` : ''}`)
   }
   for (const l of draft) {
     if (!l.part_id) continue

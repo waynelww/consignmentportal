@@ -1,4 +1,4 @@
-// Tests for 3 or 4 panels on a pegboard rack: hooks, pairs, parts, the 3D panel count, trimming
+// Tests for 3 or 4 stock panels on a pegboard rack (3 by default, 4 optional): hooks, pairs, parts, the 3D panel count, trimming
 // (Manual racks), Auto refill, stripping on non-pegboard fixtures, validation and history lines.
 // Pure: no database, no browser. Run: npx tsx scripts/test-layout-rack-panels.ts
 import assert from 'node:assert/strict'
@@ -54,10 +54,11 @@ const ranks = (ids: string[]) => ids.map((colour, i) => ({ colour, score: 100 - 
 
 // ── Hooks ─────────────────────────────────────────────────────────────────────────
 
-test('panels: a rack with no panels saved runs 4 (the recipe count) and holds 24 hooks, as before', () => {
-  assert.equal(rackPanels(rack(), RACK), 4)
-  const r = rackSummary(rack({ hooks: { A: 4 } }), RACK, LAYOUT, DEFAULT_HOOK_PAIRS, categoryOf)
-  assert.equal(r.total, 24)
+test('panels: a 4-panel rack with no panels saved runs 3 (the default) and holds 18 hooks; panels: 4 holds 24', () => {
+  assert.equal(rackPanels(rack(), RACK), 3)
+  assert.equal(rackSummary(rack({ hooks: { A: 4 } }), RACK, LAYOUT, DEFAULT_HOOK_PAIRS, categoryOf).total, 18)
+  assert.equal(rackPanels(rack({ panels: 4 }), RACK), 4)
+  assert.equal(rackSummary(rack({ panels: 4, hooks: { A: 4 } }), RACK, LAYOUT, DEFAULT_HOOK_PAIRS, categoryOf).total, 24)
 })
 
 test('panels: 3 panels holds 18 hooks (3 × 6), and the header total follows', () => {
@@ -90,7 +91,7 @@ test('pairs: 3 panels follow the hook rules: ankle 8 per hook, crew 6 per hook',
 })
 
 test('pairs: the same hooks on 4 panels give the same pairs (panels change room, not the per-hook rate)', () => {
-  const four = hookedPairsFor(rack({ product_ids: ['C'], hooks: { C: 3 } }), RACK, LAYOUT, DEFAULT_HOOK_PAIRS, categoryOf)
+  const four = hookedPairsFor(rack({ panels: 4, product_ids: ['C'], hooks: { C: 3 } }), RACK, LAYOUT, DEFAULT_HOOK_PAIRS, categoryOf)
   const three = hookedPairsFor(rack({ panels: 3, product_ids: ['C'], hooks: { C: 3 } }), RACK, LAYOUT, DEFAULT_HOOK_PAIRS, categoryOf)
   assert.equal(four.C, three.C)
 })
@@ -118,8 +119,10 @@ test('parts: a 3-stock-panel rack still needs all 4 pegboard panels, and 18 hook
   assert.equal(list.hook_notes[0].text, 'Regular rack: 3 stock panels × 6 hooks = 18 Hook – medium')
 })
 
-test('parts: a 4-panel rack (and an old rack with no panels) still needs 4 panels and 24 hooks', () => {
+test('parts: a rack with no panels saved needs 4 panels and 18 hooks; set to 4 it needs 24 hooks', () => {
   assert.equal(partsFor([rack()]).line('Pegboard panel – regular').needed, 4)
+  assert.equal(partsFor([rack()]).line('Hook – medium').needed, 18)
+  assert.equal(partsFor([rack({ panels: 4 })]).line('Pegboard panel – regular').needed, 4)
   assert.equal(partsFor([rack({ panels: 4 })]).line('Hook – medium').needed, 24)
 })
 
@@ -132,8 +135,8 @@ test('parts: a 3-stock-panel rack next to a 4-panel rack needs 8 pegboard panels
 // ── 3D view: all 4 panels drawn, stock from the top, bottom panel bare ──────────
 
 test('3D: 3 stock panels draw all 4 pegboards; hooks start at the top, the bottom panel is bare', () => {
-  const g4 = pegboardGeometry(pegboardSpecFor({ def: RACK, cellMetres: CELL_M, hooksPerBoard: 6, partName: () => '' }))
-  const g3 = pegboardGeometry(pegboardSpecFor({ def: RACK, cellMetres: CELL_M, hooksPerBoard: 6, partName: () => '', stockPanels: 3 }))
+  const g4 = pegboardGeometry(pegboardSpecFor({ def: RACK, cellMetres: CELL_M, hooksPerBoard: 6, partName: () => '', stockPanels: 4 }))
+  const g3 = pegboardGeometry(pegboardSpecFor({ def: RACK, cellMetres: CELL_M, hooksPerBoard: 6, partName: () => '' }))
   assert.equal(g4.panelCount, 4)
   assert.equal(g3.panelCount, 3)
   assert.equal(g3.hooks.length, 18)
@@ -154,9 +157,12 @@ test('3D: with 4 stock panels nothing changes: every panel has hooks', () => {
   assert.equal(g.panelCount, 4)
 })
 
-test('3D: the rack with no panels set draws 4 panels, as before', () => {
+test('3D: the rack with no panels set stocks 3 panels (18 hooks); all 4 pegboards are still drawn', () => {
   const spec = pegboardSpecFor({ def: RACK, cellMetres: CELL_M, hooksPerBoard: 6, partName: () => '', stockPanels: rackPanels(rack(), RACK) })
-  assert.equal(pegboardGeometry(spec).panelCount, 4)
+  const g = pegboardGeometry(spec)
+  assert.equal(g.panelCount, 3)
+  assert.equal(g.hooks.length, 18)
+  assert.equal(g.boxes.filter((b) => b.kind === 'pegboard').length, 4)
 })
 
 // ── Trimming (Manual racks) ───────────────────────────────────────────────────────
@@ -189,9 +195,9 @@ test('trim: a colour pinned to a board is trimmed by that board', () => {
 })
 
 test('setRackPanels: a Manual rack goes 4 → 3, trims from the top colour, keeps Manual, and says how many came off', () => {
-  const before = rack({ product_ids: ['A', 'B', 'C'], hooks: { A: 8, B: 7, C: 7 }, colour_mode: 'manual' })
+  const before = rack({ panels: 4, product_ids: ['A', 'B', 'C'], hooks: { A: 8, B: 7, C: 7 }, colour_mode: 'manual' })
   const { item, trimmed } = setRackPanels(before, RACK, 3, LAYOUT, DEFAULT_HOOK_PAIRS, categoryOf)
-  assert.equal(item.panels, 3)
+  assert.equal(item.panels, undefined, 'choosing 3 removes the field (missing = 3)')
   assert.deepEqual(item.hooks, { A: 6, B: 6, C: 6 })
   assert.equal(trimmed, 4)
   assert.equal(item.colour_mode, 'manual')
@@ -199,7 +205,7 @@ test('setRackPanels: a Manual rack goes 4 → 3, trims from the top colour, keep
 })
 
 test('setRackPanels: a colour pinned to Board 4 moves to Any board on 3 stock panels; Board 1 stays', () => {
-  const it = rack({ product_ids: ['A', 'B'], hooks: { A: 2, B: 2 }, boards: { A: 4, B: 1 } })
+  const it = rack({ panels: 4, product_ids: ['A', 'B'], hooks: { A: 2, B: 2 }, boards: { A: 4, B: 1 } })
   const { item, movedPins } = setRackPanels(it, RACK, 3, LAYOUT, DEFAULT_HOOK_PAIRS, categoryOf)
   assert.deepEqual(movedPins, ['A'])
   assert.deepEqual(item.boards, { B: 1 })
@@ -212,18 +218,20 @@ test('setRackPanels: back to 4 moves nothing, and no pin is moved when the pins 
   assert.deepEqual(setRackPanels(it, RACK, 3, LAYOUT, DEFAULT_HOOK_PAIRS, categoryOf).movedPins, [])
 })
 
-test('setRackPanels: going back to 4 needs no trim, and the field is dropped (missing = 4)', () => {
-  const three = rack({ panels: 3, product_ids: ['A'], hooks: { A: 5 } })
-  const { item, trimmed } = setRackPanels(three, RACK, 4, LAYOUT, DEFAULT_HOOK_PAIRS, categoryOf)
-  assert.equal(trimmed, 0)
-  assert.equal(item.panels, undefined)
-  assert.equal(item.hooks?.A, 5)
+test('setRackPanels: going to 4 needs no trim and saves panels: 4 (from the default or an old stored 3)', () => {
+  for (const three of [rack({ product_ids: ['A'], hooks: { A: 5 } }), rack({ panels: 3, product_ids: ['A'], hooks: { A: 5 } })]) {
+    const { item, trimmed } = setRackPanels(three, RACK, 4, LAYOUT, DEFAULT_HOOK_PAIRS, categoryOf)
+    assert.equal(trimmed, 0)
+    assert.equal(item.panels, 4)
+    assert.equal(item.hooks?.A, 5)
+  }
 })
 
-test('setRackPanels: a 3-panel layout with no colours changes nothing but the panels', () => {
-  const { item, trimmed } = setRackPanels(rack(), RACK, 3, LAYOUT, DEFAULT_HOOK_PAIRS, categoryOf)
+test('setRackPanels: 4 → 3 with no colours changes nothing but the panels (field removed)', () => {
+  const { item, trimmed } = setRackPanels(rack({ panels: 4 }), RACK, 3, LAYOUT, DEFAULT_HOOK_PAIRS, categoryOf)
   assert.equal(trimmed, 0)
-  assert.equal(item.panels, 3)
+  assert.equal(item.panels, undefined)
+  assert.equal(rackPanels(item, RACK), 3)
 })
 
 // ── Auto racks refill to the smaller capacity ─────────────────────────────────────
@@ -231,7 +239,7 @@ test('setRackPanels: a 3-panel layout with no colours changes nothing but the pa
 test('Auto: a rack that goes to 3 panels refills to 18 hooks, not 24, and keeps Auto', () => {
   const colours = Array.from({ length: 40 }, (_, i) => `C${i + 1}`)
   const rankings: Rankings = new Map([['ankle', ranks(colours)], ['crew', ranks(colours)]])
-  const auto = rack({ id: 'a1', colour_mode: 'auto', product_ids: colours.slice(0, 24), hooks: Object.fromEntries(colours.slice(0, 24).map((c) => [c, 1])) })
+  const auto = rack({ id: 'a1', panels: 4, colour_mode: 'auto', product_ids: colours.slice(0, 24), hooks: Object.fromEntries(colours.slice(0, 24).map((c) => [c, 1])) })
   const { item } = setRackPanels(auto, RACK, 3, LAYOUT, DEFAULT_HOOK_PAIRS, categoryOf)
   assert.equal(item.colour_mode, 'auto')
   const content = materialiseHooks(layout([item]), DEFS, DEFAULT_HOOK_PAIRS, categoryOf).content
@@ -269,11 +277,12 @@ test('validation: panels must be 3 or 4 (zod)', () => {
   assert.equal(base(3.5).success, false)
 })
 
-test('old layouts: a rack saved before panels existed loads unchanged and has no panels field', () => {
+test('old layouts: a rack saved without panels loads as 3 stock panels; its stored hooks are kept', () => {
   const old = rack({ hooks: { A: 3 }, product_ids: ['A'] })
   const m = materialiseHooks(layout([old]), DEFS, DEFAULT_HOOK_PAIRS, categoryOf).content
   assert.equal(m.items[0].panels, undefined)
   assert.equal(m.items[0].hooks?.A, 3)
+  assert.equal(rackPanels(m.items[0], RACK), 3)
   assert.equal(pegboardPanels(RACK), 4)
 })
 
@@ -285,20 +294,21 @@ const names = {
   rackPanels: (item: PlacedFixture) => (pegboardPanels(DEFS.get(item.fixture_id)) > 0 ? rackPanels(item, DEFS.get(item.fixture_id)) : undefined),
 }
 
-test('history: "Regular rack 1: stock panels 4 → 3" when a rack goes to 3 stock panels', () => {
-  const prev = layout([rack({ product_ids: ['A'], hooks: { A: 2 } })])
-  const next = layout([rack({ panels: 3, product_ids: ['A'], hooks: { A: 2 } })])
-  assert.ok(diffLayout(prev, next, names).includes('Regular rack 1: stock panels 4 → 3'))
+test('history: "Regular rack 1: stock panels 3 → 4" and back "4 → 3"', () => {
+  const three = layout([rack({ product_ids: ['A'], hooks: { A: 2 } })])
+  const four = layout([rack({ panels: 4, product_ids: ['A'], hooks: { A: 2 } })])
+  assert.ok(diffLayout(three, four, names).includes('Regular rack 1: stock panels 3 → 4'))
+  assert.ok(diffLayout(four, three, names).includes('Regular rack 1: stock panels 4 → 3'))
 })
 
-test('history: no panels line when the count does not change (missing and 4 are the same)', () => {
+test('history: no panels line when the count does not change (missing and 3 are the same)', () => {
   const prev = layout([rack({ hooks: { A: 2 }, product_ids: ['A'] })])
-  const next = layout([rack({ panels: 4, hooks: { A: 2 }, product_ids: ['A'] })])
+  const next = layout([rack({ panels: 3, hooks: { A: 2 }, product_ids: ['A'] })])
   assert.equal(diffLayout(prev, next, names).some((l) => l.includes('panels')), false)
 })
 
 test('history: the trim shows as hook lines too, after the panel line', () => {
-  const prev = layout([rack({ product_ids: ['A', 'B', 'C'], hooks: { A: 8, B: 7, C: 7 } })])
+  const prev = layout([rack({ panels: 4, product_ids: ['A', 'B', 'C'], hooks: { A: 8, B: 7, C: 7 } })])
   const { item } = setRackPanels(prev.items[0], RACK, 3, LAYOUT, DEFAULT_HOOK_PAIRS, categoryOf)
   const lines = diffLayout(prev, layout([item]), { ...names, colourLabel: (p) => p })
   assert.equal(lines[0], 'Regular rack 1: stock panels 4 → 3')

@@ -51,7 +51,7 @@ export interface StarterRecipe {
 
 const STANDARD_TALL = (size: 'regular' | 'wide'): StarterRecipeLine[] => [
   { part: 'Rack stand (2 m)', qty: 2, role: 'stand' },
-  // 5 panels; socks hang on the top 4 and the bottom panel is always left empty (rack-hooks.ts rackPanels).
+  // 5 panels; socks hang on the top 3 by default, the 4th is optional and the 5th is always empty (rack-hooks.ts rackPanels).
   { part: `Pegboard panel – ${size}`, qty: 5, role: 'pegboard' },
   { part: `Bottom small panel – ${size}`, qty: 1, role: 'other' },
   { part: `Base board – ${size}`, qty: 1, role: 'other' },

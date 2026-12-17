@@ -110,10 +110,10 @@ export interface PanelChange {
 }
 
 /**
- * Sets a pegboard rack's stock panels (3 or 4, only for a recipe with 4 or more panels). Hooks that no longer
- * fit are trimmed from the colour with the most hooks first (trimToFit). A colour pinned to a board that the
- * stock no longer covers (Board 4 with 3 stock panels) moves to Any board. Missing `panels` = 4 stock panels
- * (the top 4 of a 5-panel recipe; the bottom panel stays bare).
+ * Sets a pegboard rack's stock panels (3 or 4, only for a recipe with 4 or more panels). Choosing 4 saves
+ * `panels: 4`; choosing 3 removes the field (missing = 3, the default). Hooks that no longer fit are trimmed
+ * from the colour with the most hooks first (trimToFit). A colour pinned to a board that the stock no longer
+ * covers (Board 4 with 3 stock panels) moves to Any board.
  */
 export function setRackPanels(
   item: PlacedFixture,
@@ -125,7 +125,7 @@ export function setRackPanels(
 ): PanelChange {
   const before = rackHooks(item, def, layout, hookPairs, categoryOf)
   const { panels: _old, boards: oldBoards, ...rest } = item
-  const next: PlacedFixture = panels === 3 ? { ...rest, panels: 3 } : rest
+  const next: PlacedFixture = panels === 4 ? { ...rest, panels: 4 } : rest
   const count = rackPanels(next, def)
   const movedPins: string[] = []
   if (oldBoards) {
@@ -170,4 +170,40 @@ export function setRackHooksPerPanel(
  */
 export function setRackHookType(item: PlacedFixture, type: HookType): PlacedFixture {
   return { ...item, hook_type: type }
+}
+
+export interface StockPanelFit {
+  /** Hooks the saved rack holds beyond what its stock panels take (read trimmed, most hooks first). */
+  trimmed: number
+  /** Colours pinned to a board below the stock panels (read as Any board), with the saved board. */
+  pinsOff: { id: string; board: number }[]
+}
+
+/**
+ * How a saved rack fits its stock panels when it is read: an old layout without `panels` reads as 3 stock
+ * panels on a 4- or 5-panel rack, so a Manual rack saved with 24 hooks is read with 18 (rackHooks trims from
+ * the colour with the most hooks first) and a pin on Board 4 reads as Any board. Nothing is changed here.
+ */
+export function stockPanelFit(
+  item: PlacedFixture,
+  def: FixtureDef,
+  layout: { perBoard: HooksPerBoard; type: HookType },
+  hookPairs: HookPairs,
+  categoryOf: (pid: string) => string,
+): StockPanelFit {
+  const count = rackPanels(item, def)
+  const pinsOff: { id: string; board: number }[] = []
+  for (const pid of item.product_ids) {
+    const b = item.boards?.[pid]
+    if (Number.isInteger(b) && (b as number) > count) pinsOff.push({ id: pid, board: b as number })
+  }
+  if (!item.hooks) return { trimmed: 0, pinsOff }
+  const read = rackHooks(item, def, layout, hookPairs, categoryOf).hooks
+  let saved = 0
+  let kept = 0
+  for (const pid of item.product_ids) {
+    saved += Math.max(0, Math.floor(item.hooks[pid] ?? 0))
+    kept += read[pid] ?? 0
+  }
+  return { trimmed: Math.max(0, saved - kept), pinsOff }
 }

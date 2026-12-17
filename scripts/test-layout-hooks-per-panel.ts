@@ -48,9 +48,10 @@ const RACK: FixtureDef = {
 const RACK3: FixtureDef = { ...RACK, id: 'fx-rack3', name: 'Short rack', recipe: [{ part_id: 'stand', qty: 2, role: 'stand' }, { part_id: 'pb-reg', qty: 3, role: 'pegboard' }] }
 const DEFS = new Map<string, FixtureDef>([[RACK.id, RACK], [RACK3.id, RACK3]])
 
+// The rack is set to 4 stock panels (24 hooks at 6); with nothing stored it would run the default 3.
 function rack(over: Partial<PlacedFixture> = {}): PlacedFixture {
   return {
-    id: 'r1', fixture_id: 'fx-rack', x: 0, y: 0, rotation: 0, types: ['ankle', 'crew'], product_ids: [],
+    id: 'r1', fixture_id: 'fx-rack', x: 0, y: 0, rotation: 0, panels: 4, types: ['ankle', 'crew'], product_ids: [],
     patches: false, colour_mode: 'manual', hooks: {}, ...over,
   }
 }

@@ -64,8 +64,9 @@ const BASE: LayoutContent = {
   extras: [],
 }
 
+// Set to 4 stock panels (24 hooks at 6); with nothing stored a 4-panel recipe runs the default 3.
 const item = (over: Partial<PlacedFixture>): PlacedFixture => ({
-  id: 'r1', fixture_id: 'rack', x: 0, y: 0, rotation: 0, types: [], product_ids: [], patches: false, ...over,
+  id: 'r1', fixture_id: 'rack', x: 0, y: 0, rotation: 0, panels: 4, types: [], product_ids: [], patches: false, ...over,
 })
 
 const layoutMedium = { perBoard: 6 as const, type: 'medium' as const }

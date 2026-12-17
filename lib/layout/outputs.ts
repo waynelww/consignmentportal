@@ -262,7 +262,7 @@ export function buildOutputs(input: {
     const def = defById.get(fixtureId)!
     const row = usage.get(fixtureId)
     if (!row) continue
-    // Stock panels of every placed copy (4 on a 4- or 5-panel rack, or 3; see rack-hooks.ts rackPanels).
+    // Stock panels of every placed copy (3 on a 4- or 5-panel rack by default, 4 when set; see rack-hooks.ts rackPanels).
     let panels = 0
     let total = 0
     let given = 0
