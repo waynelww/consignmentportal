@@ -1,9 +1,8 @@
 -- Colour Catalogue photos (one photo per SKU, replaces the Shopify variant image).
 --
--- NOT APPLIED YET. Show the operator this SQL and get an explicit OK before
--- apply_migration (handbook rule 1). Until it is applied the Colour Catalogue
--- still works: it falls back to Shopify photos, and the Catalogue photos page
--- says the photo store is not set up yet.
+-- APPLIED 17 Dec 2026 with apply_migration (name: catalogue_photos), after the
+-- operator's OK. Without it the Colour Catalogue still works: it falls back to
+-- Shopify photos, and the Catalogue photos page says the store is not set up yet.
 --
 -- catalogue_photos: one row per SKU (A6, H13, K3, V6 ...). `path` is the screen
 -- copy (longest side 600 px), `pdf_path` the small copy for the PDF (320 px).

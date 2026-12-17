@@ -350,9 +350,9 @@ Colour Catalogue (`/store/catalogue`, codes only).
   saving (they do not allow ":" in file names); the server sends the exact name.
 - **Photos:** uploaded photo (private bucket `catalogue-photos`, table
   `catalogue_photos`, audit log `catalogue_photo_log`; migration
-  `20261223_catalogue_photos.sql`) → Shopify variant image → grey tile with the
-  colour name. Until that migration is applied the catalogue works with Shopify
-  photos and uploads are off.
+  `20261223_catalogue_photos.sql`, applied 17 Dec 2026) → Shopify variant image
+  → grey tile with the colour name. If the photo store is missing, the catalogue
+  falls back to Shopify photos and uploads are off.
 - **Tests:** `npx tsx scripts/test-colour-catalogue.ts [outDir]` (pure, sample
   PDFs) and `npx tsx scripts/check-colour-catalogue-live.ts [outDir]` (live,
   read-only).
