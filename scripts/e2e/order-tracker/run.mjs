@@ -42,7 +42,10 @@ async function check(scope, name, fn) {
     const detail = await fn()
     record(scope, name, true, typeof detail === 'string' ? detail : '')
   } catch (e) {
-    record(scope, name, false, String(e?.message ?? e).split('\n')[0].slice(0, 200))
+    const lines = String(e?.message ?? e).split('\n')
+    // Keep Playwright's reason (e.g. "… intercepts pointer events") next to the first line.
+    const why = lines.slice(1).reverse().find((l) => /intercepts pointer events|not visible|not enabled|not stable|outside of the viewport|waiting for/.test(l))
+    record(scope, name, false, (lines[0].slice(0, 200) + (why ? ` [${why.trim().slice(0, 200)}]` : '')))
   }
 }
 const ok = (cond, msg) => { if (!cond) throw new Error(msg) }
@@ -60,8 +63,14 @@ async function resetData() {
     await rest(`${t}?id=not.is.null`, { method: 'DELETE' })
   }
   await rest('notifications?type=eq.order_case', { method: 'DELETE' })
+  await rest('order_flexship_chases?id=not.is.null', { method: 'DELETE' })
   await rest('settings?key=eq.order_tracker_shopify_cursor', { method: 'DELETE' })
-  await rest('settings?on_conflict=key', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([{ key: 'order_tracker_emails', value: 'ops@example.test' }, { key: 'order_label_hours', value: '24' }]) })
+  await rest('settings?on_conflict=key', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([{ key: 'order_tracker_emails', value: 'ops@example.test' }, { key: 'order_label_hours', value: '24' },
+    // The check-in flow below is tested with the switch on (it is off by default).
+    { key: 'order_checkin_enabled', value: 'true' },
+    // Chase in TEST MODE; open all day so the real clock is always in hours (bar Sunday).
+    { key: 'order_chase_enabled', value: 'true' }, { key: 'order_chase_send', value: 'false' },
+    { key: 'order_chase_whatsapp', value: '+60 11-3255 9998' }, { key: 'order_chase_hours', value: '00:00-24:00' }, { key: 'order_chase_after_hours', value: '24' }]) })
 }
 
 // Session cookies for a local test user (password grant against the local gateway).
@@ -328,7 +337,8 @@ async function adminFlow(browser, cookies, vp, phone) {
       return ackNo
     })
     await check(S, 'Resolve needs a note; resolved case leaves Needs action after reload', async () => {
-      const item = tid(page, 'needs-item').first()
+      // A "No label yet" case (there are several): the stock and refusal cases are needed later.
+      const item = tid(page, 'needs-item').filter({ hasText: 'No label yet' }).first()
       const no = ((await item.textContent()) ?? '').match(/C-\d{4}/)?.[0] ?? ''
       await item.locator('[data-testid="resolve-case"]').click()
       await tid(page, 'case-action-save').click()
@@ -394,6 +404,59 @@ async function adminFlow(browser, cookies, vp, phone) {
         await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click()
       })
     }
+    if (!phone) {
+      await check(S, 'Targets: check-in switch shows its fields; Flexship chase number shown', async () => {
+        await tid(page, 'open-targets').click()
+        const sw = tid(page, 't-checkin-enabled')
+        ok(await sw.isChecked(), 'check-in switch not on (set on for this run)')
+        ok(await page.locator('#t-checkinWindowDays').isVisible(), 'check-in fields hidden while on')
+        await sw.uncheck()
+        ok(!(await page.locator('#t-checkinWindowDays').isVisible()), 'check-in fields still shown while off')
+        await sw.check()
+        ok((await page.locator('#t-chase-wa').inputValue()) === '+60 11-3255 9998', await page.locator('#t-chase-wa').inputValue())
+        await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click()
+      })
+      await check(S, 'Stuck on stock names the seller SKU from Flexship', async () => {
+        const t = (await tid(page, 'stuck-on-stock').textContent()) ?? ''
+        ok(/Stuck on stock:/.test(t) && /KB-8B 1 order/.test(t) && /oldest/.test(t), t)
+        const c = await rest(`cases?select=summary,type&type=eq.insufficient_stock`)
+        ok(c.some((x) => /KB-8B ×1/.test(x.summary)), JSON.stringify(c).slice(0, 200))
+      })
+      await check(S, 'every open case says where it is stuck, since when, and who to chase', async () => {
+        const c = await rest(`cases?select=case_no,summary&status=in.(open,acknowledged)`)
+        const bad = c.filter((x) => !/ · Stuck at: .+ since .+\(stuck .+\) · Chase: (Flexship|Courier|Office)$/.test(x.summary))
+        ok(c.length > 0 && !bad.length, JSON.stringify(bad.slice(0, 2)))
+        return `${c.length} cases`
+      })
+      await check(S, 'Flexship chase (TEST MODE): sync drafts ONE message, nothing sent; Copy and WhatsApp link', async () => {
+        const sunday = new Date(Date.now() + 8 * 3600_000).getUTCDay() === 0
+        const r = await api(3000, null, '/api/cron/order-tracker-sync', { headers: { authorization: `Bearer ${CRON}` } })
+        ok(r.status === 200, `${r.status}`)
+        await page.reload()
+        const panel = tid(page, 'flexship-chase')
+        await tid(page, 'chase-mode').waitFor({ timeout: 30_000 })
+        ok(/TEST MODE: nothing is sent/.test((await tid(page, 'chase-mode').textContent()) ?? ''), 'not test mode')
+        ok((await tid(page, 'chase-group').count()) >= 1 && (await tid(page, 'chase-order').count()) >= 1, 'no groups')
+        const states = await tid(page, 'chase-state').allTextContents()
+        if (sunday) return `Sunday MYT: no draft expected; states ${[...new Set(states)].join(',')}`
+        const rows = await rest('order_flexship_chases?select=kind,status,sent_to,order_names,message')
+        ok(rows.length === 1 && rows[0].kind === 'chase' && rows[0].status === 'draft', JSON.stringify(rows.map((x) => [x.kind, x.status])))
+        ok(rows[0].order_names.length >= 2, rows[0].order_names.join(','))
+        ok(states.includes('chased'), states.join(','))
+        await tid(page, 'chase-draft').first().waitFor()
+        ok(await panel.locator('[data-testid="chase-copy"]').first().isVisible(), 'Copy missing')
+        const wa = (await tid(page, 'chase-wa').first().getAttribute('href')) ?? ''
+        ok(wa.startsWith('https://wa.me/601132559998?text=') && decodeURIComponent(wa).includes(rows[0].order_names[0]), wa.slice(0, 80))
+        ok(/follow-up due at/.test((await tid(page, 'chase-draft').first().textContent()) ?? ''), 'follow-up due time missing')
+        const notes = await rest(`notifications?select=title&title=like.Flexship%20chase%20ready*`)
+        ok(notes.length >= 1, 'no "Flexship chase ready" alert')
+        // A second sync the same day must not chase the same orders again.
+        await api(3000, null, '/api/cron/order-tracker-sync', { headers: { authorization: `Bearer ${CRON}` } })
+        const again = await rest('order_flexship_chases?select=id&kind=eq.chase')
+        ok(again.length === 1, `${again.length} chase rows after a second sync`)
+        return `${rows[0].order_names.length} orders in one draft`
+      })
+    }
     if (phone) await check(S, 'dialogs fit a 390px screen', () => noOverflow(page))
     await w.assertClean('orders page')
 
@@ -454,7 +517,7 @@ async function adminFlow(browser, cookies, vp, phone) {
     await check(S, 'order page: Acknowledge and Resolve buttons', async () => {
       // Pick an order that still has an open case (the desktop run already closed some).
       const list = await (await page.request.get('http://localhost:3000/api/admin/orders')).json()
-      const target = list.needs_action.find((n) => n.status === 'open')?.order_name ?? list.needs_action[0]?.order_name
+      const target = (list.needs_action.find((n) => n.status === 'open' && n.type === 'refused_by_flexship') ?? list.needs_action.find((n) => n.status === 'open'))?.order_name ?? list.needs_action[0]?.order_name
       ok(target, 'no open case left to act on')
       await page.goto(`http://localhost:3000/admin/orders/${encodeURIComponent(target.replace(/^#/, ''))}`)
       await tid(page, 'detail-resolve').first().waitFor()
@@ -764,8 +827,13 @@ async function apiChecks(cookies, appLog) {
   })
   await check(S, 're-running the sync added no duplicate events or cases', async () => {
     const count = async (t) => (await rest(`${t}?select=id`)).length
+    const readAll = () => rest('order_tracking?is_test=eq.false', { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
+    // One full read first: an order whose courier page is read for the first time may rightly
+    // open a courier case now (cases wait for the first courier read). The second must add nothing.
+    await readAll()
+    await api(3000, null, '/api/cron/order-tracker-sync', { headers: { authorization: `Bearer ${CRON}` } })
     const before = [await count('order_tracking_events'), await count('cases')]
-    await rest('order_tracking?is_test=eq.false', { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
+    await readAll()
     await api(3000, null, '/api/cron/order-tracker-sync', { headers: { authorization: `Bearer ${CRON}` } })
     const after = [await count('order_tracking_events'), await count('cases')]
     ok(before.join() === after.join(), `${before} → ${after}`)
@@ -808,7 +876,7 @@ async function apiChecks(cookies, appLog) {
     ok(!all.includes(FLEX_USER), 'username found')
   })
   await check(S, 'in-app alerts: one per role per instant case, each logged as alert_sent', async () => {
-    const notes = await rest('notifications?select=reference_id,recipient_role&type=eq.order_case')
+    const notes = await rest('notifications?select=reference_id,recipient_role&type=eq.order_case&reference_type=eq.case')
     const sent = await rest('case_events?select=case_id&kind=eq.alert_sent')
     const instant = await rest('cases?select=id&type=in.(refused_by_flexship,insufficient_stock,fulfilled_not_shipped,problem_scan)')
     ok(notes.length === instant.length * 2, `${notes.length} notifications for ${instant.length} instant cases`)

@@ -8,25 +8,30 @@ import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import {
   itemDateTime, maskHref, mapScanLabel, pageSnapshot, parseErrorLog, parseLoginPage, parseOrderList, parseTracking, pickOrderRow,
-  signInResult, trackingFromShippingNote, type DeliveryOrderRow,
+  signInResult, trackingFromShippingNote, skusFromText, fmtSkus, parseSkuText, type DeliveryOrderRow,
 } from '../lib/flexship/parse'
 import { flexshipConcurrency, flexshipTimeoutMs, isLoginRoute, orderSearchPath, redactSecrets } from '../lib/flexship/config'
 import { FlexshipClient, FlexshipOutOfTime } from '../lib/flexship/client'
-import { checkinSkipped, computeStage, courierFor, deliveryDue, dueForStage, expectedCases, labelDue, pickupDue, regionForState, sentByHand, type StageFacts } from '../lib/orders/stages'
+import { caseStuckAt, caseSummary, chaseFor, checkinSkipped, computeStage, courierFor, fmtStuck, orderStuckAt, TRACKING_NOT_IN_SHOPIFY_HOURS, deliveryDue, dueForStage, expectedCases, labelDue, pickupDue, regionForState, sentByHand, type StageFacts, type CaseFacts } from '../lib/orders/stages'
 import { addHoursSkippingSundays, nextBatch, parseBatches } from '../lib/orders/time'
 import { CUSTOMER_FORBIDDEN, customerLine, teamLine, type LineFacts } from '../lib/orders/lines'
-import { DEFAULT_TARGETS, TARGET_KEYS, defaultSettingValue, targetsFromSettings, validateTargetEdit, parseEmails } from '../lib/orders/targets'
+import { DEFAULT_CHASE, DEFAULT_TARGETS, TARGET_KEYS, chaseFromSettings, defaultSettingValue, parseChaseHours, targetsFromSettings, validateTargetEdit, parseEmails } from '../lib/orders/targets'
 import { decideShopifyOrder, type ShopifyOrderNode } from '../lib/orders/shopify'
 import { applyFlexshipRow, applyScans } from '../lib/orders/sync'
 import { buildOrderStatus, normaliseOrderName } from '../lib/orders/status'
-import { STAGES, type OrderRow, type Stage } from '../lib/orders/types'
+import { INSTANT_ALERT_TYPES, STAGES, STUCK_AT, type OrderRow, type Stage } from '../lib/orders/types'
+import {
+  FLEXSHIP_ASKS, FOLLOW_UP_WORKING_HOURS, MESSAGE_LIMIT, RAISE_AFTER_HOURS, addChaseHours, chaseMessage, chaseState, followUpMessage,
+  inChaseHours, nextChaseWindow, planChase, readHistory, splitMessage, waMeLink, type ChaseItem,
+} from '../lib/orders/chase'
 
 let passed = 0
 function test(name: string, fn: () => void) {
   try { fn(); passed++ } catch (e) { console.error(`FAIL ${name}`); throw e }
 }
 const fx = (f: string) => readFileSync(join(__dirname, '../lib/flexship/fixtures', f), 'utf8')
-const t = DEFAULT_TARGETS
+const tOff = DEFAULT_TARGETS // check-in off: the default since the Flexship chase build
+const t = { ...DEFAULT_TARGETS, checkinEnabled: true } // check-in tests run with the switch on
 
 // A made-up order row. Times are UTC ISO; MYT = UTC+8.
 function order(over: Partial<OrderRow> = {}): OrderRow {
@@ -42,7 +47,7 @@ function order(over: Partial<OrderRow> = {}): OrderRow {
     ...over,
   }
 }
-const types = (o: StageFacts, now: string) => expectedCases(o, new Date(now), t).map((c) => c.type).sort()
+const types = (o: CaseFacts, now: string) => expectedCases(o, new Date(now), t).map((c) => c.type).sort()
 
 // ── Scan labels ─────────────────────────────────────────────────────────────────────────────
 test('scan labels', () => {
@@ -412,7 +417,9 @@ test('each case type opens, and goes away when the order moves on', () => {
   assert.deepEqual(types(order({ flexship_status: 'Picking Completed', shopify_fulfilled_at: early }), late), ['fulfilled_not_shipped', 'not_shipped'])
   assert.deepEqual(types(order({ flexship_status: 'Stock Out', shopify_fulfilled_at: early, tracking_no: '1', label_at: late }), late), [])
   // not_picked_up (label at 10:00 UTC 14 Dec → due 10:00 UTC 15 Dec)
-  const labelled = { flexship_status: 'Stock Out', tracking_no: '1', label_at: '2026-12-14T10:00:00Z' }
+  // Shopify has the fulfillment (else tracking_not_in_shopify, tested below), and the courier page
+  // has been read once (else no courier case at all, tested below).
+  const labelled = { flexship_status: 'Stock Out', tracking_no: '1', label_at: '2026-12-14T10:00:00Z', shopify_fulfilled_at: '2026-12-14T10:10:00Z', courier_read: true }
   assert.deepEqual(types(order(labelled), '2026-12-15T09:00:00Z'), [])
   assert.deepEqual(types(order(labelled), '2026-12-15T11:00:00Z'), ['not_picked_up'])
   assert.deepEqual(types(order({ ...labelled, picked_up_at: '2026-12-15T10:30:00Z', last_scan_at: '2026-12-15T10:30:00Z' }), '2026-12-15T11:00:00Z'), [])
@@ -483,7 +490,8 @@ test('sent by hand (Office): a BOOM-like order is not a stock problem and is tra
   assert.ok(types({ ...boom, shopify_tracking_no: null }, now).includes('insufficient_stock'), 'without the Shopify number it is still a stock case')
   // Courier cases still apply: tracked like any parcel.
   const tracked = { ...boom, tracking_no: 'MY37388709509', label_at: '2026-11-18T07:00:00Z', flexship_stock_issue: false }
-  assert.ok(types(tracked, now).includes('not_picked_up'))
+  assert.ok(types({ ...tracked, courier_read: true }, now).includes('not_picked_up'))
+  assert.ok(!types(tracked, now).includes('not_picked_up'), 'courier page never read: no courier case')
   assert.deepEqual(types({ ...tracked, picked_up_at: '2026-11-18T07:28:37Z', delivered_at: '2026-11-19T04:06:07Z' }, now), [])
   // Flexship row "Insufficient Stock" for a hand-sent order: no stock flag, no stock event.
   const a = applyFlexshipRow({ ...boom, flexship_stock_issue: false }, { referenceNo: '26782', deliveryOrderId: 'DO-9', status: 'Insufficient Stock', statusText: 'Insufficient Stock', trackingNo: null, courier: null, dateAdded: null, stockOutDate: null, deliveredDate: null, marketplace: null }, new Date(now))
@@ -604,6 +612,320 @@ test('targets validation and secrets', () => {
 })
 
 // ── The real client against the mock portal (sign-in proof, GET search) ─────────────────────
+// ── Check-in switched off (the default) ─────────────────────────────────────────────────────
+test('check-in off by default: delivered = done, no check-in stage, case or line', () => {
+  assert.equal(tOff.checkinEnabled, false, 'default off')
+  assert.equal(TARGET_KEYS.checkinEnabled, 'order_checkin_enabled')
+  assert.equal(targetsFromSettings([]).checkinEnabled, false)
+  assert.equal(targetsFromSettings([{ key: 'order_checkin_enabled', value: 'true' }]).checkinEnabled, true)
+  assert.equal(defaultSettingValue('order_checkin_enabled'), 'false')
+  assert.deepEqual(validateTargetEdit({ checkinEnabled: true }), { ok: true, rows: [{ key: 'order_checkin_enabled', value: 'true' }] })
+  const delivered = order({ flexship_status: 'Stock Out', tracking_no: '1', label_at: '2026-12-01T10:00:00Z', picked_up_at: '2026-12-01T11:00:00Z', last_scan_at: '2026-12-02T01:00:00Z', delivered_at: '2026-12-02T07:00:00Z', shopify_fulfilled_at: '2026-12-01T10:10:00Z' })
+  for (const days of [0, 2, 5, 8]) {
+    const now = new Date(new Date('2026-12-02T07:00:00Z').getTime() + days * 86400_000)
+    assert.equal(computeStage(delivered, now, tOff), 'done', `day ${days}`)
+    assert.equal(checkinSkipped(delivered, now, tOff), false, 'no "skipped" note when check-in is off')
+    assert.deepEqual(expectedCases({ ...delivered, courier_read: true }, now, tOff), [])
+    assert.equal(teamLine(delivered, 'done', now, tOff), 'Delivered on 2 Dec.')
+  }
+  assert.equal(computeStage(delivered, new Date('2026-12-05T08:00:00Z'), t), 'check_in_due', 'switch on: today\'s behaviour')
+  const st = buildOrderStatus(delivered, [], [], tOff, new Date('2026-12-05T08:00:00Z'))
+  assert.equal(st.stage, 'done')
+  assert.deepEqual(st.late, [])
+})
+
+// ── No false courier cases ──────────────────────────────────────────────────────────────────
+test('courier cases only after the courier page has been read once', () => {
+  // A Nov order labelled long ago, read again on 18 Dec: before the first courier read no
+  // not_picked_up / stuck / late_delivery (the 18 Dec false-case flood: 51 cases on Nov orders).
+  const nov = order({ paid_at: '2026-11-20T02:00:00Z', placed_at: '2026-11-20T02:00:00Z', flexship_status: 'Stock Out', tracking_no: '630000000099', label_at: '2026-11-20T10:00:00Z', shopify_fulfilled_at: '2026-11-20T10:05:00Z' })
+  const now = '2026-12-18T06:00:00Z'
+  assert.deepEqual(types(nov, now), [], 'not read yet: nothing')
+  assert.deepEqual(types({ ...nov, courier_read: false }, now), [])
+  assert.deepEqual(types({ ...nov, courier_read: true }, now), ['late_delivery', 'not_picked_up'], 'read, no scans: real cases')
+  // A scan on the order is proof of a read.
+  const moving = { ...nov, picked_up_at: '2026-11-20T11:00:00Z', last_scan_at: '2026-11-21T11:00:00Z' }
+  assert.deepEqual(types(moving, now), ['late_delivery', 'stuck'])
+  // Stock and Flexship cases are not gated.
+  assert.deepEqual(types(order({ flexship_status: 'Insufficient Stock', flexship_stock_issue: true }), '2026-12-14T05:00:00Z'), ['insufficient_stock'])
+})
+
+test('tracking_not_in_shopify: Flexship shipped, Shopify has no fulfillment after 6 h', () => {
+  // #28029-like: Stock Out with a tracking no, Shopify unfulfilled.
+  const o = order({ order_name: '#28029', flexship_status: 'Stock Out', tracking_no: '630000000029', label_at: '2026-12-14T10:00:00Z' })
+  assert.equal(TRACKING_NOT_IN_SHOPIFY_HOURS, 6)
+  assert.deepEqual(types(o, '2026-12-14T15:59:00Z'), [])
+  assert.deepEqual(types(o, '2026-12-14T16:01:00Z'), ['tracking_not_in_shopify'])
+  const c = expectedCases(o, new Date('2026-12-14T16:01:00Z'), t)[0]
+  assert.match(c.summary, /tracking 630000000029/)
+  assert.ok(INSTANT_ALERT_TYPES.includes('tracking_not_in_shopify'))
+  assert.deepEqual(types({ ...o, shopify_fulfilled_at: '2026-12-14T16:00:00Z' }, '2026-12-14T16:01:00Z'), [], 'Shopify updated: resolves')
+  // #28031-like: status Complete Distribution, no tracking no yet: counts from payment.
+  const cd = order({ flexship_status: 'Complete Distribution' })
+  assert.deepEqual(types(cd, '2026-12-14T07:59:00Z'), [])
+  assert.ok(types(cd, '2026-12-14T08:01:00Z').includes('tracking_not_in_shopify'))
+  assert.ok(!types(order({ flexship_status: 'Picking Completed' }), '2026-12-14T08:01:00Z').includes('tracking_not_in_shopify'))
+  // Never for delivered, cancelled or sent-by-hand orders.
+  assert.deepEqual(types({ ...o, delivered_at: '2026-12-14T15:00:00Z' }, '2026-12-14T16:01:00Z'), [])
+  assert.deepEqual(types({ ...o, shopify_cancelled: true }, '2026-12-14T16:01:00Z'), [])
+  const s = caseStuckAt('tracking_not_in_shopify', o)
+  assert.deepEqual(s, { stuckAt: 'Flexship → Shopify (tracking not updated)', chase: 'Flexship', since: '2026-12-14T10:00:00Z' })
+})
+
+// ── Where it is stuck ───────────────────────────────────────────────────────────────────────
+test('stuck at, since, and who to chase', () => {
+  assert.equal(fmtStuck(30 * 3600_000), '1 d 6 h')
+  assert.equal(fmtStuck(48 * 3600_000), '2 d')
+  assert.equal(fmtStuck(5 * 3600_000 + 59 * 60_000), '5 h')
+  assert.equal(fmtStuck(40 * 60_000), '40 min')
+  const paid = '2026-12-14T02:00:00Z'
+  const at = (o: Partial<OrderRow>, facts = {}) => orderStuckAt(order(o), facts)
+  assert.deepEqual(at({}), { stuckAt: 'Shopify → Flexship', chase: 'Flexship', since: paid })
+  assert.deepEqual(at({ flexship_status: 'Pending' }, { importedAt: '2026-12-14T03:00:00Z' }), { stuckAt: 'Flexship (not packed)', chase: 'Flexship', since: '2026-12-14T03:00:00Z' })
+  assert.equal(at({ flexship_status: 'Insufficient Stock', flexship_stock_issue: true })!.stuckAt, 'Flexship (not packed)')
+  assert.equal(at({ flexship_status: 'Picking Completed' })!.stuckAt, 'Flexship (packed, not handed to courier)')
+  assert.equal(at({ flexship_status: 'Complete Distribution', tracking_no: '1', label_at: paid })!.stuckAt, 'Flexship (packed, not handed to courier)')
+  assert.deepEqual(at({ flexship_status: 'Stock Out', tracking_no: '1', label_at: '2026-12-14T10:00:00Z' }), { stuckAt: 'Courier (not picked up)', chase: 'Courier', since: '2026-12-14T10:00:00Z' })
+  assert.deepEqual(at({ flexship_status: 'Stock Out', tracking_no: '1', label_at: paid, picked_up_at: '2026-12-14T11:00:00Z', last_scan_at: '2026-12-15T01:00:00Z' }), { stuckAt: 'Courier (in transit, no scan)', chase: 'Courier', since: '2026-12-15T01:00:00Z' })
+  assert.equal(at({ flexship_status: 'Stock Out', tracking_no: '1', label_at: paid, picked_up_at: paid, problem_scan_at: '2026-12-15T02:00:00Z' })!.stuckAt, 'Courier (problem scan)')
+  assert.deepEqual(at({ flexship_status: 'Insufficient Stock', shopify_tracking_no: 'MY1', shopify_fulfilled_at: '2026-12-15T00:00:00Z' }), { stuckAt: 'Office (sent by hand)', chase: 'Office', since: '2026-12-15T00:00:00Z' })
+  assert.equal(at({ delivered_at: paid }), null)
+  assert.equal(chaseFor('Office (sent by hand)'), 'Office')
+  for (const s of STUCK_AT) assert.ok(['Flexship', 'Courier', 'Office'].includes(chaseFor(s)), s)
+  // The summary line.
+  const info = at({ flexship_status: 'Pending' })
+  assert.equal(caseSummary('Not shipped', info, new Date('2026-12-15T08:00:00Z')), 'Not shipped · Stuck at: Flexship (not packed) since 14 Dec, 10am (stuck 1 d 6 h) · Chase: Flexship')
+  assert.equal(caseSummary('X', null, new Date()), 'X')
+  // Case-level: link down and refused are Shopify → Flexship; stock is not packed.
+  assert.equal(caseStuckAt('flexship_link_down', order())!.stuckAt, 'Shopify → Flexship')
+  assert.equal(caseStuckAt('refused_by_flexship', order({ flexship_refused_reason: 'x' }))!.stuckAt, 'Shopify → Flexship')
+  assert.equal(caseStuckAt('insufficient_stock', order({ flexship_status: 'Insufficient Stock' }))!.stuckAt, 'Flexship (not packed)')
+  assert.equal(caseStuckAt('not_picked_up', order({ flexship_status: 'Stock Out', tracking_no: '1', label_at: paid }))!.chase, 'Courier')
+})
+
+// ── Insufficient stock by SKU ───────────────────────────────────────────────────────────────
+test('Seller SKU lines: parsed, and put in the stock case summary', () => {
+  assert.deepEqual(skusFromText('Seller SKU: KB-8B x 1'), [{ sku: 'KB-8B', qty: 1 }])
+  assert.deepEqual(skusFromText('KB-8B ×2, KB-12B (Qty: 3)'), [{ sku: 'KB-8B', qty: 2 }, { sku: 'KB-12B', qty: 3 }])
+  assert.deepEqual(skusFromText('Seller SKU: KB-5B x 2 Seller SKU: KB-8B x 1 Seller SKU: KB-5B x 1'), [{ sku: 'KB-5B', qty: 3 }, { sku: 'KB-8B', qty: 1 }])
+  assert.deepEqual(skusFromText('nothing here'), [])
+  assert.equal(fmtSkus([{ sku: 'KB-8B', qty: 1 }, { sku: 'KB-12B', qty: 2 }]), 'KB-8B ×1, KB-12B ×2')
+  assert.deepEqual(parseSkuText('KB-8B ×1, KB-12B ×2'), [{ sku: 'KB-8B', qty: 1 }, { sku: 'KB-12B', qty: 2 }])
+  // A Delivery Order table with a Seller SKU column.
+  const html = `<table><thead><tr><th>Delivery Order ID</th><th>Shipping Note</th><th>Seller SKU</th><th>Order Status</th></tr></thead>
+    <tbody><tr><td>DO-1</td><td>#27804</td><td>KB-8B x 1<br>KB-5B x 2</td><td>Insufficient Stock</td></tr></tbody></table>`
+  const r = parseOrderList(html)
+  assert.ok(r.ok, r.ok ? '' : r.reason)
+  if (!r.ok) return
+  assert.deepEqual(r.data.rows[0].skus, [{ sku: 'KB-8B', qty: 1 }, { sku: 'KB-5B', qty: 2 }])
+  const p = pickOrderRow(r.data.rows, '27804')
+  assert.ok(p.ok && p.data)
+  if (p.ok && p.data) assert.deepEqual(p.data.skus, [{ sku: 'KB-8B', qty: 1 }, { sku: 'KB-5B', qty: 2 }])
+  // No SKU column and no "Seller SKU" text: none (the fixture page).
+  const plain = parseOrderList(fx('order-list.html'))
+  assert.ok(plain.ok && plain.data.rows.every((x) => (x.skus ?? []).length === 0))
+  // The stock case says which SKUs.
+  const c = expectedCases({ ...order({ flexship_status: 'Insufficient Stock', flexship_stock_issue: true }), skus: 'KB-8B ×1' }, new Date('2026-12-14T05:00:00Z'), t)
+  assert.match(c[0].summary, /: KB-8B ×1$/)
+  // applyFlexshipRow records the SKUs on the stock event.
+  const a = applyFlexshipRow(order(), { referenceNo: '27804', deliveryOrderId: 'DO-1', status: 'Insufficient Stock', statusText: 'Insufficient Stock', trackingNo: null, courier: null, dateAdded: null, stockOutDate: null, deliveredDate: null, marketplace: null, skus: [{ sku: 'KB-8B', qty: 1 }] }, new Date('2026-12-14T05:00:00Z'))
+  assert.equal(a.events.find((e) => e.kind === 'insufficient_stock')?.raw_label, 'KB-8B ×1')
+  assert.equal(a.events.find((e) => e.kind === 'imported')?.raw_label, 'Delivery Order DO-1')
+})
+
+// ── Chase Flexship (pure) ───────────────────────────────────────────────────────────────────
+// Dates: Mon 14 Dec 2026 … Sat 19, Sun 20, Mon 21. MYT = UTC+8.
+const ci = (n: number, placedAt: string, stuckAt: ChaseItem['stuckAt'] = 'Flexship (not packed)', over: Partial<ChaseItem> = {}): ChaseItem => ({
+  orderId: `o${n}`, orderName: `#2800${n}`, caseId: `c${n}`, caseNo: `C-000${n}`, stuckAt, since: placedAt, placedAt,
+  deliveryOrderId: `DO-${n}`, trackingNo: null, flexshipStatus: 'Pending', refusedReason: null, skus: 'KB-8B ×1', ...over,
+})
+const hist = (rows: [string, string, string][]) => readHistory(rows.map(([id, at, body]) => ({ order_tracking_id: id, at, body })))
+const testMode = DEFAULT_CHASE
+const live = { ...DEFAULT_CHASE, send: true }
+
+test('chase settings: defaults, test mode, hours', () => {
+  assert.deepEqual(DEFAULT_CHASE, { enabled: true, send: false, whatsapp: '+60 11-3255 9998', hoursFrom: 540, hoursTo: 1140, afterHours: 24 })
+  assert.deepEqual(chaseFromSettings([]), DEFAULT_CHASE)
+  assert.equal(chaseFromSettings([{ key: 'order_chase_send', value: 'true' }]).send, true)
+  assert.equal(chaseFromSettings([{ key: 'order_chase_send', value: 'yes please' }]).send, false, 'unclear: test mode')
+  assert.deepEqual(parseChaseHours('09:00-19:00'), [540, 1140])
+  assert.equal(parseChaseHours('19:00-09:00'), null)
+  assert.equal(chaseFromSettings([{ key: 'order_chase_whatsapp', value: 'call me' }]).whatsapp, '+60 11-3255 9998')
+  assert.equal(defaultSettingValue('order_chase_hours'), '09:00-19:00')
+  assert.equal(defaultSettingValue('order_chase_send'), 'false')
+  assert.equal(defaultSettingValue('order_chase_after_hours'), '24')
+  assert.deepEqual(validateTargetEdit({ chaseWhatsapp: '+60 12-345 6789' }), { ok: true, rows: [{ key: 'order_chase_whatsapp', value: '+60 12-345 6789' }] })
+  assert.equal(validateTargetEdit({ chaseWhatsapp: 'not a number' }).ok, false)
+  const sendEdit = validateTargetEdit({ chaseSend: true, order_chase_send: 'true', send: true })
+  assert.ok(!sendEdit.ok || !sendEdit.rows.some((r) => r.key === 'order_chase_send'), 'send is not editable from Targets')
+  assert.match(waMeLink('+60 11-3255 9998', 'Hi & bye'), /^https:\/\/wa\.me\/601132559998\?text=Hi%20%26%20bye$/)
+})
+
+test('chase hours: Mon–Sat 09:00–19:00 MYT, next window, working hours', () => {
+  assert.equal(inChaseHours(new Date('2026-12-17T01:00:00Z')), true, 'Thu 09:00')
+  assert.equal(inChaseHours(new Date('2026-12-17T00:59:00Z')), false, 'Thu 08:59')
+  assert.equal(inChaseHours(new Date('2026-12-17T11:00:00Z')), false, 'Thu 19:00')
+  assert.equal(inChaseHours(new Date('2026-12-20T03:00:00Z')), false, 'Sunday')
+  assert.equal(nextChaseWindow(new Date('2026-12-17T14:00:00Z')).toISOString(), '2026-12-18T01:00:00.000Z', 'Thu 22:00 → Fri 09:00')
+  assert.equal(nextChaseWindow(new Date('2026-12-17T20:00:00Z')).toISOString(), '2026-12-18T01:00:00.000Z', 'Fri 04:00 → Fri 09:00')
+  assert.equal(nextChaseWindow(new Date('2026-12-19T12:00:00Z')).toISOString(), '2026-12-21T01:00:00.000Z', 'Sat 20:00 → Mon 09:00')
+  assert.equal(nextChaseWindow(new Date('2026-12-20T03:00:00Z')).toISOString(), '2026-12-21T01:00:00.000Z', 'Sun → Mon 09:00')
+  assert.equal(addChaseHours('2026-12-17T02:00:00Z', 2).toISOString(), '2026-12-17T04:00:00.000Z', 'Thu 10:00 + 2 → 12:00')
+  assert.equal(addChaseHours('2026-12-17T10:00:00Z', 2).toISOString(), '2026-12-18T02:00:00.000Z', 'Thu 18:00 + 2 → Fri 10:00')
+  assert.equal(addChaseHours('2026-12-19T10:30:00Z', 2).toISOString(), '2026-12-21T02:30:00.000Z', 'Sat 18:30 + 2 → Mon 10:30')
+})
+
+test('chase: 3 orders due → ONE message, grouped by stuck_at, oldest first', () => {
+  const now = new Date('2026-12-17T02:00:00Z') // Thu 10:00 MYT
+  const items = [
+    ci(1, '2026-12-15T05:00:00Z'),
+    ci(2, '2026-12-15T03:00:00Z', 'Flexship (packed, not handed to courier)', { flexshipStatus: 'Picking Completed' }),
+    ci(3, '2026-12-14T03:00:00Z', 'Shopify → Flexship', { deliveryOrderId: null, flexshipStatus: null, skus: null }),
+    ci(4, '2026-12-16T04:00:00Z'), // placed 22 h ago: not due yet
+    ci(5, '2026-12-15T01:00:00Z', 'Flexship → Shopify (tracking not updated)', { trackingNo: '630000000005', flexshipStatus: 'Stock Out' }),
+  ]
+  const plan = planChase(items, new Map(), now, testMode, null)
+  assert.deepEqual(plan.newDue.map((i) => i.orderName).sort(), ['#28001', '#28002', '#28003', '#28005'])
+  assert.deepEqual(plan.waiting, [])
+  const msg = chaseMessage(plan.newDue, plan.reminders, now)
+  assert.equal(msg.length, 1, 'one message')
+  const m = msg[0]
+  assert.ok(m.startsWith('Hi Flexship team, hope all is well!'), m)
+  assert.ok(m.trimEnd().endsWith('Thank you!'))
+  // Groups in the ask order, each with its ask.
+  const order1 = ['Not in Flexship', 'Not packed yet', 'Packed but not handed', 'Shopify not updated'].map((a) => m.indexOf(a))
+  assert.ok(order1.every((x, i) => x > 0 && (i === 0 || x > order1[i - 1])), JSON.stringify(order1))
+  // Per order: order no, DO, tracking, status, SKUs, since + how long.
+  assert.match(m, /#28001 · DO DO-1 · Pending · KB-8B ×1 · since 15 Dec, 1pm \(stuck 1 d 21 h\)/)
+  assert.match(m, /#28005 · DO DO-5 · tracking 630000000005 · Stock Out/)
+  assert.match(m, /#28003 · no Delivery Order · not in Flexship · since 14 Dec, 11am/)
+  // Oldest first inside a group.
+  const two = planChase([ci(1, '2026-12-15T05:00:00Z'), ci(6, '2026-12-14T05:00:00Z')], new Map(), now, testMode, null)
+  assert.deepEqual(two.newDue.map((i) => i.orderName), ['#28006', '#28001'])
+  // Office and Courier never come in: items only hold Flexship stuck points (FLEXSHIP_ASKS).
+  assert.ok(FLEXSHIP_ASKS.every((a) => chaseFor(a.stuckAt) === 'Flexship'))
+})
+
+test('chase: an order due at 22:00 goes in the 09:00 message', () => {
+  const late = ci(7, '2026-12-16T14:00:00Z') // placed Wed 22:00 MYT → due Thu 22:00
+  const early = ci(8, '2026-12-16T03:00:00Z') // due Thu 11:00, chased then
+  const at22 = planChase([late], new Map(), new Date('2026-12-17T14:00:00Z'), testMode, null)
+  assert.deepEqual(at22.newDue, [])
+  assert.deepEqual(at22.waiting.map((i) => i.orderName), ['#28007'], 'waiting for the window')
+  const at0830 = planChase([late], new Map(), new Date('2026-12-18T00:30:00Z'), testMode, null)
+  assert.deepEqual(at0830.newDue, [], 'not before 09:00')
+  // Fri 09:00 sync: the 22:00 order plus a reminder for one chased yesterday, in ONE message.
+  const h = hist([['o8', '2026-12-17T03:00:00Z', 'Flexship chase [Flexship (not packed)] draft · x1']])
+  const at09 = planChase([late, early], h, new Date('2026-12-18T01:00:00Z'), testMode, null)
+  assert.deepEqual(at09.newDue.map((i) => i.orderName), ['#28007'])
+  assert.deepEqual(at09.reminders.map((r) => [r.item.orderName, r.times]), [['#28008', 1]])
+  const msg = chaseMessage(at09.newDue, at09.reminders, new Date('2026-12-18T01:00:00Z'))
+  assert.equal(msg.length, 1)
+  assert.match(msg[0], /#28007/)
+  assert.match(msg[0], /\*Still waiting on:\*\n• #28008 .* · chased 1 time$/m)
+  // Sunday: nothing; Monday 09:00 instead.
+  assert.deepEqual(planChase([late], new Map(), new Date('2026-12-20T03:00:00Z'), testMode, null).newDue, [])
+})
+
+test('chase: never twice for the same stuck_at; a new stuck_at is a new chase; one reminder a day', () => {
+  const item = ci(1, '2026-12-15T05:00:00Z')
+  const h = hist([['o1', '2026-12-17T02:00:00Z', 'Flexship chase [Flexship (not packed)] draft · x1']])
+  for (const at of ['2026-12-17T02:30:00Z', '2026-12-17T05:00:00Z', '2026-12-17T10:59:00Z']) {
+    const p = planChase([item], h, new Date(at), testMode, null)
+    assert.deepEqual([p.newDue.length, p.reminders.length], [0, 0], at)
+  }
+  // Moved on to packed: chased once more, for the new stuck point.
+  const moved = { ...item, stuckAt: 'Flexship (packed, not handed to courier)' as const }
+  assert.deepEqual(planChase([moved], h, new Date('2026-12-17T05:00:00Z'), testMode, null).newDue.map((i) => i.stuckAt), ['Flexship (packed, not handed to courier)'])
+  // Next working day: one reminder, then none again that day.
+  const p1 = planChase([item], h, new Date('2026-12-18T01:00:00Z'), testMode, null)
+  assert.deepEqual(p1.reminders.map((r) => r.times), [1])
+  const h2 = hist([
+    ['o1', '2026-12-17T02:00:00Z', 'Flexship chase [Flexship (not packed)] draft · x1'],
+    ['o1', '2026-12-18T01:00:00Z', 'Flexship reminder [Flexship (not packed)] draft · x2'],
+  ])
+  assert.equal(h2.get('o1')!.get('Flexship (not packed)')!.times, 2)
+  assert.deepEqual(planChase([item], h2, new Date('2026-12-18T05:00:00Z'), testMode, null).reminders, [])
+  assert.deepEqual(planChase([item], h2, new Date('2026-12-19T01:00:00Z'), testMode, null).reminders.map((r) => r.times), [2], 'Sat: chased 2 times')
+  assert.deepEqual(planChase([item], h2, new Date('2026-12-20T03:00:00Z'), testMode, null).reminders, [], 'no reminders on Sunday')
+  // History that is not ours is ignored.
+  assert.equal(hist([['o1', '2026-12-17T02:00:00Z', 'Alert sent: late']]).size, 0)
+})
+
+test('chase: follow-up 2 working hours after a SENT chase with no reply; never in test mode', () => {
+  const item = ci(1, '2026-12-15T05:00:00Z')
+  const sent = hist([['o1', '2026-12-17T02:00:00Z', 'Flexship chase [Flexship (not packed)] sent · x1']]) // Thu 10:00 MYT
+  assert.equal(FOLLOW_UP_WORKING_HOURS, 2)
+  assert.deepEqual(planChase([item], sent, new Date('2026-12-17T03:59:00Z'), live, null).followUps, [])
+  assert.deepEqual(planChase([item], sent, new Date('2026-12-17T04:00:00Z'), live, null).followUps.map((i) => i.orderName), ['#28001'], '12:00 MYT')
+  assert.deepEqual(planChase([item], sent, new Date('2026-12-17T04:00:00Z'), live, '2026-12-17T03:00:00Z').followUps, [], 'Flexship replied')
+  assert.deepEqual(planChase([item], sent, new Date('2026-12-17T04:00:00Z'), live, '2026-12-17T01:00:00Z').followUps.length, 1, 'a reply before the chase is not a reply')
+  // Only ONE follow-up.
+  const followed = hist([
+    ['o1', '2026-12-17T02:00:00Z', 'Flexship chase [Flexship (not packed)] sent · x1'],
+    ['o1', '2026-12-17T04:00:00Z', 'Flexship follow-up [Flexship (not packed)] sent · x2'],
+  ])
+  assert.deepEqual(planChase([item], followed, new Date('2026-12-17T08:00:00Z'), live, null).followUps, [])
+  // A chase sent at 18:00 MYT: follow-up at 10:00 the next working day, not at 20:00.
+  const evening = hist([['o1', '2026-12-17T10:00:00Z', 'Flexship chase [Flexship (not packed)] sent · x1']])
+  assert.deepEqual(planChase([item], evening, new Date('2026-12-17T12:00:00Z'), live, null).followUps, [])
+  assert.deepEqual(planChase([item], evening, new Date('2026-12-18T01:30:00Z'), live, null).followUps, [])
+  assert.equal(planChase([item], evening, new Date('2026-12-18T02:00:00Z'), live, null).followUps.length, 1)
+  // Test mode (send=false): drafts are not sent, so no follow-up is planned at all.
+  const draft = hist([['o1', '2026-12-17T02:00:00Z', 'Flexship chase [Flexship (not packed)] draft · x1']])
+  assert.deepEqual(planChase([item], draft, new Date('2026-12-17T04:00:00Z'), testMode, null).followUps, [])
+  assert.deepEqual(planChase([item], sent, new Date('2026-12-17T04:00:00Z'), testMode, null).followUps, [], 'send switched off again: no follow-up')
+  assert.equal(followUpMessage([item], new Date('2026-12-17T04:00:00Z'))[0].split('\n')[0], 'Hi again! Following up on these — any update?')
+})
+
+test('chase: raised to the team 24 h after the first chase, once', () => {
+  const item = ci(1, '2026-12-15T05:00:00Z')
+  assert.equal(RAISE_AFTER_HOURS, 24)
+  const followed = hist([
+    ['o1', '2026-12-17T02:00:00Z', 'Flexship chase [Flexship (not packed)] sent · x1'],
+    ['o1', '2026-12-17T04:00:00Z', 'Flexship follow-up [Flexship (not packed)] sent · x2'],
+  ])
+  assert.deepEqual(planChase([item], followed, new Date('2026-12-18T01:59:00Z'), live, null).raise, [])
+  const r = planChase([item], followed, new Date('2026-12-18T02:00:00Z'), live, null).raise
+  assert.deepEqual(r.map((x) => x.item.orderName), ['#28001'])
+  assert.equal(r[0].h.firstChaseAt, '2026-12-17T02:00:00Z')
+  // Sent, no follow-up yet and no reply: the follow-up comes first, not the raise.
+  const sentOnly = hist([['o1', '2026-12-17T02:00:00Z', 'Flexship chase [Flexship (not packed)] sent · x1']])
+  assert.deepEqual(planChase([item], sentOnly, new Date('2026-12-18T02:00:00Z'), live, null).raise, [])
+  // Flexship replied but it is still stuck: raised.
+  assert.equal(planChase([item], sentOnly, new Date('2026-12-18T02:00:00Z'), live, '2026-12-17T03:00:00Z').raise.length, 1)
+  // Test mode: the draft was never sent, so it is raised at 24 h all the same.
+  const draft = hist([['o1', '2026-12-17T02:00:00Z', 'Flexship chase [Flexship (not packed)] draft · x1']])
+  assert.deepEqual(planChase([item], draft, new Date('2026-12-18T01:59:00Z'), testMode, null).raise, [])
+  assert.equal(planChase([item], draft, new Date('2026-12-18T02:00:00Z'), testMode, null).raise.length, 1)
+  // Raised outside working hours too (it is an in-app alert, not a WhatsApp).
+  assert.equal(planChase([item], draft, new Date('2026-12-19T15:00:00Z'), testMode, null).raise.length, 1)
+  // Once only.
+  const raised = hist([
+    ['o1', '2026-12-17T02:00:00Z', 'Flexship chase [Flexship (not packed)] draft · x1'],
+    ['o1', '2026-12-18T02:00:00Z', 'Flexship not resolving [Flexship (not packed)] raised to team'],
+  ])
+  assert.equal(raised.get('o1')!.get('Flexship (not packed)')!.raisedAt, '2026-12-18T02:00:00Z')
+  assert.deepEqual(planChase([item], raised, new Date('2026-12-18T05:00:00Z'), testMode, null).raise, [])
+  assert.equal(chaseState(raised.get('o1')!.get('Flexship (not packed)')), 'raised to team')
+  assert.equal(chaseState(followed.get('o1')!.get('Flexship (not packed)')), 'followed up')
+  assert.equal(chaseState(draft.get('o1')!.get('Flexship (not packed)')), 'chased')
+  assert.equal(chaseState(undefined), 'waiting')
+})
+
+test('chase message: long lists split into numbered parts', () => {
+  const now = new Date('2026-12-17T02:00:00Z')
+  const many = Array.from({ length: 60 }, (_, n) => ci(n + 10, '2026-12-15T05:00:00Z', 'Flexship (not packed)', { orderName: `#28${String(n).padStart(3, '0')}`, skus: 'KB-5B ×2, KB-8B ×1, KB-12B ×3' }))
+  const parts = chaseMessage(many, [], now)
+  assert.ok(parts.length > 1, `${parts.length} part(s)`)
+  parts.forEach((p, i) => {
+    assert.ok(p.startsWith(`(${i + 1}/${parts.length})\n`), p.slice(0, 20))
+    assert.ok(p.length <= MESSAGE_LIMIT + 12, `part ${i + 1}: ${p.length}`)
+  })
+  for (const i of many) assert.equal(parts.filter((p) => p.includes(`${i.orderName} ·`)).length, 1, `${i.orderName} once`)
+  assert.deepEqual(splitMessage(['a', 'b']), ['a\nb'], 'short: one part, no label')
+})
+
 async function clientTests() {
   const USER = 'reader@example.test'
   const PASS = 'local-test-only-secret-5521'

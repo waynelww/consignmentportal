@@ -6,7 +6,10 @@ import { sendTeamEmail } from '@/lib/email/send-email'
 import { computeMetrics, type TrackerMetrics } from './metrics'
 import { computeStage, expectedCases } from './stages'
 import { loadTargets } from './targets'
-import { fmtDay, fmtDuration, mytDayStart, mytDow } from './time'
+import { fmtDay, fmtDayTime, fmtDuration, mytDayStart, mytDow } from './time'
+import { loadNotResolving } from './chase'
+import { loadOrderFacts } from './facts'
+import { parseSkuText } from '@/lib/flexship/parse'
 import { CASE_TYPE_LABELS, OPEN_CASE_STATUSES } from './types'
 import type { CaseRow, OrderRow, Stage, Targets } from './types'
 
@@ -24,7 +27,8 @@ export interface NeedsActionItem {
 /** How late an open case's order is right now (0 when the case is not about time). */
 export function caseLateMs(c: CaseRow, o: OrderRow | undefined, now: Date, t: Targets): number {
   if (!o) return 0
-  const e = expectedCases(o, now, t).find((x) => x.type === c.type)
+  // The case is open already: the courier-read gate is only for opening.
+  const e = expectedCases({ ...o, courier_read: true }, now, t).find((x) => x.type === c.type)
   return e?.lateMs ?? 0
 }
 
@@ -74,9 +78,52 @@ export function lastWeekRange(now: Date): { from: Date; to: Date } {
   return { from: new Date(thisMonday - 7 * 86400_000), to: new Date(thisMonday) }
 }
 
+/**
+ * "Stuck on stock": open Insufficient Stock cases by Seller SKU (from the Delivery Order row),
+ * most orders first, with the oldest order date per SKU. Orders whose SKUs were not read yet
+ * count under "SKU not read".
+ */
+export async function loadStuckOnStock(db: SupabaseClient): Promise<{ sku: string; orders: number; qty: number; oldest: string | null }[]> {
+  const { data: cases } = await db.from('cases').select('order_tracking_id').eq('type', 'insufficient_stock').in('status', OPEN_CASE_STATUSES).not('order_tracking_id', 'is', null)
+  const ids = [...new Set(((cases ?? []) as { order_tracking_id: string }[]).map((c) => c.order_tracking_id))]
+  if (!ids.length) return []
+  const facts = await loadOrderFacts(db, ids)
+  const paid = new Map<string, string | null>()
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data } = await db.from('order_tracking').select('id, paid_at, placed_at').in('id', ids.slice(i, i + 200))
+    for (const o of (data ?? []) as { id: string; paid_at: string | null; placed_at: string | null }[]) paid.set(o.id, o.paid_at ?? o.placed_at)
+  }
+  const by = new Map<string, { sku: string; orders: number; qty: number; oldest: string | null }>()
+  for (const id of ids) {
+    const lines = parseSkuText(facts.get(id)?.skus)
+    for (const l of lines.length ? lines : [{ sku: 'SKU not read', qty: 0 }]) {
+      const r = by.get(l.sku) ?? { sku: l.sku, orders: 0, qty: 0, oldest: null }
+      r.orders++
+      r.qty += l.qty
+      const p = paid.get(id) ?? null
+      if (p && (!r.oldest || p < r.oldest)) r.oldest = p
+      by.set(l.sku, r)
+    }
+  }
+  return [...by.values()].sort((a, b) => b.orders - a.orders || (a.oldest ?? '').localeCompare(b.oldest ?? ''))
+}
+
 // ── Email bodies ────────────────────────────────────────────────────────────────────────────
 
-export function digestEmail(items: NeedsActionItem[], now: Date): { subject: string; bodyHtml: string; caseIds: string[] } {
+export type NotResolving = Awaited<ReturnType<typeof loadNotResolving>>
+
+export function digestEmail(items: NeedsActionItem[], now: Date, notResolving: NotResolving = []): { subject: string; bodyHtml: string; caseIds: string[] } {
+  // Top of the digest: Flexship chased (and followed up) and still stuck 24 h on.
+  const stuckCs = notResolving.length ? `
+    <h3 style="margin:0 0 6px;font-size:16px;color:#b91c1c;">Flexship not resolving (${notResolving.length})</h3>
+    <p style="margin:0 0 6px;font-size:13px;color:#666;">Chased, followed up, still stuck 24 h after the first chase. Still stuck: CS.</p>
+    <table cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;">
+      ${notResolving.map((r) => `
+      <tr>
+        <td style="padding:6px 0;border-top:1px solid #eee;font-size:14px;"><a href="${APP_URL}/admin/orders/${encodeURIComponent(r.orderName.replace(/^#/, ''))}" style="color:#111;font-weight:600;">${esc(r.orderName)}</a> <span style="color:#888;">${esc(r.caseNo)} · ${esc(r.stuckAt)}</span></td>
+        <td style="padding:6px 0;border-top:1px solid #eee;font-size:14px;color:#b91c1c;text-align:right;">chased ${r.times}× since ${esc(fmtDayTime(r.firstChaseAt))}${r.followedUp ? ', followed up' : ''}</td>
+      </tr>`).join('')}
+    </table>` : ''
   const groups = new Map<string, NeedsActionItem[]>()
   for (const it of items) groups.set(it.case.type, [...(groups.get(it.case.type) ?? []), it])
   const sections = [...groups.entries()].map(([type, list]) => `
@@ -90,7 +137,8 @@ export function digestEmail(items: NeedsActionItem[], now: Date): { subject: str
     </table>`).join('')
   const bodyHtml = `
     <h2 style="margin:0 0 16px;font-size:20px;color:#111;">Order tracker: ${items.length} open case${items.length === 1 ? '' : 's'}</h2>
-    <p style="margin:0 0 12px;font-size:15px;color:#333;">${items.length ? 'Oldest first, grouped by type.' : 'Nothing needs action today.'}</p>
+    ${stuckCs}
+    <p style="margin:${stuckCs ? '20px' : '0'} 0 12px;font-size:15px;color:#333;">${items.length ? 'Oldest first, grouped by type.' : 'Nothing needs action today.'}</p>
     ${sections}
     <a href="${APP_URL}/admin/orders" style="display:inline-block;margin-top:20px;padding:12px 28px;background:#000;color:#D4AC3A;font-size:14px;font-weight:bold;text-decoration:none;border-radius:4px;">Open Orders</a>`
   return { subject: `Orders: ${items.length} open case${items.length === 1 ? '' : 's'} · ${fmtDay(now)}`, bodyHtml, caseIds: items.map((i) => i.case.id) }
@@ -129,7 +177,8 @@ export async function runReport(
   let result: { ok: boolean; sentTo: number; cases?: number; error?: string }
   if (kind === 'daily') {
     const items = await loadOpenCases(db, now, t)
-    const mail = digestEmail(items, now)
+    const notResolving = await loadNotResolving(db).catch(() => [] as NotResolving)
+    const mail = digestEmail(items, now, notResolving)
     const r = await emailTeam(db, mail, send, now)
     result = { ...r, cases: items.length }
   } else {

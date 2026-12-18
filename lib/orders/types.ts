@@ -26,10 +26,15 @@ export const BEFORE_DELIVERY: Stage[] = ['placed_paid', 'in_flexship', 'label', 
 /** Tracker case types. 'escalation' is reserved for the customer service AI. */
 export const TRACKER_CASE_TYPES = [
   'refused_by_flexship', 'insufficient_stock', 'fulfilled_not_shipped', 'not_shipped',
-  'not_picked_up', 'stuck', 'problem_scan', 'late_delivery',
+  'not_picked_up', 'stuck', 'problem_scan', 'late_delivery', 'tracking_not_in_shopify',
 ] as const
 export type TrackerCaseType = (typeof TRACKER_CASE_TYPES)[number]
-export type CaseType = TrackerCaseType | 'escalation'
+/**
+ * 'flexship_link_down' is one case for the whole shop (Flexship stopped pulling Shopify orders),
+ * attached to the oldest missing order; it is opened and closed by the link check in sync.ts,
+ * never by expectedCases.
+ */
+export type CaseType = TrackerCaseType | 'flexship_link_down' | 'escalation'
 
 export const CASE_TYPE_LABELS: Record<CaseType, string> = {
   refused_by_flexship: 'Refused by Flexship',
@@ -40,11 +45,28 @@ export const CASE_TYPE_LABELS: Record<CaseType, string> = {
   stuck: 'No J&T scan for 48 h',
   problem_scan: 'J&T problem scan',
   late_delivery: 'Late delivery',
+  tracking_not_in_shopify: 'Shipped, tracking not in Shopify',
+  flexship_link_down: 'Flexship stopped pulling orders',
   escalation: 'Escalation',
 }
 
 /** Case types that send an instant in-app notification when they open. */
-export const INSTANT_ALERT_TYPES: TrackerCaseType[] = ['refused_by_flexship', 'insufficient_stock', 'fulfilled_not_shipped', 'problem_scan']
+export const INSTANT_ALERT_TYPES: TrackerCaseType[] = ['refused_by_flexship', 'insufficient_stock', 'fulfilled_not_shipped', 'problem_scan', 'tracking_not_in_shopify']
+
+/** Where a parcel is stuck (said in every open case's summary). */
+export const STUCK_AT = [
+  'Shopify → Flexship',
+  'Flexship (not packed)',
+  'Flexship (packed, not handed to courier)',
+  'Flexship → Shopify (tracking not updated)',
+  'Courier (not picked up)',
+  'Courier (in transit, no scan)',
+  'Courier (problem scan)',
+  'Office (sent by hand)',
+] as const
+export type StuckAt = (typeof STUCK_AT)[number]
+/** Who to chase about it. */
+export type ChaseWho = 'Flexship' | 'Courier' | 'Office'
 
 export type CaseStatus = 'open' | 'acknowledged' | 'resolved' | 'auto_resolved'
 export const OPEN_CASE_STATUSES: CaseStatus[] = ['open', 'acknowledged']
@@ -143,6 +165,12 @@ export interface Targets {
   scanGapHours: number
   deliveryDaysPeninsula: number
   deliveryDaysEast: number
+  /**
+   * Customer check-ins (setting order_checkin_enabled, default off since 18 Dec 2026: they
+   * belong to the later CS build). Off: a delivered order is done, with no check-in stage, case
+   * or line.
+   */
+  checkinEnabled: boolean
   checkinDays: number
   /** A check-in is only due for an order delivered within this many days; older deliveries go straight to done. */
   checkinWindowDays: number

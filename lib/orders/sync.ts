@@ -9,11 +9,16 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { insertWithSequenceCode } from '@/lib/sequence-code'
 import { FlexshipClient, isOutOfTime, type FlexshipReader } from '@/lib/flexship/client'
 import { flexshipConcurrency, flexshipConfigured, redactSecrets } from '@/lib/flexship/config'
-import type { FlexshipOrderRow, Scan } from '@/lib/flexship/parse'
+import { fmtSkus, type FlexshipOrderRow, type Scan } from '@/lib/flexship/parse'
 import { notifyCaseInApp } from '@/lib/notify'
 import { BACKFILL_DAYS, SHOPIFY_CURSOR_KEY, decideShopifyOrder, fetchShopifyPage, type FetchShopifyPage } from './shopify'
-import { computeStage, courierFor, dueForStage, expectedCases, flexshipRank, sentByHand } from './stages'
+import { caseStuckAt, caseSummary, computeStage, courierFor, dueForStage, expectedCases, flexshipRank, sentByHand } from './stages'
 import { loadTargets } from './targets'
+import { addHoursSkippingSundays, fmtDayTime } from './time'
+import { runFlexshipChase, type ChaseSummary, type SendWa } from './chase'
+import { COURIER_READ_MARKER, NO_FACTS, loadOrderFacts } from './facts'
+
+export { COURIER_READ_MARKER }
 import { CASE_TYPE_LABELS, INSTANT_ALERT_TYPES, OPEN_CASE_STATUSES, STAGE_LABELS, TRACKER_CASE_TYPES } from './types'
 import type { CaseRow, EventKind, EventSource, OrderRow, Targets, TrackerCaseType } from './types'
 
@@ -30,6 +35,8 @@ export interface SyncDeps {
   budgetMs?: number
   /** Orders read side by side (default FLEXSHIP_CONCURRENCY, 3). The client spaces request starts. */
   flexshipConcurrency?: number
+  /** The WhatsApp send for the Flexship chase (tests). Default: the Cloud API when configured. */
+  sendWa?: SendWa | null
 }
 
 export interface SyncSummary {
@@ -46,7 +53,12 @@ export interface SyncSummary {
     signInMs?: number; timeouts?: number; slowest?: { route: string; ms: number }
   }
   recompute: { orders: number; stageChanges: number; casesOpened: number; casesAutoResolved: number; alerts: number; casesHeld?: boolean; error?: string }
+  /** Flexship stopped pulling Shopify orders (one shop-wide case). */
+  link?: { down: boolean; missing: number; lastImportAt: string | null; caseOpened?: boolean; alerted?: boolean; recovered?: boolean }
+  /** The Flexship chase (sync runs only). */
+  chase?: ChaseSummary
 }
+
 
 const FINISHED: string[] = ['done', 'cancelled']
 /** Not read from Flexship any more: delivered (J&T says so) or finished. */
@@ -122,22 +134,27 @@ async function shopifyPass(db: Db, fetchPage: FetchShopifyPage, now: Date, deadl
 // ── 2. Flexship ─────────────────────────────────────────────────────────────────────────────
 
 /** Fields to write from one Flexship order-list row, and the timeline events it adds. */
-export function applyFlexshipRow(o: OrderRow, row: FlexshipOrderRow | null, now: Date): { patch: Partial<OrderRow>; events: { kind: EventKind; at: string }[]; error?: string } {
+export function applyFlexshipRow(o: OrderRow, row: FlexshipOrderRow | null, now: Date): { patch: Partial<OrderRow>; events: { kind: EventKind; at: string; raw_label?: string | null }[]; labels: Partial<Record<'imported' | 'insufficient_stock', string>>; error?: string } {
   const nowIso = now.toISOString()
   const patch: Partial<OrderRow> = { flexship_read_at: nowIso }
-  const events: { kind: EventKind; at: string }[] = []
-  if (!row) return { patch, events } // not in Flexship (yet): read, nothing to change
+  const events: { kind: EventKind; at: string; raw_label?: string | null }[] = []
+  // Kept on the events (no new columns): the Delivery Order ID on 'imported', the Seller SKU
+  // lines on 'insufficient_stock'. Also filled in on older events that have none yet.
+  const labels: Partial<Record<'imported' | 'insufficient_stock', string>> = {}
+  if (row?.deliveryOrderId) labels.imported = `Delivery Order ${row.deliveryOrderId}`
+  if (row?.skus?.length) labels.insufficient_stock = fmtSkus(row.skus)
+  if (!row) return { patch, events, labels } // not in Flexship (yet): read, nothing to change
   if (!row.status) {
     // A status text we do not know: do not guess, keep the last good status.
-    return { patch: {}, events, error: `order list: unknown status "${row.statusText.slice(0, 40)}"` }
+    return { patch: {}, events, labels: {}, error: `order list: unknown status "${row.statusText.slice(0, 40)}"` }
   }
-  if (!o.flexship_status) events.push({ kind: 'imported', at: row.dateAdded && row.dateAdded < nowIso ? row.dateAdded : nowIso })
+  if (!o.flexship_status) events.push({ kind: 'imported', at: row.dateAdded && row.dateAdded < nowIso ? row.dateAdded : nowIso, raw_label: labels.imported ?? null })
   patch.flexship_status = row.status
   if (row.status === 'Insufficient Stock' && sentByHand({ ...o, flexship_status: row.status })) {
     // Sent by hand (Office) with the Shopify tracking number: not a stock problem.
     if (o.flexship_stock_issue) patch.flexship_stock_issue = false
   } else if (row.status === 'Insufficient Stock') {
-    if (!o.flexship_stock_issue) events.push({ kind: 'insufficient_stock', at: nowIso })
+    if (!o.flexship_stock_issue) events.push({ kind: 'insufficient_stock', at: nowIso, raw_label: labels.insufficient_stock ?? null })
     patch.flexship_stock_issue = true
   } else if (o.flexship_stock_issue && flexshipRank(row.status) > 0) {
     patch.flexship_stock_issue = false
@@ -154,7 +171,20 @@ export function applyFlexshipRow(o: OrderRow, row: FlexshipOrderRow | null, now:
     patch.delivered_at = row.deliveredDate
     events.push({ kind: 'delivered', at: row.deliveredDate })
   }
-  return { patch, events }
+  // Only events written before this read need filling in (new ones carry their label).
+  const older: typeof labels = {}
+  if (o.flexship_status && labels.imported) older.imported = labels.imported
+  if (o.flexship_stock_issue && labels.insufficient_stock) older.insufficient_stock = labels.insufficient_stock
+  return { patch, events, labels: older }
+}
+
+/** Fill in the Delivery Order ID / SKU lines on this order's Flexship events that have none. */
+async function labelFlexshipEvents(db: Db, orderId: string, labels: Partial<Record<'imported' | 'insufficient_stock', string>>) {
+  for (const [kind, raw_label] of Object.entries(labels)) {
+    if (!raw_label) continue
+    await db.from('order_tracking_events').update({ raw_label })
+      .eq('order_tracking_id', orderId).eq('source', 'flexship').eq('kind', kind).is('raw_label', null)
+  }
 }
 
 /** Fields to write from a parcel's J&T scans. */
@@ -269,6 +299,8 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
   const readOne = async (o: OrderRow, at: number): Promise<'next' | 'stop'> => {
     const ref = o.order_name.replace(/^#/, '')
     let patch: Partial<OrderRow> = {}
+    let labels: Partial<Record<'imported' | 'insufficient_stock', string>> = {}
+    let markRead = false
     const events: Parameters<typeof insertEvents>[1] = []
     // Sent by hand (Office): Flexship never ships it, so only its Shopify tracking number is read.
     const byHand = sentByHand(o)
@@ -285,7 +317,8 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
       const a = applyFlexshipRow(o, found.data, now)
       if (a.error) { fail(at, a.error); return 'next' }
       patch = a.patch
-      events.push(...a.events.map((e) => ({ order_tracking_id: o.id, at: e.at, source: 'flexship' as const, kind: e.kind })))
+      events.push(...a.events.map((e) => ({ order_tracking_id: o.id, at: e.at, source: 'flexship' as const, kind: e.kind, raw_label: e.raw_label ?? null })))
+      labels = a.labels
     } else {
       patch.flexship_read_at = now.toISOString()
     }
@@ -311,10 +344,18 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
         // Flexship's delivered date is only a fallback: J&T's scan wins when present.
         patch = { ...patch, ...sc.patch }
         events.push(...sc.events.map((e) => ({ order_tracking_id: o.id, at: e.at, source: 'courier' as const, kind: e.kind, place: e.place, raw_label: e.raw_label })))
+        // Read, but no scans yet: remember the page was read (not_picked_up / stuck /
+        // late_delivery wait for a first courier read: no false cases on unread orders).
+        if (!tr.data.scans.length && !o.last_scan_at && !o.picked_up_at) markRead = true
       }
     }
     await db.from('order_tracking').update({ ...patch, updated_at: now.toISOString() }).eq('id', o.id)
     await insertEvents(db, events)
+    await labelFlexshipEvents(db, o.id, labels)
+    if (markRead) {
+      const { data: seen } = await db.from('order_tracking_events').select('id').eq('order_tracking_id', o.id).eq('source', 'courier').limit(1)
+      if (!seen?.length) await insertEvents(db, [{ order_tracking_id: o.id, at: now.toISOString(), source: 'courier', kind: 'label', raw_label: COURIER_READ_MARKER }])
+    }
     s.ordersRead++
     return 'next'
   }
@@ -362,7 +403,12 @@ function timing(reader: FlexshipReader, s: SyncSummary['flexship']) {
 
 // ── 3. Stage, due time, cases ───────────────────────────────────────────────────────────────
 
-async function openCase(db: Db, o: OrderRow, type: TrackerCaseType, summary: string, now: Date): Promise<CaseRow | null> {
+/** Run async jobs a few at a time. */
+async function inBatches<T>(items: T[], size: number, fn: (x: T) => PromiseLike<unknown>) {
+  for (let i = 0; i < items.length; i += size) await Promise.all(items.slice(i, i + size).map(fn))
+}
+
+async function openCase(db: Db, o: OrderRow, type: TrackerCaseType | 'flexship_link_down', summary: string, now: Date): Promise<CaseRow | null> {
   const res = await insertWithSequenceCode<CaseRow>({
     supabase: db as never,
     table: 'cases',
@@ -433,6 +479,9 @@ export async function recomputeOrders(db: Db, now: Date, t: Targets, s: SyncSumm
     for (const c of (data ?? []) as CaseRow[]) personResolved.set(c.order_tracking_id!, [...(personResolved.get(c.order_tracking_id!) ?? []), c])
   }
 
+  const facts = await loadOrderFacts(db, ids)
+  const summaryUpdates: { id: string; summary: string }[] = []
+
   for (const raw of orders) {
     s.orders++
     const o = { ...raw }
@@ -458,8 +507,16 @@ export async function recomputeOrders(db: Db, now: Date, t: Targets, s: SyncSumm
     }
     o.stage = stage
 
-    const expected = expectedCases(o, now, t)
+    const f = facts.get(o.id) ?? NO_FACTS
+    const courierRead = f.courierMarker || !!(o.last_scan_at || o.picked_up_at || o.delivered_at)
+    // Every case says where the parcel is stuck, since when, and who to chase.
+    const expected = expectedCases({ ...o, courier_read: courierRead, skus: f.skus }, now, t)
+      .map((e) => ({ ...e, summary: caseSummary(e.summary, caseStuckAt(e.type, o, { importedAt: f.importedAt }), now) }))
     const open = casesByOrder.get(o.id) ?? []
+    for (const c of open) {
+      const e = expected.find((x) => x.type === c.type)
+      if (e && c.source === 'tracker' && c.summary !== e.summary) summaryUpdates.push({ id: c.id, summary: e.summary })
+    }
     const hold = !!opts.holdCases && !o.shopify_cancelled
     for (const e of hold ? [] : expected) {
       if (open.some((c) => c.type === e.type)) continue
@@ -482,6 +539,7 @@ export async function recomputeOrders(db: Db, now: Date, t: Targets, s: SyncSumm
       }
     }
     for (const c of hold ? [] : open) {
+      // (flexship_link_down is not in TRACKER_CASE_TYPES: the link check closes it.)
       if (c.source !== 'tracker' || !(TRACKER_CASE_TYPES as readonly string[]).includes(c.type)) continue
       if (expected.some((e) => e.type === c.type)) continue
       const body = `Order moved on: ${STAGE_LABELS[stage]}`
@@ -492,6 +550,79 @@ export async function recomputeOrders(db: Db, now: Date, t: Targets, s: SyncSumm
       await db.from('case_events').insert({ case_id: c.id, at: now.toISOString(), actor: 'system', kind: 'auto_resolved', body })
       s.casesAutoResolved++
     }
+  }
+  // Open cases keep their "stuck at … (stuck 1 d 6 h)" line current.
+  await inBatches(summaryUpdates, 10, (u) => db.from('cases').update({ summary: u.summary }).eq('id', u.id).in('status', OPEN_CASE_STATUSES))
+}
+
+// ── 3b. Flexship stopped pulling Shopify orders ─────────────────────────────────────────────
+
+/** Working hours (Mon–Sat) a missing order waits, and without any new import, before "link down". */
+export const LINK_DOWN_HOURS = 3
+/** At most one "link down" alert this often. */
+export const LINK_ALERT_EVERY_H = 6
+
+/**
+ * Link down: Shopify has paid web orders older than 3 h (Mon–Sat) that are not in Flexship, AND
+ * no Shopify order has newly appeared in Flexship for 3 h. One shop-wide case
+ * ('flexship_link_down') on the oldest missing order; one team alert, again at most every 6 h,
+ * and an alert when it recovers. Seen 17 Dec 2026 from about 13:15.
+ */
+export async function checkFlexshipLink(db: Db, now: Date, s: NonNullable<SyncSummary['link']>) {
+  const nowMs = now.getTime()
+  const { data: cand } = await db.from('order_tracking').select('*')
+    .is('flexship_status', null).not('flexship_read_at', 'is', null).is('flexship_refused_reason', null)
+    .eq('shopify_cancelled', false).eq('is_test', false).not('stage', 'in', `(${FINISHED.join(',')})`)
+    .order('paid_at', { ascending: true }).limit(500)
+  const missing = ((cand ?? []) as OrderRow[]).filter((o) => {
+    const paid = o.paid_at ?? o.placed_at
+    return paid && !sentByHand(o) && addHoursSkippingSundays(new Date(paid), LINK_DOWN_HOURS).getTime() < nowMs
+  })
+  const { data: last } = await db.from('order_tracking_events').select('at').eq('source', 'flexship').eq('kind', 'imported')
+    .lte('at', now.toISOString()).order('at', { ascending: false }).limit(1)
+  const lastImportAt = ((last ?? []) as { at: string }[])[0]?.at ?? null
+  const quiet = !lastImportAt || addHoursSkippingSundays(new Date(lastImportAt), LINK_DOWN_HOURS).getTime() < nowMs
+  s.down = missing.length > 0 && quiet
+  s.missing = missing.length
+  s.lastImportAt = lastImportAt
+
+  const { data: openRows } = await db.from('cases').select('*').eq('type', 'flexship_link_down').in('status', OPEN_CASE_STATUSES).limit(1)
+  const open = ((openRows ?? []) as CaseRow[])[0]
+
+  if (!s.down) {
+    if (!open) return
+    const body = `Flexship is pulling Shopify orders again${lastImportAt ? ` (last import ${fmtDayTime(lastImportAt)})` : ''}`
+    const { error } = await db.from('cases')
+      .update({ status: 'auto_resolved', resolved_at: now.toISOString(), resolved_by: 'system', updated_at: now.toISOString() })
+      .eq('id', open.id).in('status', OPEN_CASE_STATUSES)
+    if (error) return
+    await db.from('case_events').insert({ case_id: open.id, at: now.toISOString(), actor: 'system', kind: 'auto_resolved', body })
+    await notifyCaseInApp(db, { id: open.id, case_no: open.case_no, order_name: open.order_name, title: 'Flexship link recovered', message: `${open.case_no} · ${body}` }, now)
+    s.recovered = true
+    return
+  }
+
+  const oldest = missing[0]
+  const names = missing.map((o) => o.order_name)
+  const listed = names.slice(0, 30).join(', ') + (names.length > 30 ? ` (+${names.length - 30} more)` : '')
+  const since = lastImportAt ? fmtDayTime(lastImportAt) : 'no import seen yet'
+  const base = `Flexship has stopped pulling Shopify orders since ${since}; ${missing.length} order${missing.length === 1 ? '' : 's'} missing: ${listed}`
+  const summary = caseSummary(base, caseStuckAt('flexship_link_down', oldest), now)
+  const title = 'Flexship stopped pulling Shopify orders'
+
+  if (!open) {
+    const c = await openCase(db, oldest, 'flexship_link_down', summary, now)
+    if (!c) return
+    s.caseOpened = true
+    s.alerted = await notifyCaseInApp(db, { id: c.id, case_no: c.case_no, order_name: oldest.order_name, title, message: `${c.case_no} · ${base}` }, now)
+    return
+  }
+  if (open.summary !== summary) await db.from('cases').update({ summary, updated_at: now.toISOString() }).eq('id', open.id)
+  const { data: lastAlert } = await db.from('case_events').select('at').eq('case_id', open.id).eq('kind', 'alert_sent')
+    .order('at', { ascending: false }).limit(1)
+  const lastAt = ((lastAlert ?? []) as { at: string }[])[0]?.at
+  if (!lastAt || nowMs - new Date(lastAt).getTime() >= LINK_ALERT_EVERY_H * 3600_000) {
+    s.alerted = await notifyCaseInApp(db, { id: open.id, case_no: open.case_no, order_name: open.order_name, title: `${title} (still)`, message: `${open.case_no} · ${base}` }, now)
   }
 }
 
@@ -553,6 +684,20 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
     const targets = await loadTargets(db)
     // Never open "not shipped" style cases while Flexship reads are failing (or not connected).
     await recomputeOrders(db, clock(), targets, summary.recompute, undefined, { holdCases: !summary.flexship.ok })
+    // Only on a clean Flexship read: otherwise "not in Flexship" may just be "not read".
+    if (summary.flexship.ok) {
+      summary.link = { down: false, missing: 0, lastImportAt: null }
+      await checkFlexshipLink(db, clock(), summary.link)
+    }
+    // Chase Flexship (drafts in test mode). Every 30-min sync; DB only, quick.
+    if (kind === 'sync') {
+      try {
+        summary.chase = await runFlexshipChase(db, clock(), { sendWa: deps.sendWa })
+      } catch (e) {
+        summary.chase = { error: redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 300) } as ChaseSummary
+        console.error('[order-tracker] Flexship chase failed:', summary.chase.error)
+      }
+    }
   } catch (e) {
     ok = false
     const msg = redactSecrets(e instanceof Error ? e.message : String(e))
@@ -571,7 +716,7 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
         flexship_connected: summary.flexship.connected,
         flexship_ok: summary.flexship.connected ? summary.flexship.ok : null,
         flexship_error: summary.flexship.error ?? null,
-        summary: { shopify: summary.shopify, flexship: summary.flexship, recompute: summary.recompute },
+        summary: { shopify: summary.shopify, flexship: summary.flexship, recompute: summary.recompute, link: summary.link, chase: summary.chase },
       }).eq('id', summary.runId)
     }
   }
