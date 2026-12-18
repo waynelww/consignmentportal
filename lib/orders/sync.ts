@@ -8,7 +8,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { insertWithSequenceCode } from '@/lib/sequence-code'
 import { FlexshipClient, isOutOfTime, type FlexshipReader } from '@/lib/flexship/client'
-import { flexshipConfigured, redactSecrets } from '@/lib/flexship/config'
+import { flexshipConcurrency, flexshipConfigured, redactSecrets } from '@/lib/flexship/config'
 import type { FlexshipOrderRow, Scan } from '@/lib/flexship/parse'
 import { notifyCaseInApp } from '@/lib/notify'
 import { BACKFILL_DAYS, SHOPIFY_CURSOR_KEY, decideShopifyOrder, fetchShopifyPage, type FetchShopifyPage } from './shopify'
@@ -28,7 +28,8 @@ export interface SyncDeps {
   flexship?: (() => FlexshipReader) | null
   /** Total time budget in ms (default 50 s). */
   budgetMs?: number
-  /** Gap between Flexship order reads, default 0 (the client itself spaces requests). */
+  /** Orders read side by side (default FLEXSHIP_CONCURRENCY, 3). The client spaces request starts. */
+  flexshipConcurrency?: number
 }
 
 export interface SyncSummary {
@@ -41,6 +42,8 @@ export interface SyncSummary {
     outOfTime?: boolean; due?: number; retries?: number
     /** Orders whose J&T tracking page could not be read this run (the run read on). */
     trackingFailed?: number
+    /** How long sign-in took (ms); requests that timed out; the slowest request (page name, ms). */
+    signInMs?: number; timeouts?: number; slowest?: { route: string; ms: number }
   }
   recompute: { orders: number; stageChanges: number; casesOpened: number; casesAutoResolved: number; alerts: number; casesHeld?: boolean; error?: string }
 }
@@ -173,30 +176,81 @@ export function applyScans(o: OrderRow, scans: Scan[]): { patch: Partial<OrderRo
   return { patch, events: known.map((s) => ({ kind: s.kind!, at: s.at, place: s.place, raw_label: s.label })) }
 }
 
-async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline: number, minAgeMs: number, s: SyncSummary['flexship']) {
-  const errors: string[] = []
+/** Most orders one run picks to read (it reads as many as its time allows, in this order). */
+const FLEXSHIP_PICK_BY_DUE = 30
+const FLEXSHIP_PICK_STALEST = 60
+
+/**
+ * The orders to read this run, in order: the most overdue and the longest unread, taken in turn.
+ * By due time alone, the same ~30 urgent orders were re-read every run while hundreds of others
+ * (e.g. 298 "label" orders on 18 Dec) were never read at all; the stalest-first half rotates
+ * through every open order, never-read ones first.
+ */
+async function pickDue(db: Db, cutoff: string): Promise<OrderRow[]> {
+  const base = () => db
+    .from('order_tracking')
+    .select('*')
+    .not('stage', 'in', `(${NO_FLEXSHIP_READ.join(',')})`)
+    .eq('is_test', false)
+    .eq('shopify_cancelled', false)
+    .or(`flexship_read_at.is.null,flexship_read_at.lt.${cutoff}`)
+  const [byDue, stalest] = await Promise.all([
+    base().order('due_at', { ascending: true, nullsFirst: false }).order('paid_at', { ascending: true }).limit(FLEXSHIP_PICK_BY_DUE),
+    base().order('flexship_read_at', { ascending: true, nullsFirst: true }).order('paid_at', { ascending: true }).limit(FLEXSHIP_PICK_STALEST),
+  ])
+  const a = (byDue.data ?? []) as OrderRow[]
+  const b = (stalest.data ?? []) as OrderRow[]
+  const seen = new Set<string>()
+  const out: OrderRow[] = []
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    for (const o of [a[i], b[i]]) if (o && !seen.has(o.id)) { seen.add(o.id); out.push(o) }
+  }
+  return out
+}
+
+async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline: number, minAgeMs: number, s: SyncSummary['flexship'], concurrency = 1) {
+  // Errors keep the order they would have had one-at-a-time (error log first, then by pick order).
+  const errors: { at: number; msg: string }[] = []
+  const fail = (at: number, msg: string) => errors.push({ at, msg })
   reader.setDeadline?.(deadline)
+  const signInStarted = Date.now()
   try {
     await reader.signIn()
   } catch (e) {
+    s.signInMs = Date.now() - signInStarted
     if (isOutOfTime(e)) {
       // Not an error: the time budget ran out (Shopify took most of it). Next run reads on.
       s.outOfTime = true
       s.requests = reader.requests
+      timing(reader, s)
       return
     }
     s.error = redactSecrets(e instanceof Error ? e.message : String(e))
     s.ok = false
+    timing(reader, s)
     return
   }
-  try {
-    // (b) Error log: orders Flexship refused.
-    const log = await reader.readErrorLog().catch((e: unknown) => {
-      if (isOutOfTime(e)) throw e
-      return { ok: false as const, reason: e instanceof Error ? e.message : String(e) }
-    })
-    if (!log.ok) errors.push(log.reason)
-    else if (log.data.rows.length) {
+  s.signInMs = Date.now() - signInStarted
+  let stop = false
+  const stopOn = (at: number, e: unknown) => {
+    // Out of time: a clean stop (fewer orders read), not an error.
+    if (isOutOfTime(e)) s.outOfTime = true
+    // A Flexship request that failed outright (HTTP error, timeout, signed out): a Flexship error,
+    // filed under flexship, never under Shopify. The last good data is kept.
+    else fail(at, e instanceof Error ? e.message : String(e))
+    stop = true
+  }
+
+  // (b) Error log: orders Flexship refused. Read alongside the orders, so a slow log page does
+  // not hold them up.
+  const errorLog = async () => {
+    try {
+      const log = await reader.readErrorLog().catch((e: unknown) => {
+        if (isOutOfTime(e)) throw e
+        return { ok: false as const, reason: e instanceof Error ? e.message : String(e) }
+      })
+      if (!log.ok) { fail(-1, log.reason); return }
+      if (!log.data.rows.length) return
       const names = [...new Set(log.data.rows.map((r) => `#${r.referenceNo}`))]
       const { data: refusedOrders } = await db.from('order_tracking').select('id, order_name, flexship_status, flexship_refused_reason').in('order_name', names)
       for (const o of (refusedOrders ?? []) as Pick<OrderRow, 'id' | 'order_name' | 'flexship_status' | 'flexship_refused_reason'>[]) {
@@ -206,89 +260,104 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
         await insertEvents(db, [{ order_tracking_id: o.id, at: r.at && r.at < now.toISOString() ? r.at : now.toISOString(), source: 'flexship', kind: 'refused', raw_label: r.reason }])
         s.refused++
       }
+    } catch (e) {
+      stopOn(-1, e)
     }
+  }
 
-    // (a) + (c) Each unfinished order (oldest due first), then its tracking page.
-    const cutoff = new Date(now.getTime() - minAgeMs).toISOString()
-    const { data: due } = await db
-      .from('order_tracking')
-      .select('*')
-      .not('stage', 'in', `(${NO_FLEXSHIP_READ.join(',')})`)
-      .eq('is_test', false)
-      .eq('shopify_cancelled', false)
-      .or(`flexship_read_at.is.null,flexship_read_at.lt.${cutoff}`)
-      .order('due_at', { ascending: true, nullsFirst: false })
-      .order('paid_at', { ascending: true })
-      .limit(60)
-    s.due = (due ?? []).length
-    for (const o of (due ?? []) as OrderRow[]) {
-      if (Date.now() > deadline) { s.outOfTime = true; break }
-      const ref = o.order_name.replace(/^#/, '')
-      let patch: Partial<OrderRow> = {}
-      const events: Parameters<typeof insertEvents>[1] = []
-      // Sent by hand (Office): Flexship never ships it, so only its Shopify tracking number is read.
-      const byHand = sentByHand(o)
-      const shipped = byHand || (o.tracking_no && flexshipRank(o.flexship_status) >= flexshipRank('Stock Out'))
-      if (!shipped) {
-        const found = await reader.findOrder(ref)
-        if (!found.ok) {
-          errors.push(found.reason)
-          // Only this order is unclear: skip it, keep its last good data, read the others.
-          // (An order with no row is not here at all: that is found.data === null, "not in Flexship yet".)
-          if (found.perOrder) continue
-          break // page not as expected: stop, keep last good data
-        }
-        const a = applyFlexshipRow(o, found.data, now)
-        if (a.error) { errors.push(a.error); continue }
-        patch = a.patch
-        events.push(...a.events.map((e) => ({ order_tracking_id: o.id, at: e.at, source: 'flexship' as const, kind: e.kind })))
-      } else {
-        patch.flexship_read_at = now.toISOString()
+  // (a) + (c) One order: its Delivery Order row, then its tracking page. 'stop' = stop the run.
+  const readOne = async (o: OrderRow, at: number): Promise<'next' | 'stop'> => {
+    const ref = o.order_name.replace(/^#/, '')
+    let patch: Partial<OrderRow> = {}
+    const events: Parameters<typeof insertEvents>[1] = []
+    // Sent by hand (Office): Flexship never ships it, so only its Shopify tracking number is read.
+    const byHand = sentByHand(o)
+    const shipped = byHand || (o.tracking_no && flexshipRank(o.flexship_status) >= flexshipRank('Stock Out'))
+    if (!shipped) {
+      const found = await reader.findOrder(ref)
+      if (!found.ok) {
+        fail(at, found.reason)
+        // Only this order is unclear: skip it, keep its last good data, read the others.
+        // (An order with no row is not here at all: that is found.data === null, "not in Flexship yet".)
+        if (found.perOrder) return 'next'
+        return 'stop' // page not as expected: stop, keep last good data
       }
-      // (Also when this read is what showed it: Flexship says Insufficient Stock, Shopify has the number.)
-      const trackingNo = byHand || sentByHand({ ...o, ...patch }) ? o.shopify_tracking_no : patch.tracking_no ?? o.tracking_no
-      if (trackingNo) {
-        const tr = await reader.readTracking(trackingNo)
-        if (!tr.ok) {
-          // Recorded (flexship_ok false, cases held), but one bad tracking page never stops the
-          // run: keep what the order list told us, keep the last good scans, read the others.
-          errors.push(`${o.order_name} ${tr.reason}`)
-          s.trackingFailed = (s.trackingFailed ?? 0) + 1
-          if (!tr.perOrder) {
-            // Not this parcel's page (e.g. signed out): save what we have, then stop.
-            await db.from('order_tracking').update({ ...patch, updated_at: now.toISOString() }).eq('id', o.id)
-            await insertEvents(db, events)
-            s.ordersRead++
-            break
-          }
-        } else {
-          const merged = { ...o, ...patch } as OrderRow
-          const sc = applyScans(merged, tr.data.scans)
-          // Flexship's delivered date is only a fallback: J&T's scan wins when present.
-          patch = { ...patch, ...sc.patch }
-          events.push(...sc.events.map((e) => ({ order_tracking_id: o.id, at: e.at, source: 'courier' as const, kind: e.kind, place: e.place, raw_label: e.raw_label })))
-        }
-      }
-      await db.from('order_tracking').update({ ...patch, updated_at: now.toISOString() }).eq('id', o.id)
-      await insertEvents(db, events)
-      s.ordersRead++
+      const a = applyFlexshipRow(o, found.data, now)
+      if (a.error) { fail(at, a.error); return 'next' }
+      patch = a.patch
+      events.push(...a.events.map((e) => ({ order_tracking_id: o.id, at: e.at, source: 'flexship' as const, kind: e.kind })))
+    } else {
+      patch.flexship_read_at = now.toISOString()
     }
+    // (Also when this read is what showed it: Flexship says Insufficient Stock, Shopify has the number.)
+    const trackingNo = byHand || sentByHand({ ...o, ...patch }) ? o.shopify_tracking_no : patch.tracking_no ?? o.tracking_no
+    if (trackingNo) {
+      const tr = await reader.readTracking(trackingNo)
+      if (!tr.ok) {
+        // Recorded (flexship_ok false, cases held), but one bad tracking page never stops the
+        // run: keep what the order list told us, keep the last good scans, read the others.
+        fail(at, `${o.order_name} ${tr.reason}`)
+        s.trackingFailed = (s.trackingFailed ?? 0) + 1
+        if (!tr.perOrder) {
+          // Not this parcel's page (e.g. signed out): save what we have, then stop.
+          await db.from('order_tracking').update({ ...patch, updated_at: now.toISOString() }).eq('id', o.id)
+          await insertEvents(db, events)
+          s.ordersRead++
+          return 'stop'
+        }
+      } else {
+        const merged = { ...o, ...patch } as OrderRow
+        const sc = applyScans(merged, tr.data.scans)
+        // Flexship's delivered date is only a fallback: J&T's scan wins when present.
+        patch = { ...patch, ...sc.patch }
+        events.push(...sc.events.map((e) => ({ order_tracking_id: o.id, at: e.at, source: 'courier' as const, kind: e.kind, place: e.place, raw_label: e.raw_label })))
+      }
+    }
+    await db.from('order_tracking').update({ ...patch, updated_at: now.toISOString() }).eq('id', o.id)
+    await insertEvents(db, events)
+    s.ordersRead++
+    return 'next'
+  }
+
+  const logRead = errorLog()
+  try {
+    const due = await pickDue(db, new Date(now.getTime() - minAgeMs).toISOString())
+    s.due = due.length
+    // A few workers take the next order in pick order; request starts stay spaced by the client.
+    let next = 0
+    const worker = async () => {
+      while (!stop && next < due.length) {
+        if (Date.now() > deadline) { s.outOfTime = true; stop = true; break }
+        const at = next++
+        try {
+          if ((await readOne(due[at], at)) === 'stop') stop = true
+        } catch (e) {
+          stopOn(at, e)
+        }
+      }
+    }
+    await Promise.all([logRead, ...Array.from({ length: Math.max(1, concurrency) }, worker)])
   } catch (e) {
-    // Out of time: a clean stop (fewer orders read), not an error.
-    if (isOutOfTime(e)) s.outOfTime = true
-    // A Flexship request that failed outright (HTTP error, timeout, signed out): a Flexship error,
-    // filed under flexship, never under Shopify. The last good data is kept.
-    else errors.push(e instanceof Error ? e.message : String(e))
+    stopOn(Infinity, e) // the due query itself
+    await logRead
   } finally {
     await reader.signOut()
     s.requests = reader.requests
     const retries = (reader as { retries?: number }).retries
     if (retries) s.retries = retries
+    timing(reader, s)
   }
   if (errors.length) {
+    errors.sort((x, y) => x.at - y.at)
     s.ok = false
-    s.error = redactSecrets(errors[0]) + (errors.length > 1 ? ` (+${errors.length - 1} more)` : '')
+    s.error = redactSecrets(errors[0].msg) + (errors.length > 1 ? ` (+${errors.length - 1} more)` : '')
   }
+}
+
+/** Copy the reader's timing into the summary (only what is worth a look). */
+function timing(reader: FlexshipReader, s: SyncSummary['flexship']) {
+  if (reader.timeouts) s.timeouts = reader.timeouts
+  if (reader.slowest) s.slowest = { route: reader.slowest.route, ms: reader.slowest.ms }
 }
 
 // ── 3. Stage, due time, cases ───────────────────────────────────────────────────────────────
@@ -474,7 +543,7 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
     phase = 'flexship'
     if (makeReader) {
       summary.flexship.connected = true
-      await flexshipPass(db, makeReader(), now, started + budget - 10_000, kind === 'refresh' ? 2 * 60_000 : 25 * 60_000, summary.flexship)
+      await flexshipPass(db, makeReader(), now, started + budget - 10_000, kind === 'refresh' ? 2 * 60_000 : 25 * 60_000, summary.flexship, deps.flexshipConcurrency ?? flexshipConcurrency())
       if (summary.flexship.error) console.error('[order-tracker] Flexship read failed:', summary.flexship.error)
     } else {
       summary.flexship.ok = false

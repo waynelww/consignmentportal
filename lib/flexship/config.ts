@@ -24,14 +24,26 @@ export function flexshipConfigured(): boolean {
  *     JavaScript that loads a GET address, which we build directly (see orderSearch).
  */
 /**
- * Per-request timeout. Flexship is slow to load, so the default is 30 s (env FLEXSHIP_TIMEOUT_MS),
- * clamped to 5–45 s. A run's time budget still caps every request (see FlexshipClient).
+ * Per-request timeout, default 20 s (env FLEXSHIP_TIMEOUT_MS), clamped to 5–45 s. Pages normally
+ * answer in 1–2 s; a stalled one is cut at 20 s and (a GET) tried once more, so one stall no
+ * longer eats the whole ~40 s Flexship budget of a run. The run's budget still caps every request.
  */
-export const FLEXSHIP_TIMEOUT_DEFAULT_MS = 30_000
+export const FLEXSHIP_TIMEOUT_DEFAULT_MS = 20_000
 export function flexshipTimeoutMs(env: Record<string, string | undefined> = process.env): number {
   const n = Number(env.FLEXSHIP_TIMEOUT_MS)
   if (!env.FLEXSHIP_TIMEOUT_MS || !Number.isFinite(n)) return FLEXSHIP_TIMEOUT_DEFAULT_MS
   return Math.min(45_000, Math.max(5_000, Math.round(n)))
+}
+
+/**
+ * How many orders a run reads side by side (env FLEXSHIP_CONCURRENCY, default 3, clamped 1–4).
+ * Request starts stay spaced 400 ms apart whatever this is; 1 = the old one-at-a-time reading.
+ */
+export const FLEXSHIP_CONCURRENCY_DEFAULT = 3
+export function flexshipConcurrency(env: Record<string, string | undefined> = process.env): number {
+  const n = Number(env.FLEXSHIP_CONCURRENCY)
+  if (!env.FLEXSHIP_CONCURRENCY || !Number.isFinite(n)) return FLEXSHIP_CONCURRENCY_DEFAULT
+  return Math.min(4, Math.max(1, Math.round(n)))
 }
 
 export const FLEXSHIP_PATHS = {

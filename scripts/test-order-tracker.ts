@@ -10,7 +10,7 @@ import {
   itemDateTime, maskHref, mapScanLabel, pageSnapshot, parseErrorLog, parseLoginPage, parseOrderList, parseTracking, pickOrderRow,
   signInResult, trackingFromShippingNote, type DeliveryOrderRow,
 } from '../lib/flexship/parse'
-import { flexshipTimeoutMs, isLoginRoute, orderSearchPath, redactSecrets } from '../lib/flexship/config'
+import { flexshipConcurrency, flexshipTimeoutMs, isLoginRoute, orderSearchPath, redactSecrets } from '../lib/flexship/config'
 import { FlexshipClient, FlexshipOutOfTime } from '../lib/flexship/client'
 import { checkinSkipped, computeStage, courierFor, deliveryDue, dueForStage, expectedCases, labelDue, pickupDue, regionForState, sentByHand, type StageFacts } from '../lib/orders/stages'
 import { addHoursSkippingSundays, nextBatch, parseBatches } from '../lib/orders/time'
@@ -672,12 +672,12 @@ async function clientTests() {
     delete process.env.FLEXSHIP_LOGIN_PATH
     passed++
 
-    // Timeouts. FLEXSHIP_TIMEOUT_MS: default 30 s, clamped to 5–45 s.
-    assert.equal(flexshipTimeoutMs({}), 30_000)
+    // Timeouts. FLEXSHIP_TIMEOUT_MS: default 20 s, clamped to 5–45 s.
+    assert.equal(flexshipTimeoutMs({}), 20_000)
     assert.equal(flexshipTimeoutMs({ FLEXSHIP_TIMEOUT_MS: '20000' }), 20_000)
     assert.equal(flexshipTimeoutMs({ FLEXSHIP_TIMEOUT_MS: '1000' }), 5_000)
     assert.equal(flexshipTimeoutMs({ FLEXSHIP_TIMEOUT_MS: '90000' }), 45_000)
-    assert.equal(flexshipTimeoutMs({ FLEXSHIP_TIMEOUT_MS: 'slow' }), 30_000)
+    assert.equal(flexshipTimeoutMs({ FLEXSHIP_TIMEOUT_MS: 'slow' }), 20_000)
     const slow = (rule: object) => fetch('http://127.0.0.1:8556/slow', { method: 'POST', body: JSON.stringify(rule) })
     const quick = (deadline?: number) => new FlexshipClient('http://127.0.0.1:8555', { username: USER, password: PASS }, { timeoutMs: 400, deadline })
     await mode('ok'); await log()
@@ -686,6 +686,8 @@ async function clientTests() {
     const r1 = quick()
     await r1.signIn()
     assert.equal(r1.retries, 1)
+    assert.equal(r1.timeouts, 1)
+    assert.ok(r1.slowest?.route === 'account/login/getForm' && r1.slowest.ms >= 350, JSON.stringify(r1.slowest))
     await r1.signOut()
     assert.equal((await log()).filter((x) => x.route === 'account/login/getForm' && x.method === 'GET').length, 2, 'GET tried twice')
     // Slow twice in a row: "could not reach", no third try.
@@ -710,6 +712,29 @@ async function clientTests() {
     await assert.rejects(r2.findOrder('27803'), (e: unknown) => e instanceof FlexshipOutOfTime)
     await slow({})
     await r2.signOut()
+    passed++
+
+    // Side by side: request STARTS stay >= 400 ms apart; the public tracking page goes without
+    // the session cookie and its own cookie is not kept (the session still works after it).
+    assert.equal(flexshipConcurrency({}), 3)
+    assert.equal(flexshipConcurrency({ FLEXSHIP_CONCURRENCY: '1' }), 1)
+    assert.equal(flexshipConcurrency({ FLEXSHIP_CONCURRENCY: '9' }), 4)
+    assert.equal(flexshipConcurrency({ FLEXSHIP_CONCURRENCY: '0' }), 1)
+    assert.equal(flexshipConcurrency({ FLEXSHIP_CONCURRENCY: 'many' }), 3)
+    await mode('ok'); await log()
+    const cc = client()
+    await cc.signIn()
+    await log()
+    const both = await Promise.all([cc.findOrder('27803'), cc.readTracking('630000000003'), cc.findOrder('27899'), cc.readTracking('630000000003'), cc.findOrder('27803')])
+    assert.ok(both.every((x) => x.ok), JSON.stringify(both).slice(0, 300))
+    const again = await cc.findOrder('27803')
+    assert.ok(again.ok && again.data?.status === 'Stock Out', 'session kept after the tracking pages')
+    await cc.signOut()
+    const cl = (await log()) as unknown as { route: string; ref: string | null; cookie: boolean; at: number }[]
+    const reads = cl.filter((x) => !['account/logout', 'account/login'].includes(x.route)) // sign-out and where it lands
+    assert.deepEqual(reads.map((x) => x.ref ?? x.route), ['#27803', 'information/order_tracking/orderTrackingSearch', '#27899', 'information/order_tracking/orderTrackingSearch', '#27803', '#27803'], 'started in call order')
+    assert.ok(reads.every((x) => x.cookie === (x.route === 'account/order')), JSON.stringify(reads.map((x) => [x.route, x.cookie])))
+    for (let i = 1; i < reads.length; i++) assert.ok(reads[i].at - reads[i - 1].at >= 380, `request ${i} started ${reads[i].at - reads[i - 1].at} ms after the one before`)
     passed++
   } finally {
     mock.kill()

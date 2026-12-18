@@ -1,8 +1,10 @@
 // Read-only Flexship portal reader. It only ever: signs in, searches, opens pages, and signs out.
 // It never submits anything else (no create, change or cancel). The session cookie stays in
-// memory for one run. Polite: one request at a time, at most ~2.5 per second. Each request waits
-// up to FLEXSHIP_TIMEOUT_MS (default 30 s); a timed-out GET is tried once more, the sign-in POST
-// never is. A run deadline (setDeadline) caps every wait: past it the reader stops with
+// memory for one run. Polite: request STARTS are spaced 400 ms apart (at most ~2.5 per second),
+// with a few requests in flight at once when the run reads orders side by side (FLEXSHIP_CONCURRENCY).
+// The public tracking page is read without the session cookie (and its cookies are not kept), so
+// it never waits behind the portal's per-session lock. Each request waits up to FLEXSHIP_TIMEOUT_MS
+// (default 20 s); a timed-out GET is tried once more, the sign-in POST never is. A run deadline (setDeadline) caps every wait: past it the reader stops with
 // FlexshipOutOfTime, which the run treats as a clean stop, not an error.
 //
 // Credentials come only from FLEXSHIP_USERNAME / FLEXSHIP_PASSWORD. They are sent once, in the
@@ -42,6 +44,9 @@ export interface FlexshipReader {
   /** Optional: stop with FlexshipOutOfTime instead of starting or waiting past this time (ms epoch). */
   setDeadline?(at: number): void
   readonly requests: number
+  /** Optional timing, for the run summary: requests that timed out, and the slowest one. */
+  readonly timeouts?: number
+  readonly slowest?: { route: string; ms: number } | null
 }
 
 const MIN_GAP_MS = 400
@@ -52,11 +57,16 @@ const SIGN_OUT_TIMEOUT_MS = 5_000
 
 export class FlexshipClient implements FlexshipReader {
   private cookies = new Map<string, string>()
-  private lastAt = 0
+  /** When the next request may start (each request reserves its own start slot). */
+  private nextAt = 0
   private signedIn = false
   requests = 0
   /** Requests tried a second time after a timeout (GET only). */
   retries = 0
+  /** Requests that timed out (incl. ones cut by the run deadline). */
+  timeouts = 0
+  /** The slowest request this run: its route (page name only, never a number or ref) and ms. */
+  slowest: { route: string; ms: number } | null = null
   private deadline = Infinity
   private readonly timeoutMs: number
   /** What sign-in saw, as routes and yes/no only (no page text, no secrets). For the connection test. */
@@ -108,7 +118,7 @@ export class FlexshipClient implements FlexshipReader {
    */
   private async request(
     url: string,
-    init: { method?: 'GET' | 'POST'; form?: Record<string, string>; final?: boolean } = {},
+    init: { method?: 'GET' | 'POST'; form?: Record<string, string>; final?: boolean; anonymous?: boolean } = {},
   ): Promise<{ url: string; html: string }> {
     let current = new URL(url, this.base + '/').toString()
     if (!current.startsWith(this.base)) throw new FlexshipError('refused to leave the Flexship site')
@@ -118,7 +128,10 @@ export class FlexshipClient implements FlexshipReader {
       const attempts = method === 'GET' && !init.final ? 2 : 1
       let got: { status: number; location: string | null; html: string } | null = null
       for (let attempt = 1; attempt <= attempts && !got; attempt++) {
-        const wait = this.lastAt + MIN_GAP_MS - Date.now()
+        // Reserve a start slot (synchronously, so concurrent callers start in call order).
+        const slot = Math.max(Date.now(), this.nextAt)
+        this.nextAt = slot + MIN_GAP_MS
+        const wait = slot - Date.now()
         if (wait > 0) await new Promise((r) => setTimeout(r, wait))
         let timeout = this.timeoutMs
         let cutByDeadline = false
@@ -128,9 +141,14 @@ export class FlexshipClient implements FlexshipReader {
           if (left < MIN_REQUEST_MS) throw new FlexshipOutOfTime()
           if (left < timeout) { timeout = left; cutByDeadline = true }
         }
-        this.lastAt = Date.now()
         this.requests++
         if (attempt > 1) this.retries++
+        const t0 = Date.now()
+        const route = new URL(current).searchParams.get('route') ?? new URL(current).pathname
+        const timed = () => {
+          const ms = Date.now() - t0
+          if (!this.slowest || ms > this.slowest.ms) this.slowest = { route, ms }
+        }
         try {
           const res = await fetch(current, {
             method,
@@ -140,17 +158,20 @@ export class FlexshipClient implements FlexshipReader {
             headers: {
               'User-Agent': 'XCMS order tracker (read-only)',
               Accept: 'text/html,application/xhtml+xml',
-              ...(this.cookies.size ? { Cookie: this.cookieHeader() } : {}),
+              ...(this.cookies.size && !init.anonymous ? { Cookie: this.cookieHeader() } : {}),
               ...(body ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
             },
             body,
           })
-          this.keepCookies(res)
+          if (!init.anonymous) this.keepCookies(res)
           const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null
           // The body is read under the same timeout (a slow page can stall mid-download).
           got = { status: res.status, location, html: location ? '' : await res.text() }
+          timed()
         } catch (e) {
+          timed()
           const timedOut = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError')
+          if (timedOut) this.timeouts++
           if (timedOut && cutByDeadline) throw new FlexshipOutOfTime()
           if (timedOut && attempt < attempts) continue // a slow GET: try once more
           throw new FlexshipError(`could not reach Flexship (${e instanceof Error ? e.name : 'network error'}${timedOut ? ` after ${Math.round(timeout / 1000)} s` : ''})`)
@@ -229,7 +250,8 @@ export class FlexshipClient implements FlexshipReader {
   async readTracking(trackingNo: string): Promise<Parsed<{ scans: Scan[]; unrecognised: number }>> {
     let page: { url: string; html: string }
     try {
-      page = await this.request(FLEXSHIP_PATHS.tracking(trackingNo))
+      // Public page: no session cookie, so it is not queued behind the session's other pages.
+      page = await this.request(FLEXSHIP_PATHS.tracking(trackingNo), { anonymous: true })
     } catch (e) {
       // An HTTP error on one parcel's page is that parcel's problem: the run reads on.
       // Unreachable, timed out (after the retry) or out of time still stops the run.
