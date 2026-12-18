@@ -226,8 +226,19 @@ export class FlexshipClient implements FlexshipReader {
     return parseErrorLog(page.html)
   }
 
-  async readTracking(trackingNo: string) {
-    const page = await this.request(FLEXSHIP_PATHS.tracking(trackingNo))
+  async readTracking(trackingNo: string): Promise<Parsed<{ scans: Scan[]; unrecognised: number }>> {
+    let page: { url: string; html: string }
+    try {
+      page = await this.request(FLEXSHIP_PATHS.tracking(trackingNo))
+    } catch (e) {
+      // An HTTP error on one parcel's page is that parcel's problem: the run reads on.
+      // Unreachable, timed out (after the retry) or out of time still stops the run.
+      if (e instanceof FlexshipError && !(e instanceof FlexshipOutOfTime) && /^Flexship answered HTTP \d+$/.test(e.message)) {
+        return { ok: false, reason: `tracking page: ${e.message}`, perOrder: true }
+      }
+      throw e
+    }
+    if (isLoginRoute(page.url)) return { ok: false, reason: 'tracking page: went to sign-in (session lost)' }
     return parseTracking(page.html)
   }
 

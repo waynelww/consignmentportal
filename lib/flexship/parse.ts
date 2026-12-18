@@ -500,9 +500,62 @@ function placeFrom(text: string, cells: string[] | null, placeCol: number | unde
  * Scans on a parcel's tracking page. Reads table rows first (time | label | place, in any order,
  * found by headings or by content); falls back to list items / text blocks with a date-time.
  */
+const TRACKING_ITEM_RE = /<div\b[^>]*\bclass\s*=\s*["'][^"']*\btracking-item\b[^"']*["'][^>]*>/gi
+const TRACKING_LIST_RE = /<div\b[^>]*\b(?:id\s*=\s*["']tracking["']|class\s*=\s*["'][^"']*\btracking-list\b[^"']*["'])/i
+
+function classDiv(html: string, cls: string): string | null {
+  const re = new RegExp(`<div\\b[^>]*\\bclass\\s*=\\s*["'][^"']*\\b${cls}\\b[^"']*["'][^>]*>([\\s\\S]*?)<\\/div>`, 'i')
+  const m = html.match(re)
+  return m ? m[1] : null
+}
+
+/**
+ * The .tracking-item scans of the real J&T page, or null if the page has no tracking list.
+ * `found` counts the item blocks seen, including any without a readable date.
+ */
+export function trackingItems(html: string): { found: number; items: { date: string; label: string; place: string | null }[] } | null {
+  const clean = html.replace(/<!--[\s\S]*?-->/g, '')
+  const starts = [...clean.matchAll(TRACKING_ITEM_RE)].map((m) => m.index!)
+  if (!starts.length) return TRACKING_LIST_RE.test(clean) ? { found: 0, items: [] } : null
+  const out: { date: string; label: string; place: string | null }[] = []
+  for (let i = 0; i < starts.length; i++) {
+    const chunk = clean.slice(starts[i], starts[i + 1] ?? clean.length)
+    const dateHtml = classDiv(chunk, 'date')
+    const contentHtml = classDiv(chunk, 'content')
+    if (dateHtml == null) continue
+    const dt = textOf(dateHtml).match(DATETIME_RE)
+    if (!dt) continue
+    const content = contentHtml ?? ''
+    const spanAt = content.search(/<span\b/i)
+    const label = textOf(spanAt >= 0 ? content.slice(0, spanAt) : content)
+    const span = content.match(/<span\b[^>]*>([\s\S]*?)<\/span>/i)
+    const place = span ? textOf(span[1]).replace(/^[\s,，]+|[\s,，]+$/g, '').replace(/\s+/g, ' ') : ''
+    out.push({ date: dt[1], label, place: place || null })
+  }
+  return { found: starts.length, items: out }
+}
+
 export function parseTracking(html: string): Parsed<{ scans: Scan[]; unrecognised: number }> {
   const scans: Scan[] = []
   let unrecognised = 0
+  // The real J&T page (orderTrackingSearch&inline=1) has no table: each scan is
+  // a nested <div class="tracking-item"> with a .date and a .content div,
+  // newest first. "outfordelivery" on the newest item is only a CSS marker.
+  const list = trackingItems(html)
+  if (list) {
+    for (const it of list.items) {
+      const at = mytTextToIso(it.date.replace(/\//g, '-'))
+      if (!at) continue
+      const kind = mapScanLabel(it.label)
+      if (!kind) unrecognised++
+      scans.push({ at, kind, label: it.label.slice(0, 80), place: it.place })
+    }
+    // A tracking list with no items is a parcel with no scans yet.
+    if (!list.found) return { ok: true, data: { scans: [], unrecognised: 0 } }
+    if (!scans.length) return { ok: false, reason: 'tracking page: tracking items have no readable date and time', perOrder: true }
+    scans.sort((a, b) => a.at.localeCompare(b.at))
+    return { ok: true, data: { scans, unrecognised } }
+  }
   const tables = extractTables(html).filter((t) => t.rows.some((r) => r.some((c) => DATETIME_RE.test(c))))
   const blocks: { text: string; cells: string[] | null; placeCol?: number }[] = []
   for (const t of tables) {
@@ -528,7 +581,8 @@ export function parseTracking(html: string): Parsed<{ scans: Scan[]; unrecognise
   if (!scans.length) {
     const text = textOf(html)
     if (/no (record|result|tracking)|not found|tiada/i.test(text)) return { ok: true, data: { scans: [], unrecognised: 0 } }
-    return { ok: false, reason: 'tracking page: no scan rows with a date and time found' }
+    // One parcel's page: the run reads on (perOrder).
+    return { ok: false, reason: 'tracking page: no scan rows with a date and time found', perOrder: true }
   }
   scans.sort((a, b) => a.at.localeCompare(b.at))
   return { ok: true, data: { scans, unrecognised } }

@@ -6,3 +6,11 @@ tracking number and place here is invented. No real customer data.
 
 When the real portal's HTML is seen for the first time (use "Test Flexship connection" on
 /admin/orders), compare with these and adjust `lib/flexship/parse.ts` + these files together.
+
+Tracking pages (J&T, `orderTrackingSearch&inline=1`):
+- `tracking.html`: the real shape (18 Dec 2026), nested `.tracking-item` divs, newest first, no table.
+- `tracking-transit.html`: the same shape, parcel still moving; the newest item has the
+  `outfordelivery` CSS class but is an arrival scan.
+- `tracking-empty-list.html`: the tracking list with no items (no scans yet).
+- `tracking-table.html`, `tracking-list.html`: older table / list shapes, kept as fallbacks.
+- `tracking-none.html`: "no record" text. `tracking-changed.html`: unreadable (an error).

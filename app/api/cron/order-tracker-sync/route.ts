@@ -14,7 +14,7 @@ async function run(request: Request) {
   const start = Date.now()
   const s = await runOrderTracker('sync')
   const duration_ms = Date.now() - start
-  console.log(`[cron order-tracker-sync] ${s.skipped ?? 'ok'} · shopify tracked=${s.shopify.tracked} · flexship read=${s.flexship.ordersRead}${s.flexship.outOfTime ? `/${s.flexship.due ?? '?'} (out of time)` : ''}${s.flexship.retries ? ` retries=${s.flexship.retries}` : ''}${s.flexship.error ? ` (error: ${s.flexship.error})` : ''} · cases +${s.recompute.casesOpened}/-${s.recompute.casesAutoResolved} · ${duration_ms}ms`)
+  console.log(`[cron order-tracker-sync] ${s.skipped ?? 'ok'} · shopify tracked=${s.shopify.tracked} · flexship read=${s.flexship.ordersRead}${s.flexship.outOfTime ? `/${s.flexship.due ?? '?'} (out of time)` : ''}${s.flexship.retries ? ` retries=${s.flexship.retries}` : ''}${s.flexship.trackingFailed ? ` trackingFailed=${s.flexship.trackingFailed}` : ''}${s.flexship.error ? ` (error: ${s.flexship.error})` : ''} · cases +${s.recompute.casesOpened}/-${s.recompute.casesAutoResolved} · ${duration_ms}ms`)
   return Response.json({ ok: !s.shopify.error, duration_ms, skipped: s.skipped ?? null, shopify: s.shopify, flexship: s.flexship, recompute: s.recompute })
 }
 

@@ -39,6 +39,8 @@ export interface SyncSummary {
     connected: boolean; ok: boolean; ordersRead: number; requests: number; refused: number; error?: string
     /** The run's time ran out: Flexship reads stopped cleanly (not an error); `due` orders were waiting. */
     outOfTime?: boolean; due?: number; retries?: number
+    /** Orders whose J&T tracking page could not be read this run (the run read on). */
+    trackingFailed?: number
   }
   recompute: { orders: number; stageChanges: number; casesOpened: number; casesAutoResolved: number; alerts: number; casesHeld?: boolean; error?: string }
 }
@@ -242,8 +244,17 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
       if (trackingNo) {
         const tr = await reader.readTracking(trackingNo)
         if (!tr.ok) {
-          errors.push(tr.reason)
-          // Keep what the order list told us, but not the scans.
+          // Recorded (flexship_ok false, cases held), but one bad tracking page never stops the
+          // run: keep what the order list told us, keep the last good scans, read the others.
+          errors.push(`${o.order_name} ${tr.reason}`)
+          s.trackingFailed = (s.trackingFailed ?? 0) + 1
+          if (!tr.perOrder) {
+            // Not this parcel's page (e.g. signed out): save what we have, then stop.
+            await db.from('order_tracking').update({ ...patch, updated_at: now.toISOString() }).eq('id', o.id)
+            await insertEvents(db, events)
+            s.ordersRead++
+            break
+          }
         } else {
           const merged = { ...o, ...patch } as OrderRow
           const sc = applyScans(merged, tr.data.scans)

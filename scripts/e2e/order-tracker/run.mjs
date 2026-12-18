@@ -116,6 +116,8 @@ async function startMocks() {
 }
 const flexMode = (mode) => fetch('http://127.0.0.1:8556/mode', { method: 'POST', body: JSON.stringify({ mode }) })
 const flexSlow = (rule) => fetch('http://127.0.0.1:8556/slow', { method: 'POST', body: JSON.stringify(rule) })
+const flexShipped = (map) => fetch('http://127.0.0.1:8556/shipped', { method: 'POST', body: JSON.stringify(map) })
+const flexTracking = (map) => fetch('http://127.0.0.1:8556/tracking', { method: 'POST', body: JSON.stringify(map) })
 const flexLog = async () => (await (await fetch('http://127.0.0.1:8556/log')).json()).log
 const shopLog = async () => (await (await fetch('http://127.0.0.1:8444/log')).json()).log
 
@@ -580,6 +582,40 @@ async function failureFlow(browser, cookies) {
       ok(runs[0]?.flexship_ok === false && /could not reach Flexship \(TimeoutError/.test(runs[0]?.flexship_error ?? ''), runs[0]?.flexship_error)
       ok(!runs[0]?.summary?.shopify?.error, 'filed under Shopify')
     })
+    await check(S, 'bad J&T tracking pages (unreadable, HTTP 500) are recorded; the run reads on; the real page shape reads', async () => {
+      await flexMode('ok')
+      const open = (await rest('order_tracking?select=id,order_name,stage&stage=not.in.(done,cancelled,delivered,check_in_due)&is_test=eq.false'))
+      const names = open.map((o) => o.order_name)
+      ok(['#27801', '#27802', '#27804'].every((n) => names.includes(n)), `open: ${names.join(',')}`)
+      // Three orders handed to J&T: #27801's page is unreadable (read first), #27804's answers
+      // HTTP 500, #27802's is the real nested-div page (newest item has the "outfordelivery" class).
+      await flexShipped({ '#27801': '630000000001', '#27802': '630000000002', '#27804': '630000000004' })
+      await flexTracking({ '630000000001': 'tracking-changed.html', '630000000004': 'http500', '630000000002': 'tracking-transit.html' })
+      for (const o of open) await rest(`order_tracking?id=eq.${o.id}`, { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
+      await rest('order_tracking?order_name=eq.%2327801', { method: 'PATCH', body: JSON.stringify({ due_at: '2026-11-30T00:00:00Z' }) })
+      const seen = (await flexLog()).length
+      await clickRefresh(page)
+      await toast(page, /Refreshed/, 90_000)
+      const l = (await flexLog()).slice(seen)
+      const trackingReads = l.filter((x) => x.route.startsWith('information/order_tracking')).length
+      ok(trackingReads >= 3, `${trackingReads} tracking pages read`)
+      ok(l.filter((x) => x.method === 'POST').every((x) => x.route === 'account/login/getForm'), 'only the sign-in POST')
+      const runs = await rest('order_tracker_runs?select=flexship_ok,flexship_error,summary&kind=eq.refresh&order=started_at.desc&limit=1')
+      const f = runs[0]?.summary?.flexship ?? {}
+      ok(runs[0]?.flexship_ok === false, 'recorded as a Flexship error')
+      ok(/#27801 tracking page: no scan rows/.test(runs[0]?.flexship_error ?? ''), runs[0]?.flexship_error)
+      ok(f.trackingFailed === 2, `trackingFailed ${f.trackingFailed}`)
+      ok(f.ordersRead === f.due, `${f.ordersRead} of ${f.due} read`)
+      const after = await rest('order_tracking?select=order_name,flexship_status,tracking_no,flexship_read_at,picked_up_at,last_scan_place&order_name=in.(%2327801,%2327802,%2327804)')
+      ok(after.every((r) => r.flexship_read_at > '2026-12-02' && r.flexship_status === 'Stock Out'), JSON.stringify(after).slice(0, 300))
+      const o2 = after.find((r) => r.order_name === '#27802')
+      ok(o2?.picked_up_at && o2.last_scan_place === 'CHERAS', JSON.stringify(o2))
+      const ev = await rest(`order_tracking_events?select=kind,place,raw_label&source=eq.courier&order_tracking_id=eq.${open.find((o) => o.order_name === '#27802').id}`)
+      ok(ev.some((e) => e.raw_label === '到件扫描' && e.place === 'CHERAS') && !ev.some((e) => e.kind === 'out_for_delivery'), JSON.stringify(ev))
+      await tid(page, 'flexship-banner').filter({ hasText: /tracking page/i }).waitFor()
+      await flexShipped({}); await flexTracking({})
+      return `${f.ordersRead}/${f.due} read, ${f.trackingFailed} tracking pages failed`
+    })
     await check(S, 'back to normal: banner goes away', async () => {
       await flexMode('ok')
       await clickRefresh(page)
@@ -591,6 +627,7 @@ async function failureFlow(browser, cookies) {
   } catch (e) {
     record(S, 'flow aborted', false, String(e?.message ?? e).split('\n')[0])
   } finally {
+    await flexShipped({}); await flexTracking({})
     await flexMode('ok')
     await context.close()
   }
