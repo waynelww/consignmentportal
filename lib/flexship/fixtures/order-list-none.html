@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html><head><title>Delivery Order</title></head><body>
+<a href="/index.php?route=account/logout">Logout</a>
+<h1>Delivery Order</h1>
+<!-- Real shape of a search that finds nothing: NO results table, only this text. The only
+     tables are the footer ones (SERVICES | ABOUT | NEWS | CONTACT, and one with empty cells). -->
+<div class="well">
+  <select name="transaction_type" id="input-transaction-type" class="form-control"><option value="0">All</option></select>
+  <input type="text" name="filter_reference_no" id="input-reference-no" placeholder="Reference No" class="form-control" />
+  <button type="button" id="button-filter" class="btn btn-primary">Search</button>
+</div>
+<p>You have not made any previous orders!</p>
+<div class="buttons clearfix"><div class="pull-right"><a href="/index.php?route=account/account" class="btn btn-primary">Continue</a></div></div>
+<footer>
+<table class="footer-links">
+  <tr><td>SERVICES</td><td>ABOUT</td><td>NEWS</td><td>CONTACT</td></tr>
+  <tr><td><a href="/index.php?route=information/information&amp;information_id=4">Fulfilment</a></td><td><a href="/index.php?route=information/information&amp;information_id=1">About us</a></td><td><a href="/index.php?route=information/news">News</a></td><td><a href="/index.php?route=information/contact">Contact</a></td></tr>
+</table>
+<table class="footer-social"><tr><td></td><td></td><td></td></tr></table>
+</footer>
+</body></html>

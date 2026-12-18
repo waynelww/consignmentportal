@@ -7,7 +7,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { insertWithSequenceCode } from '@/lib/sequence-code'
-import { FlexshipClient, type FlexshipReader } from '@/lib/flexship/client'
+import { FlexshipClient, isOutOfTime, type FlexshipReader } from '@/lib/flexship/client'
 import { flexshipConfigured, redactSecrets } from '@/lib/flexship/config'
 import type { FlexshipOrderRow, Scan } from '@/lib/flexship/parse'
 import { notifyCaseInApp } from '@/lib/notify'
@@ -35,7 +35,11 @@ export interface SyncSummary {
   skipped?: 'already_running'
   runId: string | null
   shopify: { read: boolean; pages: number; tracked: number; skipped: Record<string, number>; ended: number; error?: string }
-  flexship: { connected: boolean; ok: boolean; ordersRead: number; requests: number; refused: number; error?: string }
+  flexship: {
+    connected: boolean; ok: boolean; ordersRead: number; requests: number; refused: number; error?: string
+    /** The run's time ran out: Flexship reads stopped cleanly (not an error); `due` orders were waiting. */
+    outOfTime?: boolean; due?: number; retries?: number
+  }
   recompute: { orders: number; stageChanges: number; casesOpened: number; casesAutoResolved: number; alerts: number; casesHeld?: boolean; error?: string }
 }
 
@@ -166,16 +170,26 @@ export function applyScans(o: OrderRow, scans: Scan[]): { patch: Partial<OrderRo
 
 async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline: number, minAgeMs: number, s: SyncSummary['flexship']) {
   const errors: string[] = []
+  reader.setDeadline?.(deadline)
   try {
     await reader.signIn()
   } catch (e) {
+    if (isOutOfTime(e)) {
+      // Not an error: the time budget ran out (Shopify took most of it). Next run reads on.
+      s.outOfTime = true
+      s.requests = reader.requests
+      return
+    }
     s.error = redactSecrets(e instanceof Error ? e.message : String(e))
     s.ok = false
     return
   }
   try {
     // (b) Error log: orders Flexship refused.
-    const log = await reader.readErrorLog().catch((e: unknown) => ({ ok: false as const, reason: e instanceof Error ? e.message : String(e) }))
+    const log = await reader.readErrorLog().catch((e: unknown) => {
+      if (isOutOfTime(e)) throw e
+      return { ok: false as const, reason: e instanceof Error ? e.message : String(e) }
+    })
     if (!log.ok) errors.push(log.reason)
     else if (log.data.rows.length) {
       const names = [...new Set(log.data.rows.map((r) => `#${r.referenceNo}`))]
@@ -201,8 +215,9 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
       .order('due_at', { ascending: true, nullsFirst: false })
       .order('paid_at', { ascending: true })
       .limit(60)
+    s.due = (due ?? []).length
     for (const o of (due ?? []) as OrderRow[]) {
-      if (Date.now() > deadline) break
+      if (Date.now() > deadline) { s.outOfTime = true; break }
       const ref = o.order_name.replace(/^#/, '')
       let patch: Partial<OrderRow> = {}
       const events: Parameters<typeof insertEvents>[1] = []
@@ -211,7 +226,9 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
         const found = await reader.findOrder(ref)
         if (!found.ok) {
           errors.push(found.reason)
-          if (found.perOrder) continue // only this order is unclear: skip it, keep its last good data
+          // Only this order is unclear: skip it, keep its last good data, read the others.
+          // (An order with no row is not here at all: that is found.data === null, "not in Flexship yet".)
+          if (found.perOrder) continue
           break // page not as expected: stop, keep last good data
         }
         const a = applyFlexshipRow(o, found.data, now)
@@ -240,12 +257,16 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
       s.ordersRead++
     }
   } catch (e) {
+    // Out of time: a clean stop (fewer orders read), not an error.
+    if (isOutOfTime(e)) s.outOfTime = true
     // A Flexship request that failed outright (HTTP error, timeout, signed out): a Flexship error,
     // filed under flexship, never under Shopify. The last good data is kept.
-    errors.push(e instanceof Error ? e.message : String(e))
+    else errors.push(e instanceof Error ? e.message : String(e))
   } finally {
     await reader.signOut()
     s.requests = reader.requests
+    const retries = (reader as { retries?: number }).retries
+    if (retries) s.retries = retries
   }
   if (errors.length) {
     s.ok = false

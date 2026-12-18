@@ -2,7 +2,9 @@
 // Made-up orders. Listens on 127.0.0.1 only. Logs every request so the E2E can prove the tracker
 // only signs in, searches, opens pages and signs out (no other POST, no clicks on anything else).
 //   :8555  the "portal"      (FLEXSHIP_BASE_URL=http://127.0.0.1:8555)
-//   :8556  control: POST /mode {"mode":"ok"|"changed"|"captcha"|"bounce"}, GET /log, POST /clearlog
+//   :8556  control: POST /mode {"mode":"ok"|"changed"|"captcha"|"bounce"}, GET /log, POST /clearlog,
+//          POST /slow {"method":"GET","route":"account/order","ms":1500,"times":1} (answer late, like
+//          the real portal on a bad day; times -1 = always; {} clears)
 // Shaped like the real portal (18 Dec 2026): route=account/login is only a Merchant / Supplier /
 // Dropshipper chooser; the merchant form is at account/login/getForm&type=1&merchant=1 (email,
 // password, hidden code + redirect, action="" → posts to the same address). The Delivery Order
@@ -22,6 +24,7 @@ const PASS = process.env.MOCK_FLEXSHIP_PASS
 if (!USER || !PASS) { console.error('MOCK_FLEXSHIP_USER / MOCK_FLEXSHIP_PASS required'); process.exit(1) }
 
 let mode = 'ok'
+let slow = null // { method, route, ms, times }
 const sessions = new Set()
 const log = []
 
@@ -38,7 +41,8 @@ function orderList(ref) {
   const rows = html.match(/<tr data-ref="[^"]*">[\s\S]*?<\/tr>/g) ?? []
   // Like the real portal: the reference no is stored WITH the "#", so "27801" finds nothing.
   const keep = rows.filter((r) => r.includes(`data-ref="${ref}"`))
-  if (!keep.length) return fx('order-list-empty.html')
+  // Like the real portal: a search that finds nothing has NO results table, only a sentence.
+  if (!keep.length) return fx('order-list-none.html')
   let out = html
   for (const r of rows) if (!keep.includes(r)) out = out.replace(r, '')
   return out
@@ -54,6 +58,16 @@ const portal = http.createServer((req, res) => {
     const route = url.searchParams.get('route') ?? ''
     // Log without the password.
     log.push({ method: req.method, route, ref: url.searchParams.get('filter_reference_no') ?? null, ua: req.headers['user-agent'] ?? '' })
+    if (slow && slow.times !== 0 && (!slow.method || slow.method === req.method) && (!slow.route || slow.route === route)) {
+      if (slow.times > 0) slow.times--
+      return setTimeout(() => { try { handle(req, res, url, route, body) } catch { /* client gave up */ } }, slow.ms)
+    }
+    handle(req, res, url, route, body)
+  })
+})
+
+function handle(req, res, url, route, body) {
+  {
     const sid = cookieOf(req)
     const signedIn = sid && sessions.has(sid)
 
@@ -89,8 +103,8 @@ const portal = http.createServer((req, res) => {
     if (route === 'account/order') return send(res, 200, orderList(url.searchParams.get('filter_reference_no')))
     if (route === 'account/marketplace_order_error_log') return send(res, 200, fx('error-log.html'))
     return send(res, 404, 'not found')
-  })
-})
+  }
+}
 
 const control = http.createServer((req, res) => {
   let body = ''
@@ -98,6 +112,7 @@ const control = http.createServer((req, res) => {
   req.on('end', () => {
     res.setHeader('content-type', 'application/json')
     if (req.url === '/mode') { mode = JSON.parse(body || '{}').mode ?? 'ok'; return res.end(JSON.stringify({ mode })) }
+    if (req.url === '/slow') { const b = JSON.parse(body || '{}'); slow = b.ms ? { times: 1, ...b } : null; return res.end(JSON.stringify({ slow })) }
     if (req.url === '/log') return res.end(JSON.stringify({ log }))
     if (req.url === '/clearlog') { const l = log.splice(0); return res.end(JSON.stringify({ log: l })) }
     res.statusCode = 404

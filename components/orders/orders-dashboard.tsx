@@ -318,7 +318,11 @@ export function OrdersDashboard() {
     else {
       const s = body.summary
       const parts = [`${s.shopify.tracked} from Shopify`]
-      if (s.flexship.connected) parts.push(`${s.flexship.ordersRead} read from Flexship`)
+      if (s.flexship.connected) {
+        parts.push(s.flexship.outOfTime
+          ? `${s.flexship.ordersRead} of ${s.flexship.due ?? '?'} read from Flexship (out of time, the next run reads on)`
+          : `${s.flexship.ordersRead} read from Flexship`)
+      }
       parts.push(s.recompute.casesHeld && s.flexship.connected
         ? 'cases on hold until Flexship reads work'
         : `${s.recompute.casesOpened} case(s) opened, ${s.recompute.casesAutoResolved} closed`)
