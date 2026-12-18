@@ -740,16 +740,37 @@ emails and WhatsApp to Flexship are later steps.
   | Env var | What | Default |
   |---|---|---|
   | `FLEXSHIP_USERNAME`, `FLEXSHIP_PASSWORD` | The sign-in (required to connect) | — |
-  | `FLEXSHIP_TIMEOUT_MS` | How long one Flexship request may take. Flexship is slow to load; 15 s was too short (6 of 10 cron runs on 18 Dec 2026 timed out before the first page). Clamped to 5000–45000 | `30000` |
+  | `FLEXSHIP_TIMEOUT_MS` | How long one Flexship request may take. Pages normally answer in 1–2 s. On 18 Dec 2026 every cron run at exactly :00 / :30 stalled on its first pages at both 15 s and 30 s, while runs at other minutes read fine (see "Slow Flexship"); 30 s just let one stall eat the whole run. Clamped to 5000–45000 | `20000` |
+  | `FLEXSHIP_CONCURRENCY` | How many orders a run reads side by side. Request starts stay 400 ms apart whatever this is (at most ~2.5 a second); `1` = the old one-at-a-time reading. Clamped to 1–4 | `3` |
 - **Slow Flexship.** A GET that times out is tried once more; the sign-in POST
   is never sent twice. Both tries timing out = "could not reach Flexship
   (TimeoutError after N s)", a Flexship error. The run keeps Vercel's 60 s limit
   (`maxDuration` 60, 50 s run budget; Flexship reads stop 10 s before the end so
   the update still runs). If the time runs out, Flexship reads stop cleanly:
   `summary.flexship.outOfTime = true`, `flexship_ok` stays true, fewer orders are
-  read (`ordersRead` of `due`), and the next run reads on, oldest due first. That
+  read (`ordersRead` of `due`), and the next run reads on. That
   is not an error and does not put cases on hold. The cron log line shows
-  `flexship read=N/M (out of time)` and `retries=N`.
+  `flexship read=N/M (out of time)`, `retries=N`, `signIn=Nms`,
+  `slowest=<page>:Nms` and `timeouts=N` (also in `summary.flexship`:
+  `signInMs`, `slowest {route, ms}`, `timeouts`; the page name only, never an
+  order or tracking number).
+  - **Flexship is slow exactly on the half hour.** On 18 Dec 2026 (02:30–08:30
+    UTC) every run at :00 / :30 but two read nothing (its first pages stalled),
+    while runs at :26, :33, :41, :47, :51 read 4–24 orders. The sync job should
+    therefore not run on :00 / :30 — see Schedules.
+  - **Which orders a run reads** (up to 90 picked, read in this order until the
+    time runs out): the 30 most overdue (`due_at`) and the 60 longest unread
+    (`flexship_read_at`, never-read first), taken in turn. By due time alone the
+    same urgent orders were re-read every run while 298 "label" orders had never
+    been read; now every open order comes round.
+  - **Side by side.** 3 orders are read at once (`FLEXSHIP_CONCURRENCY`), and
+    the error log is read alongside them, so one slow page no longer holds up
+    the rest. The public tracking page is read **without** the session cookie
+    (and the fresh `PHPSESSID` it hands out is not kept): the portal serves one
+    session's pages one at a time, so tracking pages would otherwise queue
+    behind the order searches. When a read stops the run (session lost,
+    Flexship unreachable, out of time), no new order starts; the ones already
+    in flight finish.
 - **Delivery Order page.** It has no filter form: the boxes are loose inputs and
   "Search" is a JavaScript button that loads a GET address, so the reader builds
   that address directly. A Shopify order is found by its Reference No **with the
@@ -867,9 +888,15 @@ emails and WhatsApp to Flexship are later steps.
 
   | Job | Schedule (UTC) | Route |
   |---|---|---|
-  | `xcms-order-tracker-sync` | `*/30 * * * *` | `/api/cron/order-tracker-sync` |
+  | `xcms-order-tracker-sync` | `*/30 * * * *` (migration); should be `7,37 * * * *` (see below) | `/api/cron/order-tracker-sync` |
   | `xcms-order-tracker-daily` | `0 1 * * *` (09:00 MYT) | `/api/cron/order-tracker-report?kind=daily` |
   | `xcms-order-tracker-weekly` | `0 1 * * 1` (Mon 09:00 MYT) | `/api/cron/order-tracker-report?kind=weekly` |
+
+  **Move the sync off the half hour** (Flexship stalls at :00 / :30, see "Slow
+  Flexship"). Run once in the Supabase SQL editor, by the operator (it only
+  changes the time; the job's command and token stay as they are):
+  `select cron.alter_job((select jobid from cron.job where jobname = 'xcms-order-tracker-sync'), schedule := '7,37 * * * *');`
+  Check with `select jobname, schedule from cron.job;`.
 
   To pause a job: `select cron.unschedule('xcms-order-tracker-sync');` (or the
   daily or weekly job). Refresh now keeps working. To resume, re-run that job's

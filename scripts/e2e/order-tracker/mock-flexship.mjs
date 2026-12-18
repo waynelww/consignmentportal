@@ -75,7 +75,7 @@ const portal = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
     const route = url.searchParams.get('route') ?? ''
     // Log without the password.
-    log.push({ method: req.method, route, ref: url.searchParams.get('filter_reference_no') ?? null, ua: req.headers['user-agent'] ?? '' })
+    log.push({ method: req.method, route, ref: url.searchParams.get('filter_reference_no') ?? null, ua: req.headers['user-agent'] ?? '', cookie: !!cookieOf(req), at: Date.now() })
     if (slow && slow.times !== 0 && (!slow.method || slow.method === req.method) && (!slow.route || slow.route === route)) {
       if (slow.times > 0) slow.times--
       return setTimeout(() => { try { handle(req, res, url, route, body) } catch { /* client gave up */ } }, slow.ms)
@@ -114,7 +114,8 @@ function handle(req, res, url, route, body) {
     if (route.startsWith('information/order_tracking')) {
       const no = url.searchParams.get('order_tracking_search') ?? ''
       if (TRACKING[no] === 'http500') return send(res, 500, 'Internal Server Error')
-      return send(res, 200, fx(TRACKING[no] ?? 'tracking-none.html'))
+      // Like the real page, it hands out a fresh session cookie: a reader that kept it would lose its own.
+      return send(res, 200, fx(TRACKING[no] ?? 'tracking-none.html'), { 'set-cookie': `FLEXSID=anon${Math.random().toString(36).slice(2)}; Path=/; HttpOnly` })
     }
     if (!signedIn) return send(res, 302, '', { location: '/index.php?route=account/login' })
     if (req.method !== 'GET') return send(res, 405, 'read-only mock: only GET after sign-in')

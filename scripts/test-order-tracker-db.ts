@@ -78,14 +78,25 @@ let findThrows: string | null = null
 /** Throw FlexshipOutOfTime from the Nth order search on (the run's time budget ran out). */
 let outOfTimeAfter: number | null = null
 const searched: string[] = []
+/** Each search/tracking read takes this long (ms), so reads side by side overlap. */
+let readDelay = 0
 class FakeReader implements FlexshipReader {
   requests = 0
   finds = 0
   signedOut = false
+  inFlight = 0
+  maxInFlight = 0
+  private async busy() {
+    this.inFlight++
+    this.maxInFlight = Math.max(this.maxInFlight, this.inFlight)
+    if (readDelay) await new Promise((r) => setTimeout(r, readDelay))
+    this.inFlight--
+  }
   async signIn() { this.requests++; if (signInError) throw new Error(signInError) }
   async findOrder(ref: string): Promise<Parsed<FlexshipOrderRow | null>> {
     this.requests++
     searched.push(ref)
+    await this.busy()
     if (findThrows) throw new Error(findThrows) // e.g. an HTTP error from the portal
     if (outOfTimeAfter !== null && this.finds++ >= outOfTimeAfter) throw new FlexshipOutOfTime()
     const r = parseOrderList(listHtml)
@@ -104,7 +115,7 @@ class FakeReader implements FlexshipReader {
     return { ok: true, data: p.data ? { ...p.data, ...(fxRef !== ref ? { referenceNo: ref } : {}), ...(overrides[ref] ?? {}) } : null }
   }
   async readErrorLog() { this.requests++; return parseErrorLog(fx('error-log.html')) }
-  async readTracking(no: string) { this.requests++; return parseTracking(trackingHtml[no] ?? fx('tracking-none.html')) }
+  async readTracking(no: string) { this.requests++; await this.busy(); return parseTracking(trackingHtml[no] ?? fx('tracking-none.html')) }
   async signOut() { this.signedOut = true }
 }
 let lastReader: FakeReader | null = null
@@ -112,7 +123,8 @@ const reader = () => (lastReader = new FakeReader())
 
 const at = (iso: string) => () => new Date(iso)
 const run = (kind: 'sync' | 'refresh', when: string, extra: Partial<Parameters<typeof runOrderTracker>[1]> = {}) =>
-  runOrderTracker(kind, { db, now: at(when), fetchShopifyPage: fakeShopify, flexship: reader, budgetMs: 50_000, ...extra })
+  // One order at a time unless a step asks for more (several steps check what happens in order).
+  runOrderTracker(kind, { db, now: at(when), fetchShopifyPage: fakeShopify, flexship: reader, budgetMs: 50_000, flexshipConcurrency: 1, ...extra })
 
 async function count(table: string, filter?: (q: ReturnType<SupabaseClient['from']>['select'] extends (...a: never[]) => infer R ? R : never) => unknown) {
   let q = db.from(table).select('*', { count: 'exact', head: true })
@@ -400,6 +412,44 @@ async function main() {
     delete overrides['27812']
   })
 
+  await step('orders are read 3 side by side: every due order read once, same results, sign-in timed', async () => {
+    await db.from('order_tracking').update({ flexship_read_at: '2026-12-01T00:00:00Z' }).not('id', 'is', null)
+    const one = await run('refresh', '2026-12-16T07:52:00Z')
+    const snap = async () => ((await db.from('order_tracking').select('order_name, stage, flexship_status, tracking_no, picked_up_at, delivered_at, last_scan_place').order('order_name')).data ?? []) as unknown[]
+    const afterOne = await snap()
+    await db.from('order_tracking').update({ flexship_read_at: '2026-12-01T00:00:00Z' }).not('id', 'is', null)
+    const from = searched.length
+    readDelay = 30
+    const three = await run('refresh', '2026-12-16T07:52:00Z', { flexshipConcurrency: 3 })
+    readDelay = 0
+    assert.equal(three.flexship.ok, one.flexship.ok, three.flexship.error)
+    assert.equal(three.flexship.ordersRead, three.flexship.due, 'every due order read')
+    assert.equal(three.flexship.due, one.flexship.due)
+    assert.ok((lastReader?.maxInFlight ?? 0) > 1, `at most ${lastReader?.maxInFlight} at once`)
+    assert.ok((lastReader?.maxInFlight ?? 0) <= 3, `${lastReader?.maxInFlight} at once`)
+    const refs = searched.slice(from)
+    assert.equal(new Set(refs).size, refs.length, `searched twice: ${refs.join(',')}`)
+    assert.deepEqual(await snap(), afterOne, 'same results as one at a time')
+    assert.equal(typeof three.flexship.signInMs, 'number')
+    assert.equal(lastReader?.signedOut, true)
+  })
+
+  await step('due queue: the most overdue and the never-read are taken in turn (never-read ones are not starved)', async () => {
+    const { data: openRows } = await db.from('order_tracking').select('id, order_name').not('stage', 'in', '(done,cancelled,delivered,check_in_due)').eq('is_test', false).eq('shopify_cancelled', false).is('tracking_no', null).is('shopify_tracking_no', null).order('order_name')
+    const open = (openRows ?? []) as { id: string; order_name: string }[]
+    assert.ok(open.length >= 3, `${open.length} open orders without a parcel`)
+    const [urgent, neverRead, later] = open
+    await db.from('order_tracking').update({ flexship_read_at: '2026-12-10T00:00:00Z', due_at: '2026-12-20T00:00:00Z' }).not('id', 'is', null)
+    await db.from('order_tracking').update({ due_at: '2026-12-01T00:00:00Z' }).eq('id', urgent.id)
+    await db.from('order_tracking').update({ due_at: '2026-12-30T00:00:00Z', flexship_read_at: null }).eq('id', neverRead.id)
+    await db.from('order_tracking').update({ due_at: '2026-12-02T00:00:00Z' }).eq('id', later.id)
+    const from = searched.length
+    const s = await run('refresh', '2026-12-16T07:54:00Z')
+    const refs = searched.slice(from).map((r) => `#${r}`)
+    assert.deepEqual(refs.slice(0, 3), [urgent.order_name, neverRead.order_name, later.order_name], refs.join(','))
+    assert.equal(s.flexship.ordersRead, s.flexship.due) // (the run then set every due_at again)
+  })
+
   await step('out of time: Flexship reads stop cleanly (flexship_ok true, fewer orders read, no error)', async () => {
     await db.from('order_tracking').update({ flexship_read_at: '2026-12-01T00:00:00Z' }).not('id', 'is', null)
     const casesBefore = await count('cases')
@@ -409,8 +459,9 @@ async function main() {
     assert.equal(s.flexship.ok, true)
     assert.equal(s.flexship.outOfTime, true)
     assert.equal(s.flexship.error, undefined)
-    assert.equal(s.flexship.ordersRead, 2)
-    assert.ok((s.flexship.due ?? 0) > 2)
+    // Stopped at the 3rd search: 2 searched orders read (plus any already-shipped one picked
+    // between them, which needs no search), and fewer than were due.
+    assert.ok(s.flexship.ordersRead >= 2 && s.flexship.ordersRead < (s.flexship.due ?? 0), `${s.flexship.ordersRead} of ${s.flexship.due} read`)
     assert.notEqual(s.recompute.casesHeld, true, 'not a failure: cases are not held')
     assert.equal(lastReader?.signedOut, true, 'still signs out')
     const { data: last } = await db.from('order_tracker_runs').select('ok, flexship_ok, flexship_error, summary').eq('kind', 'refresh').order('started_at', { ascending: false }).limit(1).single()
