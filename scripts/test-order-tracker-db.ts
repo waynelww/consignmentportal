@@ -432,6 +432,55 @@ async function main() {
     delete overrides['27812']
   })
 
+  await step('sent by hand, no tracking (festive/patch): fulfilled in Shopify, no Flexship DO → done, its cases close, never chased', async () => {
+    // Like #26476 (18 Dec): paid 20 Nov, not in Flexship, then fulfilled in Shopify with NO tracking number.
+    const paid = '2026-11-20T04:00:00Z'
+    const base = { createdAt: paid, processedAt: paid, transactions: [{ kind: 'SALE', status: 'SUCCESS', processedAt: paid }] }
+    shopifyOrders.push(node(27830, { ...base, updatedAt: paid }))
+    await run('refresh', '2026-12-16T07:58:00Z')
+    let o = await orderBy('#27830')
+    assert.equal(o.flexship_status, null)
+    assert.ok(o.flexship_read_at, 'Flexship read: not there')
+    const before = await openCaseTypes('#27830')
+    assert.ok(before.includes('not_shipped'), `open before: ${before.join()}`)
+    assert.ok((await loadChaseData(db)).items.some((i) => i.orderName === '#27830' && i.stuckAt === 'Shopify → Flexship'), 'a chase candidate while unfulfilled')
+    // Office sends it by hand: Shopify fulfilled, no tracking number.
+    const i = shopifyOrders.findIndex((n) => n.name === '#27830')
+    shopifyOrders[i] = node(27830, { ...base, updatedAt: '2026-12-16T07:58:10Z', displayFulfillmentStatus: 'FULFILLED', fulfillments: [{ createdAt: '2026-11-23T03:30:00Z', status: 'SUCCESS', trackingInfo: [] }] })
+    const notes = await notesNotLink()
+    await run('sync', '2026-12-16T07:58:30Z')
+    o = await orderBy('#27830')
+    assert.equal(o.stage, 'done', 'sent by hand, no tracking: done')
+    assert.equal(o.shopify_tracking_no, null)
+    assert.deepEqual(await openCaseTypes('#27830'), [], 'its cases closed on their own')
+    const { data: cs } = await db.from('cases').select('status').eq('order_name', '#27830')
+    assert.ok(((cs ?? []) as { status: string }[]).every((c) => c.status === 'auto_resolved'))
+    assert.equal(await notesNotLink(), notes, 'no alert')
+    assert.ok(!(await loadChaseData(db)).items.some((x) => x.orderName === '#27830'), 'never chased')
+    const st = await getOrderStatus({ orderName: '27830' }, { db, now: new Date('2026-12-16T07:58:30Z') })
+    assert.equal(st.orders.length, 1, st.error)
+    const so = st.orders[0]
+    assert.equal(so.stage, 'done')
+    assert.equal(so.team_line, 'Sent by hand (Office), no tracking. Fulfilled in Shopify on 23 Nov.')
+    assert.equal(so.customer_line, 'Your socks were sent on 23 Nov.')
+    const n0 = searched.length
+    await run('refresh', '2026-12-16T07:59:00Z')
+    assert.ok(!searched.slice(n0).includes('27830'), 'done: never read again')
+
+    // With a Shopify tracking number: tracked from Shopify as before (not done, never chased).
+    shopifyOrders.push(node(27831, { ...base, updatedAt: '2026-12-16T07:59:00Z', displayFulfillmentStatus: 'FULFILLED', fulfillments: [{ createdAt: '2026-11-23T03:30:00Z', status: 'SUCCESS', trackingInfo: [{ number: '630000000031', company: 'J&T Express' }] }] }))
+    await run('refresh', '2026-12-16T07:59:30Z')
+    o = await orderBy('#27831')
+    assert.ok(o.flexship_read_at)
+    assert.equal(o.flexship_status, null)
+    assert.equal(o.tracking_no, '630000000031', 'tracked from the Shopify number')
+    assert.equal(o.courier, 'J&T Express')
+    assert.notEqual(o.stage, 'done')
+    const types31 = await openCaseTypes('#27831')
+    assert.ok(!types31.some((x) => ['not_shipped', 'fulfilled_not_shipped', 'insufficient_stock'].includes(x)), types31.join())
+    assert.ok(!(await loadChaseData(db)).items.some((x) => x.orderName === '#27831'), 'never chased with Flexship')
+  })
+
   await step('orders are read 3 side by side: every due order read once, same results, sign-in timed', async () => {
     await db.from('order_tracking').update({ flexship_read_at: '2026-12-01T00:00:00Z' }).not('id', 'is', null)
     const one = await run('refresh', '2026-12-16T07:52:00Z')
@@ -849,6 +898,44 @@ async function main() {
     assert.ok(v.drafts.some((d) => d.status === 'failed' && d.message.includes('#27823')), 'shown with Copy / Open in WhatsApp')
     // Back to the defaults for anything after.
     waAnswer = { ok: true, waMessageId: 'wamid.test' }
+    await db.from('settings').upsert([{ key: 'order_chase_send', value: 'false' }, { key: 'order_chase_enabled', value: 'false' }], { onConflict: 'key' })
+  })
+
+  await step('chase: a draft listing an order since fulfilled in Shopify (sent by hand) is superseded; the next one goes without it', async () => {
+    await db.from('settings').upsert([{ key: 'order_chase_enabled', value: 'true' }, { key: 'order_chase_send', value: 'false' }], { onConflict: 'key' })
+    shopifyOrders.push(paidAt(27832, '2027-01-06T02:00:00Z'), paidAt(27833, '2027-01-06T02:00:00Z')) // due Thu 10:00 MYT
+    const s1 = await run('sync', '2027-01-07T02:05:00Z', { sendWa }) // Thu 10:05 MYT
+    assert.ok((s1.chase?.chased ?? 0) >= 2)
+    const draft = (await chaseRows()).at(-1)!
+    assert.equal(draft.status, 'draft')
+    assert.ok(draft.order_names.includes('#27832') && draft.order_names.includes('#27833'), draft.order_names.join())
+    // Office sends #27832 by hand: Shopify fulfilled, no tracking number.
+    const i = shopifyOrders.findIndex((n) => n.name === '#27832')
+    shopifyOrders[i] = { ...shopifyOrders[i], updatedAt: '2027-01-07T03:00:00Z', displayFulfillmentStatus: 'FULFILLED', fulfillments: [{ createdAt: '2027-01-07T03:00:00Z', status: 'SUCCESS', trackingInfo: [] }] }
+    const s2 = await run('sync', '2027-01-07T03:30:00Z', { sendWa }) // 11:30 MYT
+    assert.equal(s2.chase?.superseded, 1)
+    assert.equal((await orderBy('#27832')).stage, 'done')
+    const { data: old } = await db.from('order_flexship_chases').select('status, error').eq('id', draft.id).single()
+    assert.equal((old as { status: string }).status, 'draft', 'status kept (the table allows draft/sent/failed only)')
+    assert.match((old as { error: string }).error, /^Superseded: #27832 fulfilled in Shopify/)
+    const next = (await chaseRows()).at(-1)!
+    assert.notEqual(next.id, draft.id, 'a new message')
+    assert.equal(next.kind, 'chase')
+    assert.ok(next.order_names.includes('#27833'), next.order_names.join())
+    assert.ok(!next.order_names.includes('#27832') && !next.message.includes('#27832'), 'without the hand-sent order')
+    assert.deepEqual([...next.order_names].sort(), draft.order_names.filter((n) => n !== '#27832').sort(), 'the rest of the superseded message, nothing else')
+    const v = await loadChaseView(db, new Date('2027-01-07T03:30:00Z'))
+    const vOld = v.drafts.find((d) => d.id === draft.id)!
+    assert.equal(vOld.superseded, true)
+    assert.equal(vOld.followUpDueAt, null)
+    assert.equal(v.drafts.find((d) => d.id === next.id)!.superseded, false)
+    assert.ok(!v.groups.flatMap((g) => g.orders).some((o) => o.orderName === '#27832'))
+    // Next sync: nothing new, nothing superseded again.
+    const s3 = await run('sync', '2027-01-07T04:00:00Z', { sendWa })
+    assert.equal(s3.chase?.superseded, 0)
+    assert.equal(s3.chase?.chased, 0)
+    assert.equal(s3.chase?.reminded, 0)
+    assert.equal(waCalls.length, 4, 'test mode: nothing sent')
     await db.from('settings').upsert([{ key: 'order_chase_send', value: 'false' }, { key: 'order_chase_enabled', value: 'false' }], { onConflict: 'key' })
   })
 

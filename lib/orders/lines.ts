@@ -1,6 +1,6 @@
 // The two one-line statuses. team_line may name J&T and Flexship. customer_line never mentions
 // the warehouse, Flexship, the courier, the system or staff (pinned by scripts/test-order-tracker.ts).
-import { checkinSkipped, courierFor, deliveryDue, labelDue, sentByHand, type StageFacts } from './stages'
+import { checkinSkipped, courierFor, deliveryDue, labelDue, sentByHand, sentByHandNoTracking, type StageFacts } from './stages'
 import { fmtDay, fmtDayTime, fmtDuration, nextBatch } from './time'
 import type { Stage, Targets } from './types'
 
@@ -31,8 +31,11 @@ export interface LineFacts extends StageFacts {
 }
 
 export function teamLine(o: LineFacts, stage: Stage, now: Date, t: Targets): string {
+  if (stage !== 'cancelled' && sentByHandNoTracking(o)) {
+    return `Sent by hand (Office), no tracking.${o.shopify_fulfilled_at ? ` Fulfilled in Shopify on ${fmtDay(o.shopify_fulfilled_at)}.` : ''}`
+  }
   const line = teamLineBody(o, stage, now, t)
-  if (!sentByHand(o) || stage === 'cancelled') return line
+  if (stage === 'cancelled' || !sentByHand(o)) return line
   // Office packs it and hands it to the courier: say so, and name the right courier.
   const courier = courierFor(o.tracking_no ?? o.shopify_tracking_no) === 'GDEX' ? 'GDEX' : 'J&T'
   return `Sent by hand (Office). ${courier === 'GDEX' ? line.replace(/J&T/g, 'GDEX') : line}`
@@ -65,6 +68,7 @@ function teamLineBody(o: LineFacts, stage: Stage, now: Date, t: Targets): string
     case 'check_in_due':
       return `Delivered on ${fmtDay(o.delivered_at!)}. Check-in is due now.`
     case 'done':
+      if (!o.delivered_at) return 'Done.'
       if (!t.checkinEnabled) return `Delivered on ${fmtDay(o.delivered_at!)}.`
       if (checkinSkipped(o, now, t)) return `Delivered on ${fmtDay(o.delivered_at!)}. No check-in (delivered more than ${t.checkinWindowDays} days ago).`
       return `Delivered on ${fmtDay(o.delivered_at!)}, check-in done.`
@@ -97,7 +101,9 @@ export function customerLine(o: LineFacts, stage: Stage, now: Date, t: Targets):
     case 'delivered':
     case 'check_in_due':
     case 'done':
-      return `Your socks were delivered on ${fmtDay(o.delivered_at!)}.`
+      // Sent by hand with no tracking number: done, but no delivery date to give.
+      if (!o.delivered_at) return `Your socks were sent${o.shopify_fulfilled_at ? ` on ${fmtDay(o.shopify_fulfilled_at)}` : ''}.`
+      return `Your socks were delivered on ${fmtDay(o.delivered_at)}.`
     case 'cancelled':
       return 'This order was cancelled.'
   }

@@ -754,7 +754,19 @@ emails and WhatsApp to Flexship are later steps.
   - **Who:** orders with an open case whose chase is Flexship (not in Flexship /
     link down, refused, not packed, Insufficient Stock, packed but not handed
     over, tracking not in Shopify), placed more than `order_chase_after_hours`
-    (24) ago. Sent by hand (Office) orders are never chased with Flexship.
+    (24) ago. Sent by hand (Office) orders are never chased with Flexship, and
+    neither is any order Shopify shows as fulfilled, unless the case is
+    tracking-based (`fulfilled_not_shipped` with a Flexship Delivery Order)
+    (`chaseable` in `lib/orders/chase.ts`; 18 Dec 2026).
+  - **Superseded:** an unsent message (draft or failed, last 14 days) that lists
+    an order since found fulfilled in Shopify with no Delivery Order is marked
+    superseded at the next sync: every part of it gets an `error` starting
+    "Superseded:" (its `status` stays, as the table allows only
+    draft/sent/failed; no migration). Its history no longer counts, so the
+    other orders in it go into the next message (in working hours). The view
+    shows it as "superseded (do not send)" with no Copy / Open in WhatsApp. The
+    first live chase draft (18 Dec 18:17 MYT, #26476, #26551, #26580, #26966,
+    #27157) was superseded this way.
   - **When:** each order as soon as it is due, checked every sync, in working
     hours only (Mon–Sat, `order_chase_hours` 09:00–19:00 MYT). Every order due
     in the same sync goes into ONE message. Orders due outside working hours
@@ -946,9 +958,16 @@ emails and WhatsApp to Flexship are later steps.
   at Office (HQ) and sent with GDEX, not by Flexship: the collab stock is never
   at Flexship, so Flexship shows them "Insufficient Stock" for ever, while
   Shopify shows them fulfilled with a GDEX number (e.g. #26782,
-  `MY37388709509`). Rule (`sentByHand` in `lib/orders/stages.ts`): Shopify has a
-  tracking number **and** Flexship says Insufficient Stock, or has no Delivery
-  Order for it (after at least one read). Then:
+  `MY37388709509`). Festive/patch orders are also sent by hand, often with NO
+  tracking number in Shopify (e.g. #26476, #26551, #26580, #26966, fulfilled
+  23 Nov). Rule (`sentByHand` in `lib/orders/stages.ts`, widened 18 Dec 2026):
+  Shopify has a fulfillment (with or without a tracking number) **and**
+  Flexship says Insufficient Stock, or has no Delivery Order for it (after at
+  least one read). Then:
+  - **no tracking number** (`sentByHandNoTracking`): stage `done` at once,
+    team line "Sent by hand (Office), no tracking. Fulfilled in Shopify on
+    <day>.", customer line "Your socks were sent on <day>."; no case (open ones
+    auto-resolve), never read again, never chased;
   - `flexship_stock_issue` is false; no `insufficient_stock` or
     `fulfilled_not_shipped` case or alert is ever raised (an old one
     auto-resolves);

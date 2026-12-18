@@ -100,16 +100,20 @@ export function FlexshipChase({ reloadKey }: { reloadKey: string }) {
               <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500 mb-2">
                 <span className="font-semibold text-gray-700">{KIND_LABEL[d.kind]}</span>
                 <span>{fmtDayTime(d.created_at)}</span>
-                <span className={cn('px-1.5 py-0.5 rounded', d.status === 'sent' ? 'bg-green-50 text-green-800' : d.status === 'failed' ? 'bg-red-50 text-red-800' : 'bg-gray-100 text-gray-700')}>
-                  {d.status === 'draft' ? 'draft (not sent)' : d.status === 'failed' ? 'NOT sent, kept as draft' : 'sent'}
-                </span>
+                {d.superseded ? (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800" data-testid="chase-superseded">superseded (do not send)</span>
+                ) : (
+                  <span className={cn('px-1.5 py-0.5 rounded', d.status === 'sent' ? 'bg-green-50 text-green-800' : d.status === 'failed' ? 'bg-red-50 text-red-800' : 'bg-gray-100 text-gray-700')}>
+                    {d.status === 'draft' ? 'draft (not sent)' : d.status === 'failed' ? 'NOT sent, kept as draft' : 'sent'}
+                  </span>
+                )}
                 <span>{d.order_names.length} order{d.order_names.length === 1 ? '' : 's'}</span>
                 {d.replied_at && <span className="text-green-700">Flexship replied {fmtDayTime(d.replied_at)}</span>}
                 {d.followUpDueAt && !d.replied_at && <span data-testid="followup-due">follow-up due at {fmtDayTime(d.followUpDueAt)}</span>}
               </div>
-              {d.error && <p className="text-xs text-red-700 mb-2">{d.error}</p>}
-              <pre className="whitespace-pre-wrap break-words text-sm text-gray-800 bg-gray-50 rounded-lg p-3 max-h-64 overflow-y-auto font-sans" data-testid="chase-text">{d.message}</pre>
-              {d.status !== 'sent' && (
+              {d.error && <p className={cn('text-xs mb-2', d.superseded ? 'text-amber-800' : 'text-red-700')}>{d.error}</p>}
+              <pre className={cn('whitespace-pre-wrap break-words text-sm text-gray-800 bg-gray-50 rounded-lg p-3 max-h-64 overflow-y-auto font-sans', d.superseded && 'opacity-60')} data-testid="chase-text">{d.message}</pre>
+              {d.status !== 'sent' && !d.superseded && (
                 <div className="flex flex-wrap gap-2 mt-2">
                   <button type="button" className={btnLight} onClick={() => copy(d.message)} data-testid="chase-copy"><Copy size={16} /> Copy message</button>
                   <a href={d.waLink} target="_blank" rel="noopener noreferrer" className={btnDark} data-testid="chase-wa"><MessageCircle size={16} /> Open in WhatsApp</a>

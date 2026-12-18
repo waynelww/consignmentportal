@@ -2,7 +2,9 @@
 // chase"). Runs inside the 30-min sync, DB only (plus one WhatsApp send when sending is on).
 //
 // Who: orders with an open case whose parcel is stuck at Flexship (chase = Flexship), placed
-// more than order_chase_after_hours (24) ago. Sent by hand (Office) orders are never chased.
+// more than order_chase_after_hours (24) ago. Sent by hand (Office) orders are never chased, and
+// neither is any order Shopify shows as fulfilled, unless the case is tracking-based
+// (fulfilled_not_shipped with a Flexship Delivery Order).
 // When: as soon as an order is due, in working hours (Mon–Sat 09:00–19:00 MYT); orders due
 // outside them wait for the first sync of the next working day. Every order due in one sync goes
 // into ONE message (split into numbered parts only past WhatsApp's length limit).
@@ -18,6 +20,10 @@
 //   Flexship follow-up [<stuck_at>] <draft|sent|failed> · <chase id>
 //   Flexship reminder [<stuck_at>] <draft|sent|failed> · <chase id>
 //   Flexship not resolving [<stuck_at>] raised to team
+// Superseded: an unsent message (draft or failed) that lists an order since found fulfilled in
+// Shopify with no Delivery Order (sent by hand) is marked superseded (its error starts with
+// "Superseded:"; status stays, as the table allows only draft/sent/failed). Its case_events no
+// longer count as history, so the other orders in it go in the next message.
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { normalizePhone } from '@/lib/gang/phone'
 import { notifyTeamInApp } from '@/lib/notify'
@@ -96,7 +102,32 @@ export interface ChaseSummary {
   messages: number
   sent: number
   failed: number
+  /** Unsent messages marked superseded this run. */
+  superseded: number
   error?: string
+}
+
+/** The error prefix that marks a message superseded (never sent; its orders are re-planned). */
+export const SUPERSEDED = 'Superseded:'
+export const isSuperseded = (error: string | null | undefined): boolean => !!error && error.startsWith(SUPERSEDED)
+
+type ChaseOrderFacts = Pick<OrderRow, 'shopify_fulfilled_at' | 'shopify_tracking_no' | 'shopify_cancelled' | 'flexship_status' | 'flexship_read_at'>
+
+/** Shopify shows it fulfilled and Flexship has no Delivery Order (or it is sent by hand): never chased. */
+export function fulfilledOutsideFlexship(o: ChaseOrderFacts, deliveryOrderId: string | null): boolean {
+  if (o.shopify_cancelled) return false
+  if (sentByHand(o)) return true
+  return !!o.shopify_fulfilled_at && !deliveryOrderId && !o.flexship_status
+}
+
+/**
+ * May this case be chased at all? Not for orders Shopify shows fulfilled, unless the case is
+ * tracking-based (fulfilled_not_shipped and Flexship has a Delivery Order).
+ */
+export function chaseable(caseType: string, o: ChaseOrderFacts, deliveryOrderId: string | null): boolean {
+  if (fulfilledOutsideFlexship(o, deliveryOrderId)) return false
+  if (!o.shopify_fulfilled_at) return true
+  return caseType === 'fulfilled_not_shipped' && !!(deliveryOrderId || o.flexship_status)
 }
 
 // ── Working hours (pure) ────────────────────────────────────────────────────────────────────
@@ -138,12 +169,13 @@ export function addChaseHours(from: Date | number | string, hours: number, s: Pi
 const ENTRY_RE = /^Flexship (chase|follow-up|reminder|not resolving) \[([^\]]+)\] (draft|sent|failed|raised to team)(?: · (\S+))?/
 
 /** Chase history per order and stuck_at, from the case_events bodies. */
-export function readHistory(events: { order_tracking_id: string; at: string; body: string | null }[]): Map<string, Map<string, ChaseHistory>> {
+export function readHistory(events: { order_tracking_id: string; at: string; body: string | null }[], superseded: ReadonlySet<string> = new Set()): Map<string, Map<string, ChaseHistory>> {
   const out = new Map<string, Map<string, ChaseHistory>>()
   for (const e of [...events].sort((a, b) => a.at.localeCompare(b.at))) {
     const m = (e.body ?? '').match(ENTRY_RE)
     if (!m) continue
     const [, word, stuckAt, status, chaseId] = m
+    if (chaseId && superseded.has(chaseId)) continue // a superseded message never counts
     const kind = word === 'follow-up' ? 'follow_up' : word === 'not resolving' ? 'raised' : (word as ChaseKind)
     let byStuck = out.get(e.order_tracking_id)
     if (!byStuck) { byStuck = new Map(); out.set(e.order_tracking_id, byStuck) }
@@ -299,6 +331,7 @@ export async function loadChaseData(db: Db): Promise<ChaseData> {
     const o = orders.get(c.order_tracking_id!)
     if (!o || o.is_test || o.shopify_cancelled || sentByHand(o)) continue
     const f = facts.get(o.id) ?? NO_FACTS
+    if (!chaseable(c.type, o, f.deliveryOrderId)) continue
     const st = flexshipStuck(c, o, f.importedAt)
     if (!st) continue
     const item: ChaseItem = {
@@ -335,7 +368,8 @@ export async function loadChaseData(db: Db): Promise<ChaseData> {
     const { data } = await db.from('case_events').select('case_id, at, body').in('case_id', caseIds.slice(i, i + 200)).eq('kind', 'alert_sent').like('body', 'Flexship %')
     for (const e of (data ?? []) as { case_id: string; at: string; body: string | null }[]) events.push({ order_tracking_id: caseOrder.get(e.case_id)!, at: e.at, body: e.body })
   }
-  out.history = readHistory(events)
+  const { data: sup } = await db.from('order_flexship_chases').select('id').like('error', `${SUPERSEDED}%`)
+  out.history = readHistory(events, new Set(((sup ?? []) as { id: string }[]).map((r) => r.id)))
   return out
 }
 
@@ -405,11 +439,53 @@ async function recordOrders(db: Db, items: ChaseItem[], word: 'chase' | 'follow-
   if (error) throw new Error(`case_events: ${error.message}`)
 }
 
+/**
+ * Mark unsent messages (draft / failed, last 14 days) that list an order since found fulfilled in
+ * Shopify with no Delivery Order as superseded. Every part of the message is marked. Returns the
+ * number of messages marked.
+ */
+export async function supersedeUnsent(db: Db, now: Date): Promise<number> {
+  const since = new Date(now.getTime() - 14 * DAY_MS).toISOString()
+  const { data } = await db.from('order_flexship_chases').select('id, created_at, kind, error, order_names').in('status', ['draft', 'failed']).gte('created_at', since)
+  const rows = ((data ?? []) as { id: string; created_at: string; kind: string; error: string | null; order_names: string[] | null }[]).filter((r) => !isSuperseded(r.error))
+  if (!rows.length) return 0
+  const names = [...new Set(rows.flatMap((r) => r.order_names ?? []))]
+  const orders: OrderRow[] = []
+  for (let i = 0; i < names.length; i += 200) {
+    const { data: os } = await db.from('order_tracking').select('*').in('order_name', names.slice(i, i + 200)).eq('is_test', false)
+    orders.push(...((os ?? []) as OrderRow[]))
+  }
+  const facts = await loadOrderFacts(db, orders.map((o) => o.id))
+  const gone = new Set(orders.filter((o) => fulfilledOutsideFlexship(o, (facts.get(o.id) ?? NO_FACTS).deliveryOrderId)).map((o) => o.order_name))
+  if (!gone.size) return 0
+  // One message = its parts (same created_at and kind).
+  const messages = new Map<string, typeof rows>()
+  for (const r of rows) {
+    const k = `${r.created_at}|${r.kind}`
+    messages.set(k, [...(messages.get(k) ?? []), r])
+  }
+  let n = 0
+  for (const parts of messages.values()) {
+    const hit = [...new Set(parts.flatMap((r) => (r.order_names ?? []).filter((x) => gone.has(x))))]
+    if (!hit.length) continue
+    for (const r of parts) {
+      const was = r.error ? ` (was: ${r.error})` : ''
+      const { error } = await db.from('order_flexship_chases').update({
+        error: `${SUPERSEDED} ${hit.join(', ')} fulfilled in Shopify with no Flexship Delivery Order (sent by hand); not sent. The rest go in the next message.${was}`.slice(0, 1000),
+      }).eq('id', r.id)
+      if (error) throw new Error(`order_flexship_chases: ${error.message}`)
+    }
+    n++
+  }
+  return n
+}
+
 /** One run of the chase. Called by the 30-min sync. */
 export async function runFlexshipChase(db: Db, now: Date, deps: ChaseDeps = {}): Promise<ChaseSummary> {
   const s = await loadChaseSettings(db)
-  const sum: ChaseSummary = { enabled: s.enabled, send: s.send, inHours: inChaseHours(now, s), candidates: 0, chased: 0, reminded: 0, followedUp: 0, raised: 0, waiting: 0, messages: 0, sent: 0, failed: 0 }
+  const sum: ChaseSummary = { enabled: s.enabled, send: s.send, inHours: inChaseHours(now, s), candidates: 0, chased: 0, reminded: 0, followedUp: 0, raised: 0, waiting: 0, messages: 0, sent: 0, failed: 0, superseded: 0 }
   if (!s.enabled) return sum
+  sum.superseded = await supersedeUnsent(db, now)
   const sendWa: SendWa | null = deps.sendWa !== undefined ? deps.sendWa : waConfigured() ? sendText : null
 
   const data = await loadChaseData(db)
@@ -490,6 +566,8 @@ export interface ChaseView {
   drafts: {
     id: string; created_at: string; kind: ChaseKind; status: ChaseStatus; message: string; order_names: string[]
     error: string | null; replied_at: string | null; waLink: string; followUpDueAt: string | null
+    /** Never sent: an order in it was found fulfilled in Shopify (sent by hand). */
+    superseded: boolean
   }[]
 }
 
@@ -518,11 +596,15 @@ export async function loadChaseView(db: Db, now: Date): Promise<ChaseView> {
     })
   }
   const { data: rows } = await db.from('order_flexship_chases').select('*').order('created_at', { ascending: false }).limit(12)
-  const drafts = ((rows ?? []) as Omit<ChaseView['drafts'][number], 'waLink' | 'followUpDueAt'>[]).map((r) => ({
-    ...r,
-    waLink: waMeLink(s.whatsapp, r.message),
-    followUpDueAt: r.kind === 'follow_up' || r.replied_at ? null : addChaseHours(r.created_at, FOLLOW_UP_WORKING_HOURS, s).toISOString(),
-  }))
+  const drafts = ((rows ?? []) as Omit<ChaseView['drafts'][number], 'waLink' | 'followUpDueAt' | 'superseded'>[]).map((r) => {
+    const superseded = isSuperseded(r.error)
+    return {
+      ...r,
+      superseded,
+      waLink: waMeLink(s.whatsapp, r.message),
+      followUpDueAt: superseded || r.kind === 'follow_up' || r.replied_at ? null : addChaseHours(r.created_at, FOLLOW_UP_WORKING_HOURS, s).toISOString(),
+    }
+  })
   return {
     settings: { enabled: s.enabled, send: s.send, whatsapp: s.whatsapp, hours: `${hh(s.hoursFrom)}-${hh(s.hoursTo)}`, afterHours: s.afterHours },
     groups: groups.filter((g) => g.orders.length),

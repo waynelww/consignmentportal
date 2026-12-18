@@ -22,7 +22,7 @@ import { buildOrderStatus, normaliseOrderName } from '../lib/orders/status'
 import { INSTANT_ALERT_TYPES, STAGES, STUCK_AT, type OrderRow, type Stage } from '../lib/orders/types'
 import {
   FLEXSHIP_ASKS, FOLLOW_UP_WORKING_HOURS, MESSAGE_LIMIT, RAISE_AFTER_HOURS, addChaseHours, chaseMessage, chaseState, followUpMessage,
-  inChaseHours, nextChaseWindow, planChase, readHistory, splitMessage, waMeLink, type ChaseItem,
+  chaseable, fulfilledOutsideFlexship, inChaseHours, isSuperseded, nextChaseWindow, planChase, readHistory, splitMessage, waMeLink, type ChaseItem,
 } from '../lib/orders/chase'
 
 let passed = 0
@@ -481,13 +481,14 @@ test('sent by hand (Office): a BOOM-like order is not a stock problem and is tra
   assert.equal(sentByHand(boom), true)
   assert.equal(sentByHand({ ...boom, flexship_status: null }), true, 'no Delivery Order in Flexship (read) + Shopify tracking no')
   assert.equal(sentByHand({ ...boom, flexship_status: null, flexship_read_at: null }), false, 'Flexship not read yet: unknown')
-  assert.equal(sentByHand({ ...boom, shopify_tracking_no: null }), false, 'no Shopify tracking number: a real stock problem')
+  assert.equal(sentByHand({ ...boom, shopify_tracking_no: null }), true, 'fulfilled in Shopify with no tracking number: still sent by hand (18 Dec)')
+  assert.equal(sentByHand({ ...boom, shopify_tracking_no: null, shopify_fulfilled_at: null }), false, 'not fulfilled in Shopify: a real stock problem')
   assert.equal(sentByHand({ ...boom, flexship_status: 'Stock Out' }), false, 'shipped by Flexship')
   assert.equal(sentByHand({ ...boom, shopify_cancelled: true }), false)
   // No stock case and no "fulfilled but not shipped" case, even long overdue, even with the stock flag still set.
   const noLabel = types(boom, now)
   assert.ok(!noLabel.includes('insufficient_stock') && !noLabel.includes('fulfilled_not_shipped'), noLabel.join())
-  assert.ok(types({ ...boom, shopify_tracking_no: null }, now).includes('insufficient_stock'), 'without the Shopify number it is still a stock case')
+  assert.ok(types({ ...boom, shopify_tracking_no: null, shopify_fulfilled_at: null }, now).includes('insufficient_stock'), 'not fulfilled in Shopify: still a stock case')
   // Courier cases still apply: tracked like any parcel.
   const tracked = { ...boom, tracking_no: 'MY37388709509', label_at: '2026-11-18T07:00:00Z', flexship_stock_issue: false }
   assert.ok(types({ ...tracked, courier_read: true }, now).includes('not_picked_up'))
@@ -519,6 +520,68 @@ test('sent by hand (Office): a BOOM-like order is not a stock problem and is tra
   assert.equal(jt.courier, 'J&T')
   assert.ok(jt.tracking_link)
   assert.ok(!CUSTOMER_FORBIDDEN.test(st.customer_line), st.customer_line)
+})
+
+test('sent by hand, no tracking (festive/patch, 18 Dec #26476): fulfilled in Shopify, no Flexship DO → done, never chased', () => {
+  // Paid 20 Nov, fulfilled in Shopify 23 Nov with NO tracking number; Flexship read: no Delivery Order.
+  const hand = order({
+    order_name: '#26476', paid_at: '2026-11-20T04:00:00Z', placed_at: '2026-11-20T04:00:00Z',
+    shopify_fulfilled_at: '2026-11-23T03:30:00Z', shopify_tracking_no: null, flexship_status: null, flexship_read_at: '2026-12-18T10:00:00Z',
+  })
+  const now = new Date('2026-12-18T10:17:00Z')
+  assert.equal(sentByHand(hand), true, 'a Shopify fulfillment counts, with or without a tracking number')
+  assert.equal(computeStage(hand, now, tOff), 'done')
+  assert.equal(computeStage(hand, now, t), 'done', 'check-in on too: nothing to check in on')
+  assert.deepEqual(types(hand, now.toISOString()), [], 'no case: not_shipped / fulfilled_not_shipped / stock')
+  assert.equal(orderStuckAt(hand), null, 'not stuck anywhere')
+  const team = teamLine(hand, 'done', now, tOff)
+  assert.equal(team, 'Sent by hand (Office), no tracking. Fulfilled in Shopify on 23 Nov.')
+  const cust = customerLine(hand, 'done', now, tOff)
+  assert.equal(cust, 'Your socks were sent on 23 Nov.')
+  assert.ok(!CUSTOMER_FORBIDDEN.test(cust), cust)
+  const st = buildOrderStatus(hand, [], [], tOff, now)
+  assert.equal(st.stage, 'done')
+  assert.equal(st.sent_by_hand, true)
+  assert.deepEqual(st.late, [])
+  // Insufficient Stock in Flexship, no tracking: the same.
+  assert.equal(computeStage({ ...hand, flexship_status: 'Insufficient Stock' }, now, tOff), 'done')
+  // Not sent by hand: Flexship not read yet, or Flexship has a Delivery Order, or not fulfilled.
+  assert.equal(sentByHand({ ...hand, flexship_read_at: null }), false, 'Flexship not read yet: unknown')
+  assert.notEqual(computeStage({ ...hand, flexship_read_at: null }, now, tOff), 'done')
+  assert.equal(sentByHand({ ...hand, flexship_status: 'Pending' }), false, 'a Delivery Order: Flexship has it')
+  assert.equal(computeStage({ ...hand, flexship_status: 'Pending' }, now, tOff), 'in_flexship')
+  assert.equal(sentByHand({ ...hand, shopify_fulfilled_at: null }), false, 'not fulfilled: a real "not in Flexship"')
+  assert.equal(computeStage({ ...hand, shopify_cancelled: true }, now, tOff), 'cancelled')
+  // With a Shopify tracking number: tracked from Shopify as before (not done until delivered).
+  const tracked = { ...hand, shopify_tracking_no: '630000000099', tracking_no: '630000000099', label_at: '2026-11-23T03:30:00Z' }
+  assert.equal(sentByHand(tracked), true)
+  assert.equal(computeStage(tracked, now, tOff), 'label')
+  assert.match(teamLine(tracked, 'label', now, tOff), /^Sent by hand \(Office\)\. /)
+  assert.equal(computeStage({ ...tracked, picked_up_at: '2026-11-23T08:00:00Z', delivered_at: '2026-11-24T04:00:00Z' }, now, tOff), 'done')
+  assert.equal(customerLine({ ...tracked, delivered_at: '2026-11-24T04:00:00Z' }, 'done', now, tOff), 'Your socks were delivered on 24 Nov.')
+})
+
+test('chase never includes an order Shopify shows fulfilled, unless tracking-based (fulfilled_not_shipped with a DO)', () => {
+  const ful = order({ shopify_fulfilled_at: '2026-12-14T05:00:00Z', flexship_read_at: '2026-12-15T00:00:00Z' })
+  assert.equal(fulfilledOutsideFlexship(ful, null), true, 'fulfilled, no DO = sent by hand')
+  assert.equal(chaseable('not_shipped', ful, null), false)
+  assert.equal(chaseable('fulfilled_not_shipped', ful, null), false, 'no DO: not tracking-based')
+  const withDo = { ...ful, flexship_status: 'Packed' }
+  assert.equal(fulfilledOutsideFlexship(withDo, 'DO-1'), false)
+  assert.equal(chaseable('fulfilled_not_shipped', withDo, 'DO-1'), true, 'Flexship has the DO: chase the tracking')
+  assert.equal(chaseable('not_shipped', withDo, 'DO-1'), false, 'fulfilled: only the tracking-based case')
+  assert.equal(chaseable('insufficient_stock', withDo, 'DO-1'), false)
+  assert.equal(chaseable('not_shipped', order(), null), true, 'not fulfilled: chased as before')
+  assert.equal(chaseable('not_shipped', order({ flexship_status: 'Pending' }), 'DO-2'), true)
+  assert.equal(fulfilledOutsideFlexship({ ...ful, shopify_cancelled: true }, null), false, 'cancelled is its own thing')
+  // A superseded message never counts as history: its orders are due again.
+  const ev = [{ order_tracking_id: 'o1', at: '2026-12-18T10:18:00Z', body: 'Flexship chase [Shopify → Flexship] draft · c-old' }]
+  assert.equal(readHistory(ev).get('o1')?.get('Shopify → Flexship')?.times, 1)
+  assert.equal(readHistory(ev, new Set(['c-old'])).get('o1'), undefined)
+  assert.equal(readHistory(ev, new Set(['c-other'])).get('o1')?.get('Shopify → Flexship')?.times, 1)
+  assert.equal(isSuperseded('Superseded: #26476 fulfilled in Shopify'), true)
+  assert.equal(isSuperseded('WhatsApp is not connected'), false)
+  assert.equal(isSuperseded(null), false)
 })
 
 test('Shopify: only paid web orders', () => {
