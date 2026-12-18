@@ -766,6 +766,27 @@ emails and WhatsApp to Flexship are later steps.
   - No row = "not in Flexship yet" (not an error). If a search returns several
     rows, the one showing the exact `#<no>` is used, else the only one that is not
     Cancelled; otherwise that one order is skipped with a reason.
+- **J&T tracking page** (`orderTrackingSearch&inline=1`). It has **no table**:
+  each scan is a nested `<div class="tracking-item">` inside
+  `#tracking > .tracking-list`, **newest first**. In each item, `.date` holds the
+  date with the time in a `<span>` (Malaysia time), and `.content` holds the
+  Chinese scan label followed by a `<span>` with the place (`, CHERAS, `; the
+  commas and spaces are trimmed). Scans are stored oldest first.
+  - The kind comes from the Chinese label only (快件揽收 picked up, 发件扫描
+    departed, 到件扫描 arrived, 出仓扫描 out for delivery, 快件签收 delivered,
+    问题件扫描 problem). The class `outfordelivery` on the newest item is only a
+    CSS marker for the top row and is **not** read as out for delivery.
+  - A tracking list with no items = no scans yet (fine, not an error). Older
+    shapes (a table with a date column, or simple list rows) are still read as
+    fallbacks.
+  - **One bad tracking page never stops the run.** An unreadable page or an HTTP
+    error on one parcel's page is recorded (`flexship_error` names the order,
+    e.g. `#27803 tracking page: …`; `summary.flexship.trackingFailed` counts
+    them; `flexship_ok` false, so cases stay on hold for that run). The order
+    keeps what the Delivery Order page said and its last good scans, and the run
+    reads the other orders. Only a sign-in bounce (session lost), Flexship being
+    unreachable, or the run running out of time stops it. The cron log line shows
+    `trackingFailed=N`.
 - **Parsing and failures.**
   - All page parsing is in `lib/flexship/parse.ts`, with fixtures in
     `lib/flexship/fixtures/`.

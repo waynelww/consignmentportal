@@ -205,8 +205,46 @@ test('error log', () => {
   assert.match(r.data.rows.find((x) => x.referenceNo === '27805')!.reason, /Product not found/)
 })
 
-test('tracking pages', () => {
+test('tracking pages: real J&T shape (nested tracking-item divs, newest first)', () => {
   const r = parseTracking(fx('tracking.html'))
+  assert.ok(r.ok, r.ok ? '' : r.reason)
+  if (!r.ok) return
+  assert.equal(r.data.scans.length, 5)
+  assert.equal(r.data.unrecognised, 0)
+  assert.deepEqual(r.data.scans.map((s) => s.label), ['快件揽收', '发件扫描', '到件扫描', '出仓扫描', '快件签收'], 'oldest first after sorting')
+  assert.deepEqual(r.data.scans.map((s) => s.kind), ['picked_up', 'departed', 'arrived', 'out_for_delivery', 'delivered'])
+  const pick = r.data.scans.find((s) => s.kind === 'picked_up')!
+  assert.equal(pick.at, '2026-12-13T11:10:00.000Z', 'date + the time inside its span, Malaysia time')
+  assert.equal(pick.place, 'SHAH ALAM GATEWAY', 'commas and spaces trimmed from the span')
+  assert.equal(r.data.scans.at(-1)!.kind, 'delivered')
+  assert.equal(r.data.scans.at(-1)!.at, '2026-12-14T07:22:45.000Z')
+
+  // The live 18 Dec page: newest item has class "outfordelivery" but the scan is an arrival.
+  const t = parseTracking(fx('tracking-transit.html'))
+  assert.ok(t.ok, t.ok ? '' : t.reason)
+  if (!t.ok) return
+  assert.equal(t.data.scans.length, 2)
+  assert.deepEqual(t.data.scans.map((s) => [s.at, s.label, s.place]), [
+    ['2026-12-17T09:31:48.000Z', '快件揽收', 'PETALING'],
+    ['2026-12-18T01:00:43.000Z', '到件扫描', 'CHERAS'],
+  ])
+  assert.equal(t.data.scans[0].kind, 'picked_up')
+  assert.notEqual(t.data.scans[1].kind, 'out_for_delivery', 'the outfordelivery CSS class is not a scan')
+  assert.equal(t.data.scans[1].kind, 'arrived', 'kind comes from the Chinese label')
+
+  // A tracking list with no items = no scans yet, not an error.
+  const empty = parseTracking(fx('tracking-empty-list.html'))
+  assert.ok(empty.ok && empty.data.scans.length === 0, 'empty tracking list is ok, no scans')
+
+  // An item with no place span and an unknown label still reads.
+  const odd = parseTracking('<div id="tracking"><div class="tracking-list"><div class="tracking-item"><div class="date">2026-12-18 <span>10:00</span></div><div class="content">Something new</div></div></div></div>')
+  assert.ok(odd.ok && odd.data.scans.length === 1 && odd.data.scans[0].place === null && odd.data.scans[0].kind === null && odd.data.unrecognised === 1)
+  // Items without any readable date are an error (page changed), not silently empty.
+  assert.equal(parseTracking('<div class="tracking-list"><div class="tracking-item"><div class="date">soon</div><div class="content">快件揽收</div></div></div>').ok, false)
+})
+
+test('tracking pages: table and list fallbacks', () => {
+  const r = parseTracking(fx('tracking-table.html'))
   assert.ok(r.ok)
   if (!r.ok) return
   assert.equal(r.data.scans.length, 5)
@@ -463,6 +501,23 @@ async function clientTests() {
     const l = await log()
     assert.deepEqual(l.filter((x) => x.method !== 'GET').map((x) => x.route), ['account/login/getForm'], 'only the sign-in POST')
     assert.deepEqual(l.filter((x) => x.route === 'account/order').map((x) => x.ref), ['#27803', '#27899'], 'searched WITH "#"')
+    passed++
+
+    // J&T tracking pages: the real nested-div page reads; one parcel's HTTP 500 or unreadable
+    // page is that parcel's problem (perOrder), so the run can read on.
+    await fetch('http://127.0.0.1:8556/tracking', { method: 'POST', body: JSON.stringify({ '630000000004': 'http500', '630000000005': 'tracking-changed.html', '630000000007': 'tracking-empty-list.html' }) })
+    const tc = client()
+    await tc.signIn()
+    const good = await tc.readTracking('630000000003')
+    assert.ok(good.ok && good.data.scans.length === 5 && good.data.scans.at(-1)!.kind === 'delivered', JSON.stringify(good).slice(0, 200))
+    const h500 = await tc.readTracking('630000000004')
+    assert.deepEqual(h500, { ok: false, reason: 'tracking page: Flexship answered HTTP 500', perOrder: true })
+    const bad = await tc.readTracking('630000000005')
+    assert.ok(!bad.ok && bad.perOrder === true && /no scan rows/.test(bad.reason), JSON.stringify(bad))
+    const emptyList = await tc.readTracking('630000000007')
+    assert.deepEqual(emptyList, { ok: true, data: { scans: [], unrecognised: 0 } })
+    await tc.signOut()
+    await fetch('http://127.0.0.1:8556/tracking', { method: 'POST', body: '{}' })
     passed++
 
     // A sign-in that "works" but bounces back to the sign-in page is caught.

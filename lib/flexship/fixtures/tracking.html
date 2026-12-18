@@ -1,14 +1,27 @@
 <!DOCTYPE html>
-<html><body>
-<h3>Tracking No: 630000000003</h3>
-<table class="table">
-  <thead><tr><th>Time</th><th>Status</th><th>Location</th></tr></thead>
-  <tbody>
-    <tr><td>2026-12-13 19:10:00</td><td>快件揽收</td><td>Shah Alam Gateway</td></tr>
-    <tr><td>2026-12-13 23:40:12</td><td>发件扫描</td><td>Shah Alam Gateway</td></tr>
-    <tr><td>2026-12-14 06:12:30</td><td>到件扫描</td><td>Ipoh DC</td></tr>
-    <tr><td>2026-12-14 09:01:00</td><td>出仓扫描</td><td>Ipoh DC</td></tr>
-    <tr><td>2026-12-14 15:22:45</td><td>快件签收</td><td>Ipoh DC</td></tr>
-  </tbody>
-</table>
+<html><head><title>Order Tracking</title></head><body>
+<!-- Real shape of route=information/order_tracking/orderTrackingSearch&inline=1 (J&T via Flexship).
+     No table: each scan is a nested div, newest first. "outfordelivery" on the newest item is only a CSS marker. -->
+<div id="tracking"><div class="tracking-list">
+  <div class="tracking-item outfordelivery">
+    <div class="date"> 2026-12-14 <span>15:22:45</span> </div>
+    <div class="content"> 快件签收 <span>, IPOH DC, </span> </div>
+  </div>
+  <div class="tracking-item ">
+    <div class="date"> 2026-12-14 <span>09:01:00</span> </div>
+    <div class="content"> 出仓扫描 <span>, IPOH DC, </span> </div>
+  </div>
+  <div class="tracking-item ">
+    <div class="date"> 2026-12-14 <span>06:12:30</span> </div>
+    <div class="content"> 到件扫描 <span>, IPOH DC, </span> </div>
+  </div>
+  <div class="tracking-item ">
+    <div class="date"> 2026-12-13 <span>23:40:12</span> </div>
+    <div class="content"> 发件扫描 <span>, SHAH ALAM GATEWAY, </span> </div>
+  </div>
+  <div class="tracking-item ">
+    <div class="date"> 2026-12-13 <span>19:10:00</span> </div>
+    <div class="content"> 快件揽收 <span>, SHAH ALAM GATEWAY, </span> </div>
+  </div>
+</div></div>
 </body></html>

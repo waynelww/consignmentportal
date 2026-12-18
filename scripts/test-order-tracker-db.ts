@@ -293,6 +293,48 @@ async function main() {
     assert.equal(s.flexship.ordersRead, s.flexship.due)
   })
 
+  await step('one bad J&T tracking page never stops the run: recorded, the others are read', async () => {
+    await db.from('order_tracking').update({ flexship_read_at: '2026-12-01T00:00:00Z' }).not('id', 'is', null)
+    const keep = overrides
+    overrides = { ...overrides, '27802': { status: 'Stock Out', statusText: 'Stock Out', trackingNo: '630000000002', stockOutDate: '2026-12-15T03:00:00.000Z' } }
+    trackingHtml['630000000002'] = fx('tracking-changed.html') // a page with no scans we can read
+    const before4 = await orderBy('#27804')
+    const s = await run('refresh', '2026-12-16T07:30:00Z')
+    assert.equal(s.flexship.ok, false, 'recorded as a Flexship error (cases held)')
+    assert.match(s.flexship.error ?? '', /#27802 tracking page: no scan rows/)
+    assert.equal(s.flexship.trackingFailed, 1)
+    assert.equal(s.flexship.ordersRead, s.flexship.due, 'every due order read')
+    const o2 = await orderBy('#27802')
+    assert.equal(o2.flexship_status, 'Stock Out', 'order-list data kept for the order with the bad page')
+    assert.equal(o2.tracking_no, '630000000002')
+    const o4 = await orderBy('#27804')
+    assert.ok((o4.flexship_read_at ?? '') > (before4.flexship_read_at ?? ''), '#27804 (after it) read too')
+    const { data: last } = await db.from('order_tracker_runs').select('flexship_ok, flexship_error, summary').eq('kind', 'refresh').order('started_at', { ascending: false }).limit(1).single()
+    const l = last as { flexship_ok: boolean; flexship_error: string; summary: { flexship: { trackingFailed?: number } } }
+    assert.equal(l.flexship_ok, false)
+    assert.match(l.flexship_error, /#27802 tracking page/)
+    assert.equal(l.summary.flexship.trackingFailed, 1)
+
+    // The real page shape reads fine: the run is clean again.
+    trackingHtml['630000000002'] = fx('tracking-transit.html')
+    await db.from('order_tracking').update({ flexship_read_at: '2026-12-01T00:00:00Z' }).not('id', 'is', null)
+    const ok = await run('refresh', '2026-12-16T07:40:00Z')
+    assert.equal(ok.flexship.ok, true, ok.flexship.error)
+    assert.equal(ok.flexship.trackingFailed, undefined)
+    const o2b = await orderBy('#27802')
+    assert.ok(o2b.picked_up_at, 'picked up from the real-shape page')
+    assert.equal(o2b.last_scan_place, 'CHERAS')
+
+    // Not the parcel's page (signed out): saved what it had, then stopped.
+    await db.from('order_tracking').update({ flexship_read_at: '2026-12-01T00:00:00Z' }).not('id', 'is', null)
+    const lost = await run('refresh', '2026-12-16T07:50:00Z', { flexship: () => { const f = reader(); f.readTracking = async () => ({ ok: false, reason: 'tracking page: went to sign-in (session lost)' }); return f } })
+    assert.equal(lost.flexship.ok, false)
+    assert.match(lost.flexship.error ?? '', /session lost/)
+    assert.ok(lost.flexship.ordersRead < (lost.flexship.due ?? 0), 'stopped after the session was lost')
+    overrides = keep
+    delete trackingHtml['630000000002']
+  })
+
   await step('out of time: Flexship reads stop cleanly (flexship_ok true, fewer orders read, no error)', async () => {
     await db.from('order_tracking').update({ flexship_read_at: '2026-12-01T00:00:00Z' }).not('id', 'is', null)
     const casesBefore = await count('cases')

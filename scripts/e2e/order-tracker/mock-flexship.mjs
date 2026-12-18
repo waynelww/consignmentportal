@@ -5,6 +5,8 @@
 //   :8556  control: POST /mode {"mode":"ok"|"changed"|"captcha"|"bounce"}, GET /log, POST /clearlog,
 //          POST /slow {"method":"GET","route":"account/order","ms":1500,"times":1} (answer late, like
 //          the real portal on a bad day; times -1 = always; {} clears)
+//          POST /shipped {"#27802":"630000000002"} (those orders show Stock Out with that J&T no; {} clears)
+//          POST /tracking {"630000000002":"tracking-changed.html"|"http500"} (a parcel's tracking page; {} clears)
 // Shaped like the real portal (18 Dec 2026): route=account/login is only a Merchant / Supplier /
 // Dropshipper chooser; the merchant form is at account/login/getForm&type=1&merchant=1 (email,
 // password, hidden code + redirect, action="" → posts to the same address). The Delivery Order
@@ -45,10 +47,26 @@ function orderList(ref) {
   if (!keep.length) return fx('order-list-none.html')
   let out = html
   for (const r of rows) if (!keep.includes(r)) out = out.replace(r, '')
+  const awb = shipped[ref]
+  if (awb) {
+    // Plain text-left cells: AWB is the 1st, the status the 6th. Show the order as handed to J&T.
+    for (const r of keep) {
+      let i = 0
+      const moved = r.replace(/(<td class="text-left">)([^<]*)(<\/td>)/g, (m, a, v, b) => {
+        i++
+        if (i === 1) return a + awb + b
+        if (i === 6) return a + 'Stock Out' + b
+        return m
+      })
+      out = out.replace(r, moved)
+    }
+  }
   return out
 }
 
-const TRACKING = { '630000000003': 'tracking.html' }
+const TRACKING_DEFAULT = { '630000000003': 'tracking.html' }
+let TRACKING = { ...TRACKING_DEFAULT }
+let shipped = {}
 
 const portal = http.createServer((req, res) => {
   let body = ''
@@ -95,6 +113,7 @@ function handle(req, res, url, route, body) {
     }
     if (route.startsWith('information/order_tracking')) {
       const no = url.searchParams.get('order_tracking_search') ?? ''
+      if (TRACKING[no] === 'http500') return send(res, 500, 'Internal Server Error')
       return send(res, 200, fx(TRACKING[no] ?? 'tracking-none.html'))
     }
     if (!signedIn) return send(res, 302, '', { location: '/index.php?route=account/login' })
@@ -113,6 +132,8 @@ const control = http.createServer((req, res) => {
     res.setHeader('content-type', 'application/json')
     if (req.url === '/mode') { mode = JSON.parse(body || '{}').mode ?? 'ok'; return res.end(JSON.stringify({ mode })) }
     if (req.url === '/slow') { const b = JSON.parse(body || '{}'); slow = b.ms ? { times: 1, ...b } : null; return res.end(JSON.stringify({ slow })) }
+    if (req.url === '/shipped') { shipped = JSON.parse(body || '{}'); return res.end(JSON.stringify({ shipped })) }
+    if (req.url === '/tracking') { TRACKING = { ...TRACKING_DEFAULT, ...JSON.parse(body || '{}') }; return res.end(JSON.stringify({ tracking: TRACKING })) }
     if (req.url === '/log') return res.end(JSON.stringify({ log }))
     if (req.url === '/clearlog') { const l = log.splice(0); return res.end(JSON.stringify({ log: l })) }
     res.statusCode = 404
