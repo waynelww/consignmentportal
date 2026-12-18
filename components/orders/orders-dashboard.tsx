@@ -319,8 +319,11 @@ export function OrdersDashboard() {
       const s = body.summary
       const parts = [`${s.shopify.tracked} from Shopify`]
       if (s.flexship.connected) parts.push(`${s.flexship.ordersRead} read from Flexship`)
-      parts.push(`${s.recompute.casesOpened} case(s) opened, ${s.recompute.casesAutoResolved} closed`)
+      parts.push(s.recompute.casesHeld && s.flexship.connected
+        ? 'cases on hold until Flexship reads work'
+        : `${s.recompute.casesOpened} case(s) opened, ${s.recompute.casesAutoResolved} closed`)
       if (s.shopify.error) toast.error(`Shopify: ${s.shopify.error}`)
+      else if (s.recompute.error) toast.error(`Update failed: ${s.recompute.error}`)
       else toast.success(`Refreshed: ${parts.join(' · ')}`)
     }
     load()

@@ -36,7 +36,7 @@ export interface SyncSummary {
   runId: string | null
   shopify: { read: boolean; pages: number; tracked: number; skipped: Record<string, number>; ended: number; error?: string }
   flexship: { connected: boolean; ok: boolean; ordersRead: number; requests: number; refused: number; error?: string }
-  recompute: { orders: number; stageChanges: number; casesOpened: number; casesAutoResolved: number; alerts: number }
+  recompute: { orders: number; stageChanges: number; casesOpened: number; casesAutoResolved: number; alerts: number; casesHeld?: boolean; error?: string }
 }
 
 const FINISHED: string[] = ['done', 'cancelled']
@@ -209,7 +209,11 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
       const shipped = o.tracking_no && flexshipRank(o.flexship_status) >= flexshipRank('Stock Out')
       if (!shipped) {
         const found = await reader.findOrder(ref)
-        if (!found.ok) { errors.push(found.reason); break } // layout changed: stop, keep last good data
+        if (!found.ok) {
+          errors.push(found.reason)
+          if (found.perOrder) continue // only this order is unclear: skip it, keep its last good data
+          break // page not as expected: stop, keep last good data
+        }
         const a = applyFlexshipRow(o, found.data, now)
         if (a.error) { errors.push(a.error); continue }
         patch = a.patch
@@ -235,6 +239,10 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
       await insertEvents(db, events)
       s.ordersRead++
     }
+  } catch (e) {
+    // A Flexship request that failed outright (HTTP error, timeout, signed out): a Flexship error,
+    // filed under flexship, never under Shopify. The last good data is kept.
+    errors.push(e instanceof Error ? e.message : String(e))
   } finally {
     await reader.signOut()
     s.requests = reader.requests
@@ -280,7 +288,14 @@ async function openCase(db: Db, o: OrderRow, type: TrackerCaseType, summary: str
   return res.data
 }
 
-export async function recomputeOrders(db: Db, now: Date, t: Targets, s: SyncSummary['recompute'], onlyIds?: string[]) {
+/**
+ * holdCases: Flexship was not read cleanly this run (not connected, sign-in failed, a page not as
+ * expected). Then no case opens and none auto-resolves (the facts may be stale, so a "not
+ * shipped" style case would be a false alarm); stages and due times are still updated. Cases of
+ * cancelled orders still close.
+ */
+export async function recomputeOrders(db: Db, now: Date, t: Targets, s: SyncSummary['recompute'], onlyIds?: string[], opts: { holdCases?: boolean } = {}) {
+  if (opts.holdCases) s.casesHeld = true
   // Unfinished orders, plus any order that still has an open case.
   const { data: openCases } = await db.from('cases').select('*').in('status', OPEN_CASE_STATUSES).not('order_tracking_id', 'is', null)
   const casesByOrder = new Map<string, CaseRow[]>()
@@ -333,7 +348,8 @@ export async function recomputeOrders(db: Db, now: Date, t: Targets, s: SyncSumm
 
     const expected = expectedCases(o, now, t)
     const open = casesByOrder.get(o.id) ?? []
-    for (const e of expected) {
+    const hold = !!opts.holdCases && !o.shopify_cancelled
+    for (const e of hold ? [] : expected) {
       if (open.some((c) => c.type === e.type)) continue
       const resolvedByPerson = (personResolved.get(o.id) ?? []).filter((c) => c.type === e.type)
       const suppressed = resolvedByPerson.some((c) =>
@@ -353,7 +369,7 @@ export async function recomputeOrders(db: Db, now: Date, t: Targets, s: SyncSumm
         if (ok) s.alerts++
       }
     }
-    for (const c of open) {
+    for (const c of hold ? [] : open) {
       if (c.source !== 'tracker' || !(TRACKER_CASE_TYPES as readonly string[]).includes(c.type)) continue
       if (expected.some((e) => e.type === c.type)) continue
       const body = `Order moved on: ${STAGE_LABELS[stage]}`
@@ -397,6 +413,7 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
   summary.runId = (run as { id: string } | null)?.id ?? null
 
   let ok = true
+  let phase: 'shopify' | 'flexship' | 'recompute' = 'shopify'
   try {
     const fetchPage = deps.fetchShopifyPage === undefined ? (shopifyConfigured() ? fetchShopifyPage : null) : deps.fetchShopifyPage
     if (fetchPage) {
@@ -411,6 +428,7 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
     }
 
     const makeReader = deps.flexship === undefined ? (flexshipConfigured() ? () => new FlexshipClient() : null) : deps.flexship
+    phase = 'flexship'
     if (makeReader) {
       summary.flexship.connected = true
       await flexshipPass(db, makeReader(), now, started + budget - 10_000, kind === 'refresh' ? 2 * 60_000 : 25 * 60_000, summary.flexship)
@@ -419,12 +437,20 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
       summary.flexship.ok = false
     }
 
+    phase = 'recompute'
     const targets = await loadTargets(db)
-    await recomputeOrders(db, clock(), targets, summary.recompute)
+    // Never open "not shipped" style cases while Flexship reads are failing (or not connected).
+    await recomputeOrders(db, clock(), targets, summary.recompute, undefined, { holdCases: !summary.flexship.ok })
   } catch (e) {
     ok = false
-    console.error('[order-tracker] run failed:', e instanceof Error ? e.message : e)
-    summary.shopify.error ??= redactSecrets(e instanceof Error ? e.message : String(e))
+    const msg = redactSecrets(e instanceof Error ? e.message : String(e))
+    console.error(`[order-tracker] run failed (${phase}):`, msg)
+    // File the error under the part that failed.
+    if (phase === 'flexship') {
+      summary.flexship.ok = false
+      summary.flexship.error ??= msg
+    } else if (phase === 'recompute') summary.recompute.error = msg
+    else summary.shopify.error ??= msg
   } finally {
     if (summary.runId) {
       await db.from('order_tracker_runs').update({

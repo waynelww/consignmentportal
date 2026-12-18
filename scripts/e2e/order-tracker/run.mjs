@@ -379,6 +379,14 @@ async function adminFlow(browser, cookies, vp, phone) {
         ok(/Sign in/.test(text) && /Order list/.test(text) && /Sign out/.test(text), text.slice(0, 200))
         ok(!/Test Buyer|example\.test|60120/.test(text), 'customer detail shown')
         ok(!text.includes(FLEX_PASS) && !text.includes(FLEX_USER), 'credential shown')
+        const [tr] = await rest('order_tracker_runs?select=summary&kind=eq.flexship_test&order=started_at.desc&limit=1')
+        const snap = tr?.summary?.snapshot
+        ok(snap && snap.route === 'account/order' && snap.tables.some((t) => t.headers.includes('Shipping Note') && t.headers.includes('Order Status')), `snapshot: ${JSON.stringify(snap ?? null).slice(0, 160)}`)
+        ok(snap.links.includes('/index.php?route=account/order/info&order_id=N'), `links: ${snap.links.join(' ').slice(0, 160)}`)
+        const all = JSON.stringify(tr.summary)
+        ok(!/Test Buyer|example\.test|90001|630000000003/.test(all), 'customer text or a number in the snapshot')
+        ok(!all.includes(FLEX_PASS) && !all.includes(FLEX_USER), 'credential in the snapshot')
+        ok(tr.summary.sign_in?.signed_in === true, JSON.stringify(tr.summary.sign_in))
         await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click()
       })
     }
@@ -511,6 +519,19 @@ async function failureFlow(browser, cookies) {
       await toast(page, /Refreshed/, 90_000)
       await tid(page, 'flexship-banner').filter({ hasText: /captcha/i }).waitFor()
     })
+    await check(S, 'sign-in that silently bounces back to the sign-in page is caught; no cases opened or closed', async () => {
+      await flexMode('bounce')
+      const countCases = async () => (await rest('cases?select=id,status')).map((c) => `${c.id}:${c.status}`).sort().join()
+      const before = await countCases()
+      await rest('order_tracking?order_name=eq.%2327802', { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
+      await clickRefresh(page)
+      await toast(page, /Refreshed/, 90_000)
+      await tid(page, 'flexship-banner').filter({ hasText: /sign-in refused or not kept/i }).waitFor()
+      const runs = await rest('order_tracker_runs?select=flexship_ok,flexship_error,summary&kind=eq.refresh&order=started_at.desc&limit=1')
+      ok(runs[0]?.flexship_ok === false, `flexship_ok ${runs[0]?.flexship_ok}`)
+      ok(/not kept/.test(runs[0]?.summary?.flexship?.error ?? '') && !runs[0]?.summary?.shopify?.error, JSON.stringify(runs[0]?.summary ?? {}).slice(0, 200))
+      ok((await countCases()) === before, 'cases changed while Flexship sign-in failed')
+    })
     await check(S, 'back to normal: banner goes away', async () => {
       await flexMode('ok')
       await clickRefresh(page)
@@ -620,11 +641,15 @@ async function apiChecks(cookies, appLog) {
   await check(S, 'read-only: Flexship got only sign-in, searches, page opens and sign-out', async () => {
     const log = await flexLog()
     const posts = log.filter((l) => l.method !== 'GET')
-    ok(posts.every((l) => l.route === 'account/login'), `other POSTs: ${JSON.stringify(posts.filter((l) => l.route !== 'account/login'))}`)
-    const allowed = new Set(['account/login', 'account/logout', 'common/home', 'sale/order', 'marketplace/error_log', 'information/order_tracking/orderTrackingSearch'])
+    // account/login (the chooser) is only reached as a GET, by the redirect after sign-out.
+    ok(log.filter((l) => l.route === 'account/login').every((l) => l.method === 'GET'), 'non-GET to account/login')
+    ok(posts.every((l) => l.route === 'account/login/getForm'), `other POSTs: ${JSON.stringify(posts.filter((l) => l.route !== 'account/login/getForm'))}`)
+    const allowed = new Set(['account/login', 'account/login/getForm', 'account/account', 'account/logout', 'account/order', 'account/marketplace_order_error_log', 'information/order_tracking/orderTrackingSearch'])
     const other = [...new Set(log.map((l) => l.route))].filter((r) => !allowed.has(r))
     ok(!other.length, `other pages: ${other.join(',')}`)
     ok(log.every((l) => /read-only/.test(l.ua)), 'user agent')
+    const searches = log.filter((l) => l.route === 'account/order')
+    ok(searches.length > 0 && searches.every((l) => /^#\d+$/.test(l.ref ?? '')), `order searches without "#": ${JSON.stringify(searches.filter((l) => !/^#\d+$/.test(l.ref ?? '')).slice(0, 3))}`)
     return `${log.length} requests, ${posts.length} sign-ins`
   })
   await check(S, 'read-only: Shopify got no mutation', async () => {

@@ -13,7 +13,8 @@ import { canonicalFlexshipStatus } from '@/lib/orders/stages'
 import { mytDateTextToIso, mytTextToIso } from '@/lib/orders/time'
 import type { EventKind } from '@/lib/orders/types'
 
-export type Parsed<T> = { ok: true; data: T } | { ok: false; reason: string }
+/** perOrder: the problem is with this one order only (the run goes on); otherwise the page is not as expected (the run stops). */
+export type Parsed<T> = { ok: true; data: T } | { ok: false; reason: string; perOrder?: boolean }
 
 // ── Tiny HTML helpers (no DOM library in this project) ──────────────────────────────────────
 
@@ -120,7 +121,7 @@ export function parseLoginPage(html: string): Parsed<LoginForm> {
     const type = (attr(tag, 'type') ?? 'text').toLowerCase()
     if (type === 'hidden') hidden[name] = attr(tag, 'value') ?? ''
     else if (type === 'password' && !passwordField) passwordField = name
-    else if (['text', 'email', 'tel'].includes(type) && !usernameField) usernameField = name
+    else if (['text', 'email', 'tel'].includes(type) && (!usernameField || /^(email|username|login)$/i.test(name))) usernameField = name
   }
   if (!usernameField || !passwordField) return { ok: false, reason: 'sign-in page: username or password box not found' }
   return { ok: true, data: { action: attr(openTag, 'action'), method: (attr(openTag, 'method') ?? 'post').toLowerCase(), usernameField, passwordField, hidden } }
@@ -138,121 +139,286 @@ export function signInResult(html: string): SignInState {
   return 'unknown'
 }
 
-/** Absolute address of the first link whose text matches `re` (menu discovery after sign-in). */
-export function findLink(html: string, re: RegExp, base: string): string | null {
-  for (const m of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
-    const href = attr(`<a ${m[1]}>`, 'href')
-    if (!href || href.startsWith('#') || /^javascript:/i.test(href)) continue
-    if (re.test(textOf(m[2]))) return new URL(href, base + '/').toString()
-  }
-  return null
-}
-
-// ── Order list ──────────────────────────────────────────────────────────────────────────────
+// ── Delivery Order page (route=account/order) ───────────────────────────────────────────────
+//
+// Real headers (18 Dec 2026): Delivery Order ID | Shipping Note | Date Added | Shipping Deadline |
+// Recipient | Delivery Method | Total(RM) | Order Status | Action. Columns are found by their
+// header text, never by position. The table has no Reference No column: we load the page already
+// filtered by reference no (see orderSearchPath), so its rows belong to that order. The tracking
+// number is in Shipping Note when there is one. Recipient is never read.
 
 export interface FlexshipOrderRow {
-  referenceNo: string
-  status: string | null       // canonical status, or null when the text is not a known status
+  referenceNo: string          // the Shopify order number we searched for (no #)
+  deliveryOrderId: string | null
+  status: string | null        // canonical status, or null when the text is not a known status
   statusText: string
   trackingNo: string | null
-  courier: string | null
-  dateAdded: string | null    // ISO
-  stockOutDate: string | null // ISO
-  deliveredDate: string | null // ISO
+  courier: string | null       // Delivery Method
+  dateAdded: string | null     // ISO
+  stockOutDate: string | null  // ISO (not on the Delivery Order page: null)
+  deliveredDate: string | null // ISO (not on the Delivery Order page: null)
   marketplace: string | null
 }
 
+export interface DeliveryOrderRow {
+  deliveryOrderId: string | null
+  statusText: string
+  shippingNote: string
+  deliveryMethod: string | null
+  dateAdded: string | null
+  /** The row's raw HTML (to match the exact "#<no>" when several rows come back). Never stored. */
+  html: string
+}
+
 export interface OrderListResult {
-  rows: FlexshipOrderRow[]
+  rows: DeliveryOrderRow[]
   columnsFound: string[]
   /** "No results" shown (an empty search), as opposed to a page we could not read. */
   empty: boolean
 }
 
-const ORDER_COLUMNS = {
-  referenceNo: /reference/i,
-  status: /^(order\s*)?status$/i,
-}
-const ORDER_OPTIONAL = {
-  trackingNo: /tracking|awb|airway|consignment/i,
-  courier: /courier|logistic|shipping (provider|method|company)/i,
-  dateAdded: /date\s*added|created/i,
-  stockOutDate: /stock\s*-?\s*out/i,
-  deliveredDate: /deliver/i,
-  marketplace: /marketplace|platform|channel|store/i,
+const norm = (h: string) => h.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+/** Header names, normalised (lowercase, letters and digits only). */
+export const DELIVERY_ORDER_COLUMNS = {
+  required: {
+    deliveryOrderId: ['deliveryorderid', 'deliveryorderno', 'deliveryorder'],
+    shippingNote: ['shippingnote', 'shippingnotes'],
+    orderStatus: ['orderstatus', 'status'],
+  },
+  optional: {
+    dateAdded: ['dateadded'],
+    deliveryMethod: ['deliverymethod'],
+    shippingDeadline: ['shippingdeadline'],
+  },
+} as const
+const COLUMN_LABEL: Record<string, string> = {
+  deliveryOrderId: 'Delivery Order ID', shippingNote: 'Shipping Note', orderStatus: 'Order Status',
 }
 const EMPTY_RE = /no (results|records?|orders?|data)( found)?|tiada rekod/i
 
 function isoOrNull(text: string | undefined): string | null {
   const t = (text ?? '').trim()
   if (!t || t === '-') return null
+  const dmy = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}:\d{2}(?::\d{2})?)$/) // DD/MM/YYYY HH:MM
+  if (dmy) return mytTextToIso(`${dmy[3]}-${dmy[2]}-${dmy[1]} ${dmy[4]}`)
   return mytDateTextToIso(t) ?? mytTextToIso(t)
 }
 
-export function parseOrderList(html: string): Parsed<OrderListResult> {
-  const tables = extractTables(html)
-  const found = findTable(tables, ORDER_COLUMNS, ORDER_OPTIONAL)
-  if (!found) {
-    return { ok: false, reason: `order list: no table with "Reference No" and "Status" columns (saw ${headerList(tables)})` }
+interface RawCell { text: string; html: string; cls: string }
+interface RawTable { cls: string; id: string; headers: RawCell[]; rows: { cls: string; html: string; cells: RawCell[] }[] }
+
+/** Like extractTables, but keeps each cell's HTML and class (for row matching and the snapshot). */
+export function extractRawTables(html: string): RawTable[] {
+  const out: RawTable[] = []
+  for (const tm of html.matchAll(/<table\b([^>]*)>([\s\S]*?)<\/table>/gi)) {
+    const open = `<table ${tm[1]}>`
+    const t: RawTable = { cls: attr(open, 'class') ?? '', id: attr(open, 'id') ?? '', headers: [], rows: [] }
+    for (const rm of tm[2].matchAll(/<tr\b([^>]*)>([\s\S]*?)<\/tr>/gi)) {
+      const cell = (m: RegExpMatchArray): RawCell => ({ text: textOf(m[2]), html: m[2], cls: attr(`<x ${m[1]}>`, 'class') ?? '' })
+      const ths = [...rm[2].matchAll(/<th\b([^>]*)>([\s\S]*?)<\/th>/gi)].map(cell)
+      const tds = [...rm[2].matchAll(/<td\b([^>]*)>([\s\S]*?)<\/td>/gi)].map(cell)
+      if (ths.length && !tds.length && !t.headers.length) t.headers = ths
+      else if (tds.length) t.rows.push({ cls: attr(`<tr ${rm[1]}>`, 'class') ?? '', html: rm[0], cells: tds })
+    }
+    // OpenCart-style tables put the headings in <td> cells of the first (thead) row.
+    if (!t.headers.length && t.rows.length) t.headers = t.rows.shift()!.cells
+    out.push(t)
   }
-  const { table, col } = found
-  const cell = (r: string[], k: string) => (col[k] !== undefined ? (r[col[k]!] ?? '').trim() : '')
-  const rows: FlexshipOrderRow[] = []
+  return out
+}
+
+/** The tracking number inside a Shipping Note cell (J&T Malaysia: 12+ digits), or null. */
+export function trackingFromShippingNote(text: string): string | null {
+  const t = text.replace(/\s+/g, ' ').trim()
+  if (!t || /^-+$/.test(t)) return null
+  const digits = t.match(/(?<![A-Za-z0-9])(\d{10,20})(?![A-Za-z0-9])/)
+  if (digits) return digits[1]
+  const code = t.match(/(?<![A-Za-z0-9])([A-Z]{2,4}\d{8,18}[A-Z]{0,2})(?![A-Za-z0-9])/)
+  if (code) return code[1]
+  return null
+}
+
+/**
+ * The Delivery Order table. Fails (never guesses) when the page is the sign-in form, or when a
+ * needed column (Delivery Order ID, Shipping Note, Order Status) is missing.
+ */
+export function parseOrderList(html: string): Parsed<OrderListResult> {
+  if (/type\s*=\s*["']?password/i.test(html)) return { ok: false, reason: 'delivery order page: shows the sign-in form (signed out)' }
+  const tables = extractRawTables(html)
+  const all = { ...DELIVERY_ORDER_COLUMNS.required, ...DELIVERY_ORDER_COLUMNS.optional } as Record<string, readonly string[]>
+  let best: { table: RawTable; col: Record<string, number>; missing: string[] } | null = null
+  for (const table of tables) {
+    const heads = table.headers.length ? table.headers.map((h) => norm(h.text)) : []
+    if (!heads.length) continue
+    const col: Record<string, number> = {}
+    for (const [k, names] of Object.entries(all)) {
+      const i = heads.findIndex((h, idx) => names.includes(h) && !Object.values(col).includes(idx))
+      if (i >= 0) col[k] = i
+    }
+    const missing = Object.keys(DELIVERY_ORDER_COLUMNS.required).filter((k) => col[k] === undefined)
+    if (!best || missing.length < best.missing.length) best = { table, col, missing }
+    if (!missing.length) break
+  }
+  if (!best || best.missing.length === Object.keys(DELIVERY_ORDER_COLUMNS.required).length) {
+    const seen = tables.map((t) => `[${t.headers.slice(0, 9).map((h) => h.text).join(' | ')}]`).join(' ').slice(0, 200) || 'no tables'
+    return { ok: false, reason: `delivery order page: no table with "Delivery Order ID", "Shipping Note" and "Order Status" columns (saw ${seen})` }
+  }
+  if (best.missing.length) {
+    const heads = best.table.headers.map((h) => h.text).join(' | ').slice(0, 160)
+    return { ok: false, reason: `delivery order page: column ${best.missing.map((k) => `"${COLUMN_LABEL[k]}"`).join(', ')} not found (headers: ${heads})` }
+  }
+  const { table, col } = best
+  const cell = (r: RawCell[], k: string) => (col[k] !== undefined ? (r[col[k]]?.text ?? '').trim() : '')
+  const rows: DeliveryOrderRow[] = []
   let empty = false
   for (const r of table.rows) {
-    if (r.length === 1 && EMPTY_RE.test(r[0])) { empty = true; continue }
-    const ref = cell(r, 'referenceNo').replace(/^#/, '')
-    if (!ref) continue
-    const statusText = cell(r, 'status')
+    if (r.cells.length === 1 && EMPTY_RE.test(r.cells[0].text)) { empty = true; continue }
+    if (r.cells.length < Object.keys(DELIVERY_ORDER_COLUMNS.required).length) continue
+    const statusText = cell(r.cells, 'orderStatus')
+    const id = cell(r.cells, 'deliveryOrderId')
+    if (!id && !statusText) continue
     rows.push({
-      referenceNo: ref,
-      status: canonicalFlexshipStatus(statusText),
+      deliveryOrderId: id || null,
       statusText,
-      trackingNo: cell(r, 'trackingNo').replace(/\s+/g, '') || null,
-      courier: cell(r, 'courier') || null,
-      dateAdded: isoOrNull(cell(r, 'dateAdded')),
-      stockOutDate: isoOrNull(cell(r, 'stockOutDate')),
-      deliveredDate: isoOrNull(cell(r, 'deliveredDate')),
-      marketplace: cell(r, 'marketplace') || null,
+      shippingNote: cell(r.cells, 'shippingNote'),
+      deliveryMethod: cell(r.cells, 'deliveryMethod') || null,
+      dateAdded: isoOrNull(cell(r.cells, 'dateAdded')),
+      html: r.html,
     })
   }
   if (!rows.length && !empty && table.rows.length) {
-    return { ok: false, reason: `order list: ${table.rows.length} row(s) but none with a reference number` }
+    return { ok: false, reason: `delivery order page: ${table.rows.length} row(s) but none readable` }
   }
-  return { ok: true, data: { rows, columnsFound: Object.keys(col), empty: empty || !rows.length } }
+  return { ok: true, data: { rows, columnsFound: Object.keys(col), empty: !rows.length } }
 }
 
-/** The order list's filter form, to search by reference no (the only form field we fill). */
-export interface SearchForm {
-  action: string
-  method: 'get' | 'post'
-  referenceField: string
-  fields: Record<string, string>
+/**
+ * The row for one Shopify order out of a search by its reference no. No row = not in Flexship
+ * yet (null, not an error). Several rows: the one whose HTML shows the exact "#<no>", else the
+ * only one that is not Cancelled; otherwise the order is skipped with a reason (never guessed).
+ */
+export function pickOrderRow(rows: DeliveryOrderRow[], orderNo: string): Parsed<FlexshipOrderRow | null> {
+  const ref = orderNo.replace(/^#/, '')
+  if (!rows.length) return { ok: true, data: null }
+  let pick: DeliveryOrderRow | undefined
+  if (rows.length === 1) pick = rows[0]
+  else {
+    const exact = new RegExp(`(#|%23)${ref}(?!\\d)`)
+    const named = rows.filter((r) => exact.test(r.html))
+    const pool = named.length ? named : rows
+    const live = pool.filter((r) => canonicalFlexshipStatus(r.statusText) !== 'Cancelled')
+    if (pool.length === 1) pick = pool[0]
+    else if (live.length === 1) pick = live[0]
+    else if (!live.length) pick = pool[0]
+  }
+  if (!pick) return { ok: false, perOrder: true, reason: `delivery order page: ${rows.length} delivery orders for #${ref}, cannot tell which` }
+  return {
+    ok: true,
+    data: {
+      referenceNo: ref,
+      deliveryOrderId: pick.deliveryOrderId,
+      status: canonicalFlexshipStatus(pick.statusText),
+      statusText: pick.statusText,
+      trackingNo: trackingFromShippingNote(pick.shippingNote),
+      courier: pick.deliveryMethod,
+      dateAdded: pick.dateAdded,
+      stockOutDate: null,
+      deliveredDate: null,
+      marketplace: null,
+    },
+  }
 }
 
-export function parseOrderSearchForm(html: string, pageUrl: string): Parsed<SearchForm> {
-  for (const fm of html.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/gi)) {
-    const form = fm[0]
-    const openTag = form.match(/<form\b[^>]*>/i)![0]
-    const fields: Record<string, string> = {}
-    let referenceField = ''
-    for (const im of form.matchAll(/<(input|select)\b[^>]*>/gi)) {
-      const tag = im[0]
-      const name = attr(tag, 'name')
-      if (!name) continue
-      const type = (attr(tag, 'type') ?? 'text').toLowerCase()
-      if (['submit', 'button', 'checkbox', 'radio', 'file'].includes(type)) continue
-      if (/reference/i.test(name) || /reference/i.test(attr(tag, 'placeholder') ?? '') || /reference/i.test(attr(tag, 'id') ?? '')) {
-        referenceField ||= name
-      }
-      fields[name] = type === 'hidden' ? attr(tag, 'value') ?? '' : ''
-    }
-    if (referenceField) {
-      const action = new URL(attr(openTag, 'action') || pageUrl, pageUrl).toString()
-      return { ok: true, data: { action, method: (attr(openTag, 'method') ?? 'get').toLowerCase() === 'post' ? 'post' : 'get', referenceField, fields } }
-    }
+// ── Structure snapshot (for tuning the reader; no customer text) ────────────────────────────
+
+const PERSONAL_COL = /recipient|name|address|phone|mobile|email|contact|customer/i
+
+/** A link address with every number replaced by N and every query value other than route hidden. */
+export function maskHref(href: string): string {
+  const h = href.trim()
+  if (/^(mailto|tel|sms):/i.test(h)) return `${h.split(':')[0].toLowerCase()}:*`
+  if (/^javascript:/i.test(h)) return `javascript:${h.slice(11).replace(/\d+/g, 'N').replace(/'[^']*'|"[^"]*"/g, "'*'").slice(0, 80)}`
+  if (h.startsWith('#')) return '#'
+  try {
+    const u = new URL(h, 'http://portal.invalid')
+    const q = [...u.searchParams].map(([k, v]) => `${k}=${k === 'route' ? v.replace(/\d+/g, 'N') : /^\d+$/.test(v) ? 'N' : v ? '*' : ''}`)
+    const host = u.host === 'portal.invalid' ? '' : `//${u.host}`
+    return `${host}${u.pathname.replace(/\d+/g, 'N')}${q.length ? `?${q.join('&')}` : ''}`
+  } catch {
+    return '*'
   }
-  return { ok: false, reason: 'order list: no filter form with a "reference no" box' }
+}
+
+/** Letters → a, digits → 9 (keeps the shape of a value, not the value). */
+const shape = (t: string) => t.replace(/\p{L}/gu, 'a').replace(/\d/g, '9').slice(0, 40)
+/** Script/onclick text: quoted addresses masked like links, other quoted strings hidden, numbers → N. */
+const maskCode = (t: string) =>
+  t.replace(/'([^'\n]{0,300})'|"([^"\n]{0,300})"/g, (_m, a: string | undefined, b: string | undefined) => {
+    const q = a ?? b ?? ''
+    return /route=|filter_|index\.php|[?&][a-z_]+=/.test(q) ? `'${maskHref(q)}'` : /^[a-z_#.\-]{0,30}$/i.test(q) ? `'${q}'` : "'*'"
+  }).replace(/\d+/g, 'N').replace(/[A-Za-z0-9_-]{24,}/g, '*')
+
+export interface PageSnapshot {
+  route: string | null
+  params: string[]
+  shows_sign_in_form: boolean
+  forms: number
+  inputs: { tag: string; type: string | null; name: string | null; id: string | null; class: string | null }[]
+  buttons: { id: string | null; class: string | null; text: string; onclick: string | null }[]
+  tables: {
+    id: string; class: string; headers: string[]; header_classes: string[]; rows: number
+    sample_rows: { class: string; cells: { column: string; class: string; shape?: string; status?: string; links: string[] }[] }[]
+  }[]
+  links: string[]
+  search_script: string[]
+}
+
+/** A redacted outline of a page: what the reader needs to be tuned, with no customer text. */
+export function pageSnapshot(rawHtml: string, url: string): PageSnapshot {
+  const html = rawHtml.replace(/<!--[\s\S]*?-->/g, '')
+  let route: string | null = null
+  let params: string[] = []
+  try {
+    const u = new URL(url, 'http://portal.invalid')
+    route = u.searchParams.get('route')
+    params = [...u.searchParams.keys()]
+  } catch { /* keep nulls */ }
+  const inputs = [...html.matchAll(/<(input|select|textarea)\b[^>]*>/gi)].slice(0, 40).map((m) => ({
+    tag: m[1].toLowerCase(), type: attr(m[0], 'type'), name: attr(m[0], 'name'), id: attr(m[0], 'id'), class: attr(m[0], 'class'),
+  }))
+  const buttons = [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/gi)].slice(0, 20).map((m) => {
+    const tag = `<button ${m[1]}>`
+    const onclick = attr(tag, 'onclick')
+    return { id: attr(tag, 'id'), class: attr(tag, 'class'), text: textOf(m[2]).slice(0, 30), onclick: onclick ? maskCode(onclick).slice(0, 160) : null }
+  })
+  const tables = extractRawTables(html).slice(0, 6).map((t) => {
+    const heads = t.headers.map((h) => h.text.slice(0, 40))
+    return {
+      id: t.id, class: t.cls, headers: heads, header_classes: t.headers.map((h) => h.cls), rows: t.rows.length,
+      sample_rows: t.rows.slice(0, 3).map((r) => ({
+        class: r.cls,
+        cells: r.cells.map((c, i) => {
+          const column = heads[i] ?? `#${i + 1}`
+          const links = [...c.html.matchAll(/<a\b[^>]*>/gi)].map((a) => maskHref(attr(a[0], 'href') ?? '')).slice(0, 4)
+          const status = canonicalFlexshipStatus(c.text)
+          if (PERSONAL_COL.test(column)) return { column, class: c.cls, links }
+          if (status) return { column, class: c.cls, status, links }
+          return { column, class: c.cls, shape: shape(c.text), links }
+        }),
+      })),
+    }
+  })
+  const links = [...new Set([...html.matchAll(/<a\b[^>]*>/gi)].map((a) => maskHref(attr(a[0], 'href') ?? '')))].slice(0, 60)
+  const search_script = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)]
+    .map((m) => m[1])
+    .filter((js) => /filter_|route=account\/order/.test(js))
+    .slice(0, 3)
+    .map((js) => {
+      const i = Math.max(0, js.search(/filter_|route=account\/order/) - 150)
+      return maskCode(js.slice(i, i + 450)).replace(/\s+/g, ' ')
+    })
+  return { route, params, shows_sign_in_form: /type\s*=\s*["']?password/i.test(html), forms: (html.match(/<form\b/gi) ?? []).length, inputs, buttons, tables, links, search_script }
 }
 
 // ── Marketplace Order Error Log ─────────────────────────────────────────────────────────────

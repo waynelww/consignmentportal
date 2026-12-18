@@ -4,10 +4,10 @@
 //
 // Credentials come only from FLEXSHIP_USERNAME / FLEXSHIP_PASSWORD. They are sent once, in the
 // sign-in POST body, and never logged or returned (errors pass through redactSecrets).
-import { FLEXSHIP_PATHS, flexshipBase, redactSecrets } from './config'
+import { FLEXSHIP_PATHS, flexshipBase, isLoginRoute, orderSearchPath, redactSecrets } from './config'
 import {
-  findLink, parseErrorLog, parseLoginPage, parseOrderList, parseOrderSearchForm, parseTracking, signInResult,
-  type FlexshipOrderRow, type OrderListResult, type Parsed, type RefusedOrder, type Scan,
+  parseErrorLog, parseLoginPage, parseOrderList, parseTracking, pickOrderRow, signInResult,
+  type FlexshipOrderRow, type Parsed, type RefusedOrder, type Scan,
 } from './parse'
 
 export class FlexshipError extends Error {
@@ -19,7 +19,7 @@ export class FlexshipError extends Error {
 
 export interface FlexshipReader {
   signIn(): Promise<void>
-  readOrderListPage(): Promise<Parsed<OrderListResult>>
+  /** The Delivery Order row for a Shopify order number (no #). null = not in Flexship yet. */
   findOrder(referenceNo: string): Promise<Parsed<FlexshipOrderRow | null>>
   readErrorLog(): Promise<Parsed<{ rows: RefusedOrder[]; columnsFound: string[] }>>
   readTracking(trackingNo: string): Promise<Parsed<{ scans: Scan[]; unrecognised: number }>>
@@ -33,9 +33,10 @@ const TIMEOUT_MS = 15_000
 export class FlexshipClient implements FlexshipReader {
   private cookies = new Map<string, string>()
   private lastAt = 0
-  private home: { url: string; html: string } | null = null
-  private orderList: { url: string; html: string } | null = null
+  private signedIn = false
   requests = 0
+  /** What sign-in saw, as routes and yes/no only (no page text, no secrets). For the connection test. */
+  signInTrace: Record<string, string | number | boolean | null> = {}
 
   constructor(
     private readonly base = flexshipBase(),
@@ -51,9 +52,19 @@ export class FlexshipClient implements FlexshipReader {
       ? (res.headers as Headers & { getSetCookie: () => string[] }).getSetCookie()
       : (res.headers.get('set-cookie') ?? '').split(/,(?=[^;]+=)/)
     for (const c of list) {
-      const [pair] = c.split(';')
+      const [pair, ...attrs] = c.split(';')
       const i = pair.indexOf('=')
-      if (i > 0) this.cookies.set(pair.slice(0, i).trim(), pair.slice(i + 1).trim())
+      if (i <= 0) continue
+      const name = pair.slice(0, i).trim()
+      const value = pair.slice(i + 1).trim()
+      const expired = attrs.some((a) => {
+        const [k, v = ''] = a.split('=').map((x) => x.trim())
+        if (/^max-age$/i.test(k)) return Number(v) <= 0
+        if (/^expires$/i.test(k)) return Date.parse(v) < Date.now()
+        return false
+      })
+      if (expired || !value || value === 'deleted') this.cookies.delete(name)
+      else this.cookies.set(name, value)
     }
   }
 
@@ -99,57 +110,60 @@ export class FlexshipClient implements FlexshipReader {
     throw new FlexshipError('too many redirects')
   }
 
+  /**
+   * Sign in, then PROVE it: open the account page with the same cookie jar. Signed in only if
+   * that page does not end on any sign-in route and shows no password box.
+   */
   async signIn(): Promise<void> {
     if (!this.creds.username || !this.creds.password) throw new FlexshipError('Flexship not connected: FLEXSHIP_USERNAME / FLEXSHIP_PASSWORD not set')
+    const routeOf = (u: string) => new URL(u).searchParams.get('route')
     const page = await this.request(FLEXSHIP_PATHS.login())
-    if (signInResult(page.html) === 'signed_in') { this.home = page; return }
+    this.signInTrace = { login_route: routeOf(page.url) }
     const form = parseLoginPage(page.html)
     if (!form.ok) throw new FlexshipError(form.reason)
     const { action, usernameField, passwordField, hidden } = form.data
-    const res = await this.request(new URL(action || page.url, page.url).toString(), {
+    // action="" (the real form) posts back to the same address.
+    const target = action ? new URL(action, page.url).toString() : page.url
+    const res = await this.request(target, {
       method: 'POST',
       form: { ...hidden, [usernameField]: this.creds.username, [passwordField]: this.creds.password },
     })
     const state = signInResult(res.html)
+    Object.assign(this.signInTrace, {
+      hidden_fields: Object.keys(hidden).sort().join(','),
+      after_post_route: routeOf(res.url),
+      after_post_password_box: /type\s*=\s*["']?password/i.test(res.html),
+      after_post_state: state,
+      cookies: [...this.cookies.keys()].sort().join(','),
+    })
     if (state === 'captcha') throw new FlexshipError('sign-in shows a captcha: stopped (needs a person)')
     if (state === 'second_step') throw new FlexshipError('sign-in asks for a second step (code): stopped (needs a person)')
-    if (state === 'bad_login') throw new FlexshipError('sign-in refused: check FLEXSHIP_USERNAME / FLEXSHIP_PASSWORD in Vercel')
-    if (state !== 'signed_in') throw new FlexshipError('sign-in: page after sign-in not recognised')
-    this.home = res
+    const check = await this.request(FLEXSHIP_PATHS.account())
+    const bounced = isLoginRoute(check.url) || /type\s*=\s*["']?password/i.test(check.html)
+    Object.assign(this.signInTrace, { check_route: routeOf(check.url), check_password_box: /type\s*=\s*["']?password/i.test(check.html), signed_in: !bounced })
+    if (bounced) {
+      throw new FlexshipError('sign-in refused or not kept: the account page still goes to sign-in (check FLEXSHIP_USERNAME / FLEXSHIP_PASSWORD in Vercel)')
+    }
+    this.signedIn = true
   }
 
-  private async locate(kind: 'orderList' | 'errorLog'): Promise<string> {
-    const fixed = kind === 'orderList' ? FLEXSHIP_PATHS.orderList() : FLEXSHIP_PATHS.errorLog()
-    if (fixed) return fixed
-    if (!this.home) throw new FlexshipError('not signed in')
-    const re = kind === 'orderList' ? /^(order list|orders?|all orders|manage orders?)$/i : /error log/i
-    const link = findLink(this.home.html, re, this.base)
-    if (!link) throw new FlexshipError(`menu: no "${kind === 'orderList' ? 'Order List' : 'Error Log'}" link found after sign-in`)
-    return link
+  /** The Delivery Order page filtered by one order's reference no ("#" + number). Raw page. */
+  async readOrderPage(referenceNo: string): Promise<{ url: string; html: string }> {
+    if (!this.signedIn) throw new FlexshipError('not signed in')
+    return this.request(orderSearchPath(referenceNo))
   }
 
-  async readOrderListPage(): Promise<Parsed<OrderListResult>> {
-    if (!this.orderList) this.orderList = await this.request(await this.locate('orderList'))
-    return parseOrderList(this.orderList.html)
-  }
-
-  /** Search the order list by reference no (the Shopify order number, without #). */
   async findOrder(referenceNo: string): Promise<Parsed<FlexshipOrderRow | null>> {
-    if (!this.orderList) this.orderList = await this.request(await this.locate('orderList'))
-    const form = parseOrderSearchForm(this.orderList.html, this.orderList.url)
-    if (!form.ok) return form
-    const { action, method, referenceField, fields } = form.data
-    const values = { ...fields, [referenceField]: referenceNo }
-    const res = method === 'post'
-      ? await this.request(action, { method: 'POST', form: values })
-      : await this.request(`${action}${action.includes('?') ? '&' : '?'}${new URLSearchParams(values).toString()}`)
-    const parsed = parseOrderList(res.html)
+    const page = await this.readOrderPage(referenceNo)
+    if (isLoginRoute(page.url)) return { ok: false, reason: 'delivery order page: went to sign-in (session lost)' }
+    const parsed = parseOrderList(page.html)
     if (!parsed.ok) return parsed
-    return { ok: true, data: parsed.data.rows.find((r) => r.referenceNo === referenceNo) ?? null }
+    return pickOrderRow(parsed.data.rows, referenceNo)
   }
 
   async readErrorLog() {
-    const page = await this.request(await this.locate('errorLog'))
+    if (!this.signedIn) throw new FlexshipError('not signed in')
+    const page = await this.request(FLEXSHIP_PATHS.errorLog())
     return parseErrorLog(page.html)
   }
 
@@ -165,7 +179,6 @@ export class FlexshipClient implements FlexshipReader {
       // Best effort; the in-memory cookie is dropped either way.
     }
     this.cookies.clear()
-    this.home = null
-    this.orderList = null
+    this.signedIn = false
   }
 }

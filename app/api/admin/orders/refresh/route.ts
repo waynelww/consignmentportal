@@ -9,5 +9,5 @@ export async function POST() {
   if ('error' in auth) return auth.error
   const s = await runOrderTracker('refresh', { db: auth.db })
   if (s.skipped) return json({ ok: false, error: 'A refresh is already running. Try again in a minute.' }, 409)
-  return json({ ok: !s.shopify.error, summary: { shopify: s.shopify, flexship: s.flexship, recompute: s.recompute } })
+  return json({ ok: !s.shopify.error && !s.recompute.error, summary: { shopify: s.shopify, flexship: s.flexship, recompute: s.recompute } })
 }

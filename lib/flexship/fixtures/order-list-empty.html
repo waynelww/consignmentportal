@@ -1,9 +1,11 @@
 <!DOCTYPE html>
 <html><body>
 <a href="/index.php?route=account/logout">Logout</a>
-<form action="/index.php" method="get"><input type="hidden" name="route" value="sale/order" /><input type="text" name="filter_reference_no" /></form>
-<table class="table">
-  <thead><tr><th>Order ID</th><th>Reference No</th><th>Marketplace</th><th>Status</th><th>Tracking No</th></tr></thead>
-  <tbody><tr><td colspan="5" class="text-center">No results!</td></tr></tbody>
+<h1>Delivery Order</h1>
+<input type="text" name="filter_reference_no" id="input-reference-no" />
+<button type="button" id="button-filter">Search</button>
+<table class="table table-bordered table-hover list">
+  <thead><tr><td>Delivery Order ID</td><td>Shipping Note</td><td>Date Added</td><td>Shipping Deadline</td><td>Recipient</td><td>Delivery Method</td><td>Total(RM)</td><td>Order Status</td><td>Action</td></tr></thead>
+  <tbody><tr><td colspan="9" class="text-center">No results!</td></tr></tbody>
 </table>
 </body></html>

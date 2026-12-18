@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
-import { parseErrorLog, parseOrderList, parseTracking, type FlexshipOrderRow, type Parsed } from '../lib/flexship/parse'
+import { parseErrorLog, parseOrderList, parseTracking, pickOrderRow, type FlexshipOrderRow, type Parsed } from '../lib/flexship/parse'
 import type { FlexshipReader } from '../lib/flexship/client'
 import { runOrderTracker } from '../lib/orders/sync'
 import { getOrderStatus } from '../lib/orders/status'
@@ -72,17 +72,22 @@ let listHtml = fx('order-list.html')
 let overrides: Record<string, Partial<FlexshipOrderRow>> = {}
 let trackingHtml: Record<string, string> = { '630000000003': fx('tracking.html') }
 let signInError: string | null = null
+let findThrows: string | null = null
+const searched: string[] = []
 class FakeReader implements FlexshipReader {
   requests = 0
   signedOut = false
   async signIn() { this.requests++; if (signInError) throw new Error(signInError) }
-  async readOrderListPage() { this.requests++; return parseOrderList(listHtml) }
   async findOrder(ref: string): Promise<Parsed<FlexshipOrderRow | null>> {
     this.requests++
+    searched.push(ref)
+    if (findThrows) throw new Error(findThrows) // e.g. an HTTP error from the portal
     const r = parseOrderList(listHtml)
     if (!r.ok) return r
-    const row = r.data.rows.find((x) => x.referenceNo === ref) ?? null
-    return { ok: true, data: row ? { ...row, ...(overrides[ref] ?? {}) } : null }
+    // Like the real search by "#<no>": only that order's rows come back.
+    const p = pickOrderRow(r.data.rows.filter((x) => x.html.includes(`data-ref="#${ref}"`)), ref)
+    if (!p.ok) return p
+    return { ok: true, data: p.data ? { ...p.data, ...(overrides[ref] ?? {}) } : null }
   }
   async readErrorLog() { this.requests++; return parseErrorLog(fx('error-log.html')) }
   async readTracking(no: string) { this.requests++; return parseTracking(trackingHtml[no] ?? fx('tracking-none.html')) }
@@ -209,6 +214,61 @@ async function main() {
     assert.equal((last as { flexship_ok: boolean }).flexship_ok, false)
     assert.ok((last as { flexship_error: string }).flexship_error)
     listHtml = fx('order-list.html')
+  })
+
+  await step('a Flexship request that fails outright is filed under flexship (flexship_ok false), not Shopify', async () => {
+    await db.from('order_tracking').update({ flexship_read_at: '2026-12-01T00:00:00Z' }).eq('order_name', '#27802')
+    findThrows = 'Flexship answered HTTP 500'
+    const s = await run('refresh', '2026-12-15T05:10:00Z')
+    findThrows = null
+    assert.equal(s.shopify.error, undefined, 'not a Shopify error')
+    assert.equal(s.flexship.ok, false)
+    assert.match(s.flexship.error ?? '', /HTTP 500/)
+    const { data: last } = await db.from('order_tracker_runs').select('flexship_ok, flexship_error, summary').eq('kind', 'refresh').order('started_at', { ascending: false }).limit(1).single()
+    const l = last as { flexship_ok: boolean; flexship_error: string; summary: { shopify: { error?: string }; flexship: { error?: string } } }
+    assert.equal(l.flexship_ok, false)
+    assert.match(l.flexship_error, /HTTP 500/)
+    assert.match(l.summary.flexship.error ?? '', /HTTP 500/)
+    assert.equal(l.summary.shopify.error, undefined)
+  })
+
+  await step('no cases open (or auto-close) while Flexship reads fail', async () => {
+    // A new paid order, read by Flexship once, now overdue: normally "No label yet" would open.
+    shopifyOrders.push(node(27811))
+    await run('sync', '2026-12-15T05:20:00Z')
+    const { data: c11 } = await db.from('cases').select('id').eq('order_name', '#27811')
+    const ids11 = ((c11 ?? []) as { id: string }[]).map((c) => c.id)
+    assert.ok(ids11.length, 'a working run opens the overdue case')
+    await db.from('case_events').delete().in('case_id', ids11)
+    await db.from('cases').delete().in('id', ids11)
+    const snapshot = async () => ((await db.from('cases').select('id, status')).data ?? []).map((c: { id: string; status: string }) => `${c.id}:${c.status}`).sort().join()
+    const before = await snapshot()
+    await db.from('order_tracking').update({ flexship_read_at: '2026-12-01T00:00:00Z' }).not('id', 'is', null)
+    for (const fail of ['sign-in', 'changed page', 'http error'] as const) {
+      if (fail === 'sign-in') signInError = 'sign-in refused or not kept'
+      if (fail === 'changed page') listHtml = fx('order-list-changed.html')
+      if (fail === 'http error') findThrows = 'Flexship answered HTTP 502'
+      const s = await run('refresh', `2026-12-16T0${['sign-in', 'changed page', 'http error'].indexOf(fail) + 1}:00:00Z`)
+      signInError = null; findThrows = null; listHtml = fx('order-list.html')
+      assert.equal(s.flexship.ok, false, fail)
+      assert.equal(s.recompute.casesHeld, true, fail)
+      assert.equal(s.recompute.casesOpened, 0, `${fail}: case opened`)
+      assert.equal(s.recompute.casesAutoResolved, 0, `${fail}: case closed`)
+      assert.equal(await snapshot(), before, `${fail}: cases changed`)
+      assert.deepEqual(await openCaseTypes('#27811'), [], fail)
+    }
+    // Not connected at all: same.
+    const nc = await run('refresh', '2026-12-16T05:00:00Z', { flexship: null })
+    assert.equal(nc.recompute.casesOpened, 0)
+    assert.deepEqual(await openCaseTypes('#27811'), [])
+    // Flexship back: the overdue order gets its case.
+    const ok = await run('refresh', '2026-12-16T06:00:00Z')
+    assert.equal(ok.flexship.ok, true, ok.flexship.error)
+    assert.deepEqual(await openCaseTypes('#27811'), ['not_shipped'])
+  })
+
+  await step('order searches use the order number (the client adds "#")', async () => {
+    assert.ok(searched.length > 0 && searched.every((r) => /^\d+$/.test(r)), searched.slice(0, 5).join(','))
   })
 
   await step('no secret in logs, run rows or results', async () => {
