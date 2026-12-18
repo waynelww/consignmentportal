@@ -44,7 +44,27 @@ const ms = (iso: string | null | undefined) => (iso ? new Date(iso).getTime() : 
 export type StageFacts = Pick<OrderRow,
   'paid_at' | 'placed_at' | 'region' | 'shopify_cancelled' | 'shopify_fulfilled_at' | 'flexship_status' |
   'flexship_refused_reason' | 'flexship_stock_issue' | 'flexship_read_at' | 'label_at' | 'tracking_no' |
-  'picked_up_at' | 'last_scan_at' | 'out_for_delivery_at' | 'delivered_at' | 'problem_scan_at' | 'checked_in_at' | 'is_test'>
+  'picked_up_at' | 'last_scan_at' | 'out_for_delivery_at' | 'delivered_at' | 'problem_scan_at' | 'checked_in_at' | 'is_test'> &
+  Partial<Pick<OrderRow, 'shopify_tracking_no'>>
+
+/**
+ * Sent by hand (Office): Shopify shows a fulfillment with a tracking number, but Flexship says
+ * Insufficient Stock or has no Delivery Order for it (read at least once). Collab orders (BOOM)
+ * are packed at Office (HQ) and sent with GDEX: the stock was never at Flexship, so Flexship stays
+ * "Insufficient Stock" for ever. Such an order is tracked from the Shopify tracking number only
+ * and never raises a stock or "fulfilled but not shipped" case.
+ */
+export function sentByHand(o: Pick<StageFacts, 'shopify_tracking_no' | 'shopify_cancelled' | 'flexship_status' | 'flexship_read_at'>): boolean {
+  if (!o.shopify_tracking_no || o.shopify_cancelled) return false
+  if (o.flexship_status === 'Insufficient Stock') return true
+  return !o.flexship_status && !!o.flexship_read_at
+}
+
+/** Courier for a tracking number: GDEX numbers start "MY", everything else is J&T. */
+export function courierFor(trackingNo: string | null | undefined): string | null {
+  if (!trackingNo) return null
+  return /^MY/i.test(trackingNo.trim()) ? 'GDEX' : 'J&T Express'
+}
 
 export function computeStage(o: StageFacts, now: Date, t: Targets): Stage {
   if (o.shopify_cancelled) return 'cancelled'
@@ -133,9 +153,10 @@ export interface ExpectedCase {
  * The tracker cases that should be open for this order right now. Every other open tracker case
  * on the order is auto-resolved by the caller. Rules (handbook "Order tracker"):
  *   refused_by_flexship  Flexship refused the order (error log), and it is not in Flexship since
- *   insufficient_stock   Flexship says Insufficient Stock, no label yet
+ *   insufficient_stock   Flexship says Insufficient Stock, no label yet (never when sent by hand)
  *   fulfilled_not_shipped Shopify shows fulfilled, Flexship has not shipped (no J&T pickup, not
- *                        Stock Out) by the label target
+ *                        Stock Out) by the label target (never when sent by hand: Flexship
+ *                        never ships those)
  *   not_shipped          no label by the label target
  *   not_picked_up        label made, no J&T pickup by the pickup target
  *   stuck                in transit, no new scan for the scan-gap target (48 h)
@@ -154,15 +175,16 @@ export function expectedCases(o: StageFacts & { order_name?: string }, now: Date
   const hasLabel = !!(o.label_at || o.tracking_no)
   const delivered = !!o.delivered_at
   const lDue = labelDue(o, t)
+  const byHand = sentByHand(o)
 
   if (stage === 'refused') {
     out.push({ type: 'refused_by_flexship', summary: `Flexship refused the order: ${o.flexship_refused_reason}`, lateMs: 0 })
   }
-  if (o.flexship_stock_issue && !hasLabel && !delivered) {
+  if (o.flexship_stock_issue && !byHand && !hasLabel && !delivered) {
     out.push({ type: 'insufficient_stock', summary: 'Flexship says insufficient stock', lateMs: 0 })
   }
   const flexshipShipped = flexshipRank(o.flexship_status) >= flexshipRank('Stock Out')
-  if (o.shopify_fulfilled_at && !o.picked_up_at && !flexshipShipped && !delivered && late(lDue) > 0) {
+  if (o.shopify_fulfilled_at && !byHand && !o.picked_up_at && !flexshipShipped && !delivered && late(lDue) > 0) {
     out.push({ type: 'fulfilled_not_shipped', summary: `Fulfilled in Shopify but not shipped; label was due ${fmtDayTime(lDue!)}`, lateMs: late(lDue) })
   }
   if (!hasLabel && !delivered && stage !== 'refused' && late(lDue) > 0) {

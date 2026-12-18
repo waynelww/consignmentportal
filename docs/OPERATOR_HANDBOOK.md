@@ -766,7 +766,7 @@ emails and WhatsApp to Flexship are later steps.
   - No row = "not in Flexship yet" (not an error). If a search returns several
     rows, the one showing the exact `#<no>` is used, else the only one that is not
     Cancelled; otherwise that one order is skipped with a reason.
-- **J&T tracking page** (`orderTrackingSearch&inline=1`). It has **no table**:
+- **Tracking page** (J&T and GDEX, `orderTrackingSearch&inline=1`). It has **no table**:
   each scan is a nested `<div class="tracking-item">` inside
   `#tracking > .tracking-list`, **newest first**. In each item, `.date` holds the
   date with the time in a `<span>` (Malaysia time), and `.content` holds the
@@ -776,6 +776,24 @@ emails and WhatsApp to Flexship are later steps.
     departed, 到件扫描 arrived, 出仓扫描 out for delivery, 快件签收 delivered,
     问题件扫描 problem). The class `outfordelivery` on the newest item is only a
     CSS marker for the top row and is **not** read as out for delivery.
+  - **GDEX parcels** (tracking numbers starting `MY`; 7 of 319 tracked orders
+    on 18 Dec 2026) use the same page and the same nested divs, but the date is
+    **day first** (`19/11/2026 <span>12:06:07</span>`, also `D/M/YYYY`, read as
+    Malaysia time) and the status is an English word with the place in a span
+    (`Delivered <span>Bangi</span>`; the place is kept as written, brackets
+    included, e.g. `PJY Hub (Petaling Jaya)`). English statuses are matched
+    ignoring case, spaces, underscores and hyphens: PickedUp / Picked Up / Pickup
+    → picked up; InTransit and Arrived → arrived (a hub scan); Departed →
+    departed; OutForDelivery → out for delivery; Delivered → delivered (sets
+    `delivered_at`); Failed / FailedDelivery / Exception / Return /
+    ReturnedToSender / OnHold → problem. Any other word is counted as
+    unrecognised (no error), never guessed; add it to `SCAN_LABELS_EN` in
+    `lib/flexship/parse.ts` once it is seen live.
+  - **Courier** comes from the number: `MY…` → `GDEX`; everything else stays
+    J&T. GDEX orders get no J&T link (the J&T site does not know them); the
+    Flexship parcel link shows them.
+  - The page script also builds `tracking-item` blocks from JSON templates;
+    scripts are stripped before reading, so those are never taken as scans.
   - A tracking list with no items = no scans yet (fine, not an error). Older
     shapes (a table with a date column, or simple list rows) are still read as
     fallbacks.
@@ -787,6 +805,21 @@ emails and WhatsApp to Flexship are later steps.
     reads the other orders. Only a sign-in bounce (session lost), Flexship being
     unreachable, or the run running out of time stops it. The cron log line shows
     `trackingFailed=N`.
+- **Sent by hand (Office).** BOOM collab orders (and any like them) are packed
+  at Office (HQ) and sent with GDEX, not by Flexship: the collab stock is never
+  at Flexship, so Flexship shows them "Insufficient Stock" for ever, while
+  Shopify shows them fulfilled with a GDEX number (e.g. #26782,
+  `MY37388709509`). Rule (`sentByHand` in `lib/orders/stages.ts`): Shopify has a
+  tracking number **and** Flexship says Insufficient Stock, or has no Delivery
+  Order for it (after at least one read). Then:
+  - `flexship_stock_issue` is false; no `insufficient_stock` or
+    `fulfilled_not_shipped` case or alert is ever raised (an old one
+    auto-resolves);
+  - Flexship is not searched again; the order is tracked from the Shopify
+    tracking number only, on the courier tracking page above; the courier
+    cases (not picked up, stuck, problem scan, late delivery) still apply;
+  - the order page shows "Sent by hand (Office)", and its team line starts with
+    it.
 - **Parsing and failures.**
   - All page parsing is in `lib/flexship/parse.ts`, with fixtures in
     `lib/flexship/fixtures/`.

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html><head><title>Order Tracking</title></head><body>
+<!-- Made up, in the live shape of a GDEX parcel (tracking no "MY...": a BOOM collab order sent by hand
+     from Office) on the Flexship tracking page (18 Dec 2026): the same nested divs as J&T, newest first,
+     but the date is day first (DD/MM/YYYY) and the status is an English word with the place in a plain
+     span. The page script also builds "tracking-item" blocks from JSON templates: those are not scans. -->
+<div id="tracking">
+                                    <div class="tracking-list">
+                                        <div class="tracking-item outfordelivery">
+                                            <div class="date">
+                                                19/11/2026                                        <span>12:06:07</span>
+                                            </div>
+                                            <div class="content">
+                                                Delivered                                        <span>Bangi</span>
+                                                                                </div>
+                                        </div>
+                                        <div class="tracking-item ">
+                                            <div class="date">
+                                                19/11/2026                                        <span>09:31:41</span>
+                                            </div>
+                                            <div class="content">
+                                                OutForDelivery                                        <span>Bangi</span>
+                                                                                </div>
+                                        </div>
+                                        <div class="tracking-item ">
+                                            <div class="date">
+                                                19/11/2026                                        <span>08:41:12</span>
+                                            </div>
+                                            <div class="content">
+                                                InTransit                                        <span>Bangi</span>
+                                                                                </div>
+                                        </div>
+                                        <div class="tracking-item ">
+                                            <div class="date">
+                                                18/11/2026                                        <span>22:52:18</span>
+                                            </div>
+                                            <div class="content">
+                                                InTransit                                        <span>PJY Hub (Petaling Jaya)</span>
+                                                                                </div>
+                                        </div>
+                                        <div class="tracking-item ">
+                                            <div class="date">
+                                                18/11/2026                                        <span>22:43:00</span>
+                                            </div>
+                                            <div class="content">
+                                                InTransit                                        <span>Auto Hub</span>
+                                                                                </div>
+                                        </div>
+                                        <div class="tracking-item ">
+                                            <div class="date">
+                                                18/11/2026                                        <span>15:28:37</span>
+                                            </div>
+                                            <div class="content">
+                                                Pickup                                        <span>Ampang</span>
+                                                                                </div>
+                                        </div>
+                                    </div>
+</div>
+<script>
+function renderTracking(json) {
+  var html = '';
+  for (var index_1 = 0; index_1 < json.data.length; index_1++) {
+    var podBlock = json.data[index_1].pod ? '<div class="pod"></div>' : '';
+    html += '<div class="tracking-item"><div class="date">' + json.data[index_1].date + ' <span>' + json.data[index_1].time + '</span></div><div class="content">' + json.data[index_1].order_status + '<span>' + json.data[index_1].location + '</span>' + podBlock + '</div></div>';
+    html += '<div class="tracking-item"><div class="date">' + json.data[index_1].date + ' <span>' + json.data[index_1].time + '</span></div><div class="content">' + json.data[index_1].order_status + '<span>' + (json.data[index_1].location ? json.data[index_1].location : '') + '</span></div></div>';
+  }
+  $('#tracking .tracking-list').html(html);
+}
+</script>
+</body></html>

@@ -1,6 +1,6 @@
 // The two one-line statuses. team_line may name J&T and Flexship. customer_line never mentions
 // the warehouse, Flexship, the courier, the system or staff (pinned by scripts/test-order-tracker.ts).
-import { deliveryDue, labelDue, type StageFacts } from './stages'
+import { courierFor, deliveryDue, labelDue, sentByHand, type StageFacts } from './stages'
 import { fmtDay, fmtDayTime, fmtDuration, nextBatch } from './time'
 import type { Stage, Targets } from './types'
 
@@ -31,6 +31,14 @@ export interface LineFacts extends StageFacts {
 }
 
 export function teamLine(o: LineFacts, stage: Stage, now: Date, t: Targets): string {
+  const line = teamLineBody(o, stage, now, t)
+  if (!sentByHand(o) || stage === 'cancelled') return line
+  // Office packs it and hands it to the courier: say so, and name the right courier.
+  const courier = courierFor(o.tracking_no ?? o.shopify_tracking_no) === 'GDEX' ? 'GDEX' : 'J&T'
+  return `Sent by hand (Office). ${courier === 'GDEX' ? line.replace(/J&T/g, 'GDEX') : line}`
+}
+
+function teamLineBody(o: LineFacts, stage: Stage, now: Date, t: Targets): string {
   const lDue = labelDue(o, t)
   const dDue = deliveryDue(o, t)
   const dueTxt = dDue ? `, due by ${fmtDay(dDue)}` : ''

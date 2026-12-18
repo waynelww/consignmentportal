@@ -472,8 +472,32 @@ export const SCAN_LABELS: Record<string, EventKind> = {
   问题件扫描: 'problem',
 }
 
-/** Event kind for a scan label (Chinese, possibly with extra text around it), or null. */
+/**
+ * GDEX parcels (tracking numbers starting "MY": BOOM collab orders sent by hand from Office) show
+ * English statuses on the same Flexship tracking page. Matched as whole words, case-insensitive,
+ * ignoring spaces, underscores and hyphens. Anything else is counted as unrecognised (no error,
+ * never guessed).
+ */
+export const SCAN_LABELS_EN: Record<string, EventKind> = {
+  pickedup: 'picked_up',
+  pickup: 'picked_up',
+  intransit: 'arrived', // a scan at a hub or station on the way
+  departed: 'departed',
+  arrived: 'arrived',
+  outfordelivery: 'out_for_delivery',
+  delivered: 'delivered',
+  failed: 'problem',
+  faileddelivery: 'problem',
+  exception: 'problem',
+  return: 'problem',
+  returnedtosender: 'problem',
+  onhold: 'problem',
+}
+
+/** Event kind for a scan label (Chinese, possibly with extra text around it; or a GDEX English status), or null. */
 export function mapScanLabel(label: string): EventKind | null {
+  const en = SCAN_LABELS_EN[label.replace(/[\s_-]+/g, '').toLowerCase()]
+  if (en) return en
   // Longest first, so 问题件扫描 is not mistaken for a shorter label.
   for (const key of Object.keys(SCAN_LABELS).sort((a, b) => b.length - a.length)) {
     if (label.includes(key)) return SCAN_LABELS[key]
@@ -509,12 +533,31 @@ function classDiv(html: string, cls: string): string | null {
   return m ? m[1] : null
 }
 
+const DMY_DATETIME_RE = /\b(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}:\d{2}(?::\d{2})?)/
+
 /**
- * The .tracking-item scans of the real J&T page, or null if the page has no tracking list.
+ * Date and time of a tracking item as "YYYY-MM-DD HH:MM[:SS]" (Malaysia time), or null.
+ * J&T items show "2026-12-18 09:00:43"; GDEX items show "19/11/2026 12:06:07" (day first,
+ * as everywhere on Flexship).
+ */
+export function itemDateTime(text: string): string | null {
+  const iso = text.match(DATETIME_RE)
+  if (iso) return iso[1].replace(/\//g, '-')
+  const d = text.match(DMY_DATETIME_RE)
+  if (!d) return null
+  const [, day, month, year, time] = d
+  if (+month < 1 || +month > 12 || +day < 1 || +day > 31) return null
+  return `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')} ${time}`
+}
+
+/**
+ * The .tracking-item scans of the real tracking page (J&T or GDEX), or null if the page has no tracking list.
  * `found` counts the item blocks seen, including any without a readable date.
  */
 export function trackingItems(html: string): { found: number; items: { date: string; label: string; place: string | null }[] } | null {
-  const clean = html.replace(/<!--[\s\S]*?-->/g, '')
+  // Comments and scripts out: the live page's script builds more "tracking-item" blocks from
+  // JSON templates, which are not scans.
+  const clean = html.replace(/<!--[\s\S]*?-->/g, '').replace(/<script\b[\s\S]*?<\/script>/gi, '')
   const starts = [...clean.matchAll(TRACKING_ITEM_RE)].map((m) => m.index!)
   if (!starts.length) return TRACKING_LIST_RE.test(clean) ? { found: 0, items: [] } : null
   const out: { date: string; label: string; place: string | null }[] = []
@@ -523,14 +566,14 @@ export function trackingItems(html: string): { found: number; items: { date: str
     const dateHtml = classDiv(chunk, 'date')
     const contentHtml = classDiv(chunk, 'content')
     if (dateHtml == null) continue
-    const dt = textOf(dateHtml).match(DATETIME_RE)
-    if (!dt) continue
+    const when = itemDateTime(textOf(dateHtml))
+    if (!when) continue
     const content = contentHtml ?? ''
     const spanAt = content.search(/<span\b/i)
     const label = textOf(spanAt >= 0 ? content.slice(0, spanAt) : content)
     const span = content.match(/<span\b[^>]*>([\s\S]*?)<\/span>/i)
     const place = span ? textOf(span[1]).replace(/^[\s,，]+|[\s,，]+$/g, '').replace(/\s+/g, ' ') : ''
-    out.push({ date: dt[1], label, place: place || null })
+    out.push({ date: when, label, place: place || null })
   }
   return { found: starts.length, items: out }
 }

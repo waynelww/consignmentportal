@@ -12,7 +12,7 @@ import { flexshipConfigured, redactSecrets } from '@/lib/flexship/config'
 import type { FlexshipOrderRow, Scan } from '@/lib/flexship/parse'
 import { notifyCaseInApp } from '@/lib/notify'
 import { BACKFILL_DAYS, SHOPIFY_CURSOR_KEY, decideShopifyOrder, fetchShopifyPage, type FetchShopifyPage } from './shopify'
-import { computeStage, dueForStage, expectedCases, flexshipRank } from './stages'
+import { computeStage, courierFor, dueForStage, expectedCases, flexshipRank, sentByHand } from './stages'
 import { loadTargets } from './targets'
 import { CASE_TYPE_LABELS, INSTANT_ALERT_TYPES, OPEN_CASE_STATUSES, STAGE_LABELS, TRACKER_CASE_TYPES } from './types'
 import type { CaseRow, EventKind, EventSource, OrderRow, Targets, TrackerCaseType } from './types'
@@ -130,7 +130,10 @@ export function applyFlexshipRow(o: OrderRow, row: FlexshipOrderRow | null, now:
   }
   if (!o.flexship_status) events.push({ kind: 'imported', at: row.dateAdded && row.dateAdded < nowIso ? row.dateAdded : nowIso })
   patch.flexship_status = row.status
-  if (row.status === 'Insufficient Stock') {
+  if (row.status === 'Insufficient Stock' && sentByHand({ ...o, flexship_status: row.status })) {
+    // Sent by hand (Office) with the Shopify tracking number: not a stock problem.
+    if (o.flexship_stock_issue) patch.flexship_stock_issue = false
+  } else if (row.status === 'Insufficient Stock') {
     if (!o.flexship_stock_issue) events.push({ kind: 'insufficient_stock', at: nowIso })
     patch.flexship_stock_issue = true
   } else if (o.flexship_stock_issue && flexshipRank(row.status) > 0) {
@@ -140,7 +143,7 @@ export function applyFlexshipRow(o: OrderRow, row: FlexshipOrderRow | null, now:
     patch.tracking_no = row.trackingNo
     const at = row.stockOutDate && row.stockOutDate < nowIso ? row.stockOutDate : nowIso
     patch.label_at = o.label_at ?? at
-    patch.courier = row.courier || o.courier || 'J&T Express'
+    patch.courier = courierFor(row.trackingNo) === 'GDEX' ? 'GDEX' : row.courier || o.courier || 'J&T Express'
     events.push({ kind: 'label', at: patch.label_at })
   }
   if (row.deliveredDate && !o.delivered_at) {
@@ -223,7 +226,9 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
       const ref = o.order_name.replace(/^#/, '')
       let patch: Partial<OrderRow> = {}
       const events: Parameters<typeof insertEvents>[1] = []
-      const shipped = o.tracking_no && flexshipRank(o.flexship_status) >= flexshipRank('Stock Out')
+      // Sent by hand (Office): Flexship never ships it, so only its Shopify tracking number is read.
+      const byHand = sentByHand(o)
+      const shipped = byHand || (o.tracking_no && flexshipRank(o.flexship_status) >= flexshipRank('Stock Out'))
       if (!shipped) {
         const found = await reader.findOrder(ref)
         if (!found.ok) {
@@ -240,7 +245,8 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
       } else {
         patch.flexship_read_at = now.toISOString()
       }
-      const trackingNo = patch.tracking_no ?? o.tracking_no
+      // (Also when this read is what showed it: Flexship says Insufficient Stock, Shopify has the number.)
+      const trackingNo = byHand || sentByHand({ ...o, ...patch }) ? o.shopify_tracking_no : patch.tracking_no ?? o.tracking_no
       if (trackingNo) {
         const tr = await reader.readTracking(trackingNo)
         if (!tr.ok) {
@@ -363,13 +369,18 @@ export async function recomputeOrders(db: Db, now: Date, t: Targets, s: SyncSumm
     const o = { ...raw }
     const patch: Partial<OrderRow> = {}
     // Shopify tracking number when Flexship has not given one (Flexship pushes it to Shopify).
-    if (!o.tracking_no && o.shopify_tracking_no && !o.shopify_cancelled) {
+    // Sent by hand (Office): tracked from the Shopify tracking number only, never a stock issue.
+    const byHand = sentByHand(o)
+    if (o.shopify_tracking_no && !o.shopify_cancelled && (!o.tracking_no || (byHand && o.tracking_no !== o.shopify_tracking_no))) {
+      const first = !o.tracking_no
       patch.tracking_no = o.shopify_tracking_no
       patch.label_at = o.label_at ?? o.shopify_fulfilled_at ?? now.toISOString()
-      patch.courier = o.courier ?? 'J&T Express'
+      patch.courier = courierFor(o.shopify_tracking_no) === 'GDEX' ? 'GDEX' : o.courier ?? 'J&T Express'
       Object.assign(o, patch)
-      await insertEvents(db, [{ order_tracking_id: o.id, at: patch.label_at, source: 'shopify', kind: 'label' }])
+      if (first) await insertEvents(db, [{ order_tracking_id: o.id, at: patch.label_at!, source: 'shopify', kind: 'label' }])
     }
+    if (byHand && o.flexship_stock_issue) { patch.flexship_stock_issue = false; o.flexship_stock_issue = false }
+    if (o.tracking_no && courierFor(o.tracking_no) === 'GDEX' && o.courier !== 'GDEX') { patch.courier = 'GDEX'; o.courier = 'GDEX' }
     const stage = computeStage(o, now, t)
     const due = dueForStage(o, stage, t)?.toISOString() ?? null
     if (stage !== raw.stage || due !== (raw.due_at ? new Date(raw.due_at).toISOString() : null) || Object.keys(patch).length) {
