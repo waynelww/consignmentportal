@@ -12,10 +12,10 @@ import {
 } from '../lib/flexship/parse'
 import { flexshipTimeoutMs, isLoginRoute, orderSearchPath, redactSecrets } from '../lib/flexship/config'
 import { FlexshipClient, FlexshipOutOfTime } from '../lib/flexship/client'
-import { computeStage, courierFor, deliveryDue, expectedCases, labelDue, pickupDue, regionForState, sentByHand, type StageFacts } from '../lib/orders/stages'
+import { checkinSkipped, computeStage, courierFor, deliveryDue, dueForStage, expectedCases, labelDue, pickupDue, regionForState, sentByHand, type StageFacts } from '../lib/orders/stages'
 import { addHoursSkippingSundays, nextBatch, parseBatches } from '../lib/orders/time'
 import { CUSTOMER_FORBIDDEN, customerLine, teamLine, type LineFacts } from '../lib/orders/lines'
-import { DEFAULT_TARGETS, validateTargetEdit, parseEmails } from '../lib/orders/targets'
+import { DEFAULT_TARGETS, TARGET_KEYS, defaultSettingValue, targetsFromSettings, validateTargetEdit, parseEmails } from '../lib/orders/targets'
 import { decideShopifyOrder, type ShopifyOrderNode } from '../lib/orders/shopify'
 import { applyFlexshipRow, applyScans } from '../lib/orders/sync'
 import { buildOrderStatus, normaliseOrderName } from '../lib/orders/status'
@@ -349,6 +349,50 @@ test('stage changes along a timeline', () => {
   assert.equal(computeStage(order({ flexship_refused_reason: 'Product not found' }), now, t), 'refused')
   assert.equal(computeStage(order({ shopify_cancelled: true }), now, t), 'cancelled')
   for (const s of STAGES) assert.ok(typeof s === 'string')
+})
+
+test('check-in only for recent deliveries (window 7 days)', () => {
+  assert.equal(t.checkinWindowDays, 7, 'default window')
+  const delivered = order({ flexship_status: 'Stock Out', tracking_no: '1', label_at: '2026-12-01T10:00:00Z', picked_up_at: '2026-12-01T11:00:00Z', last_scan_at: '2026-12-02T01:00:00Z', delivered_at: '2026-12-02T07:00:00Z' })
+  const at = (days: number) => new Date(new Date('2026-12-02T07:00:00Z').getTime() + days * 86400_000)
+  // Delivered 2 days ago: check-in kept (due after 3 days).
+  assert.equal(computeStage(delivered, at(2), t), 'delivered')
+  assert.equal(checkinSkipped(delivered, at(2), t), false)
+  assert.equal(computeStage(delivered, at(5), t), 'check_in_due')
+  assert.equal(computeStage(delivered, at(7), t), 'check_in_due', 'exactly 7 days: still inside the window')
+  // Delivered 8 days ago, no check-in: done, no check-in, no case, no late item.
+  assert.equal(computeStage(delivered, at(8), t), 'done')
+  assert.equal(checkinSkipped(delivered, at(8), t), true)
+  assert.deepEqual(expectedCases(delivered, at(8), t), [])
+  assert.equal(dueForStage(delivered, 'done', t), null)
+  const st = buildOrderStatus(delivered, [], [], t, at(8))
+  assert.equal(st.stage, 'done')
+  assert.deepEqual(st.late, [])
+  assert.equal(st.team_line, 'Delivered on 2 Dec. No check-in (delivered more than 7 days ago).')
+  assert.equal(teamLine(delivered, 'done', at(8), t), st.team_line)
+  assert.ok(!CUSTOMER_FORBIDDEN.test(st.customer_line))
+  // Checked in: the usual done line, never the skip line.
+  const checked = order({ ...delivered, checked_in_at: '2026-12-05T00:00:00Z' }) as LineFacts
+  assert.equal(computeStage(checked, at(8), t), 'done')
+  assert.equal(checkinSkipped(checked, at(8), t), false)
+  assert.match(teamLine(checked, 'done', at(8), t), /check-in done\.$/)
+  // An old delivery read for the first time (weeks later) goes straight to done.
+  assert.equal(computeStage(delivered, new Date('2026-12-28T00:00:00Z'), t), 'done')
+  // The window is a target: 10 days keeps day 8 in check-in.
+  const wide = { ...t, checkinWindowDays: 10 }
+  assert.equal(computeStage(delivered, at(8), wide), 'check_in_due')
+  assert.equal(teamLine(delivered, 'done', at(11), wide), 'Delivered on 2 Dec. No check-in (delivered more than 10 days ago).')
+  // Settings: key, default, range 1–30.
+  assert.equal(TARGET_KEYS.checkinWindowDays, 'order_checkin_window_days')
+  assert.equal(targetsFromSettings([]).checkinWindowDays, 7, 'no settings row: default')
+  assert.equal(targetsFromSettings([{ key: 'order_checkin_window_days', value: '14' }]).checkinWindowDays, 14)
+  assert.equal(targetsFromSettings([{ key: 'order_checkin_window_days', value: '31' }]).checkinWindowDays, 7, 'out of range: default')
+  assert.deepEqual(validateTargetEdit({ checkinWindowDays: '30' }), { ok: true, rows: [{ key: 'order_checkin_window_days', value: '30' }] })
+  assert.equal(defaultSettingValue('order_checkin_window_days'), '7', 'no row: saving 7 is not a change')
+  assert.equal(defaultSettingValue('dispatch_batches'), '14:00,18:00')
+  assert.equal(defaultSettingValue('order_tracker_emails'), null)
+  assert.equal(validateTargetEdit({ checkinWindowDays: '0' }).ok, false)
+  assert.equal(validateTargetEdit({ checkinWindowDays: '31' }).ok, false)
 })
 
 // ── Cases open and auto-resolve ─────────────────────────────────────────────────────────────

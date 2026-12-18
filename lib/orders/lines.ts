@@ -1,6 +1,6 @@
 // The two one-line statuses. team_line may name J&T and Flexship. customer_line never mentions
 // the warehouse, Flexship, the courier, the system or staff (pinned by scripts/test-order-tracker.ts).
-import { courierFor, deliveryDue, labelDue, sentByHand, type StageFacts } from './stages'
+import { checkinSkipped, courierFor, deliveryDue, labelDue, sentByHand, type StageFacts } from './stages'
 import { fmtDay, fmtDayTime, fmtDuration, nextBatch } from './time'
 import type { Stage, Targets } from './types'
 
@@ -65,6 +65,7 @@ function teamLineBody(o: LineFacts, stage: Stage, now: Date, t: Targets): string
     case 'check_in_due':
       return `Delivered on ${fmtDay(o.delivered_at!)}. Check-in is due now.`
     case 'done':
+      if (checkinSkipped(o, now, t)) return `Delivered on ${fmtDay(o.delivered_at!)}. No check-in (delivered more than ${t.checkinWindowDays} days ago).`
       return `Delivered on ${fmtDay(o.delivered_at!)}, check-in done.`
     case 'cancelled':
       return 'Cancelled or refunded in Shopify.'

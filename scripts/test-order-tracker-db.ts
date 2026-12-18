@@ -490,6 +490,64 @@ async function main() {
     }
   })
 
+  // ── Check-in only for recent deliveries (window 7 days) ─────────────────────────────────
+  // tracking.html delivers on 14 Dec 2026 07:22:45 UTC (D). Orders copy #27803's Flexship row.
+  const fresh = (n: number, updatedAt: string) => {
+    shopifyOrders.push(node(n, { updatedAt }))
+    asRef[String(n)] = '27803'
+    overrides[String(n)] = { trackingNo: `6300000000${n % 100}` }
+    trackingHtml[`6300000000${n % 100}`] = fx('tracking.html')
+  }
+  const caseCount = (name: string) => count('cases', (q) => (q as never as { eq: (a: string, b: string) => unknown }).eq('order_name', name))
+
+  await step('check-in: delivered 2 days ago keeps the check-in (delivered, then check-in due)', async () => {
+    fresh(27813, '2026-12-16T07:59:00Z')
+    await run('refresh', '2026-12-16T08:00:00Z') // D + 2 days
+    const o = await orderBy('#27813')
+    assert.equal(o.delivered_at, '2026-12-14T07:22:45+00:00')
+    assert.equal(o.stage, 'delivered')
+    assert.equal(o.due_at, '2026-12-17T07:22:45+00:00', 'check-in due 3 days after delivery')
+    await run('refresh', '2026-12-17T12:00:00Z') // D + 3.2 days
+    assert.equal((await orderBy('#27813')).stage, 'check_in_due')
+  })
+
+  await step('check-in: delivered 8 days ago goes to done (no check-in); an open case on it closes on its own, no alert', async () => {
+    const o = await orderBy('#27813')
+    // An open case left on the order (e.g. from before this rule) must close by itself.
+    const { error } = await db.from('cases').insert({ case_no: 'C-9813', order_tracking_id: o.id, order_name: '#27813', type: 'late_delivery', status: 'open', source: 'tracker', summary: 'left open' })
+    assert.equal(error, null)
+    const notesBefore = await count('notifications')
+    const s = await run('refresh', '2026-12-22T08:00:00Z') // D + 8 days
+    const after = await orderBy('#27813')
+    assert.equal(after.stage, 'done')
+    assert.equal(after.checked_in_at, null, 'skipped, not checked in')
+    assert.equal(after.due_at, null)
+    assert.deepEqual(await openCaseTypes('#27813'), [])
+    const { data: c } = await db.from('cases').select('status, resolved_by').eq('case_no', 'C-9813').single()
+    assert.deepEqual(c, { status: 'auto_resolved', resolved_by: 'system' })
+    assert.equal(await caseCount('#27813'), 1, 'no new case')
+    assert.equal(await count('notifications'), notesBefore, 'no alert')
+    assert.ok(s.recompute.stageChanges >= 1)
+    const st = await getOrderStatus({ orderName: '27813' }, { db, now: new Date('2026-12-22T08:00:00Z') })
+    assert.equal(st.orders[0].stage, 'done')
+    assert.equal(st.orders[0].team_line, 'Delivered on 14 Dec. No check-in (delivered more than 7 days ago).')
+  })
+
+  await step('check-in: an old delivery read for the first time goes straight to done, never check_in_due', async () => {
+    fresh(27815, '2027-01-04T23:00:00Z')
+    const notesBefore = await count('notifications')
+    await run('refresh', '2027-01-05T00:00:00Z') // D + 21 days, first read
+    const o = await orderBy('#27815')
+    assert.equal(o.delivered_at, '2026-12-14T07:22:45+00:00')
+    assert.equal(o.stage, 'done')
+    assert.equal(o.checked_in_at, null)
+    assert.equal(await caseCount('#27815'), 0, 'no case')
+    assert.equal(await count('notifications'), notesBefore, 'no alert')
+    const { count: due } = await db.from('order_tracking').select('id', { count: 'exact', head: true }).eq('stage', 'check_in_due').lt('delivered_at', '2026-12-29T00:00:00Z')
+    assert.equal(due, 0, 'nothing delivered more than 7 days before the run is left in check-in due')
+    for (const n of ['27813', '27815']) { delete asRef[n]; delete overrides[n] }
+  })
+
   console.log(`order tracker database tests: ${passed} passed`)
 }
 

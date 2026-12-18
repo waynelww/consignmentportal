@@ -3,7 +3,7 @@
  * Saves the tracker targets (settings table) and logs every change with who and when.
  */
 import { json, requireOrdersAdmin } from '@/lib/orders/admin'
-import { validateTargetEdit } from '@/lib/orders/targets'
+import { defaultSettingValue, validateTargetEdit } from '@/lib/orders/targets'
 
 export async function PATCH(request: Request) {
   const auth = await requireOrdersAdmin()
@@ -17,7 +17,8 @@ export async function PATCH(request: Request) {
   const keys = v.rows.map((r) => r.key)
   const { data: current } = await auth.db.from('settings').select('key, value').in('key', keys)
   const old = new Map(((current ?? []) as { key: string; value: string | null }[]).map((r) => [r.key, r.value]))
-  const changed = v.rows.filter((r) => (old.get(r.key) ?? null) !== r.value)
+  // No row = the default applies (e.g. order_checkin_window_days): saving the default is no change.
+  const changed = v.rows.filter((r) => (old.has(r.key) ? old.get(r.key) ?? null : defaultSettingValue(r.key)) !== r.value)
   if (!changed.length) return json({ ok: true, changed: 0 })
   const now = new Date().toISOString()
   const { error } = await auth.db.from('settings').upsert(changed.map((r) => ({ key: r.key, value: r.value, updated_at: now })), { onConflict: 'key' })

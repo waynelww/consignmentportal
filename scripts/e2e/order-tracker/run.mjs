@@ -368,6 +368,7 @@ async function adminFlow(browser, cookies, vp, phone) {
     await check(S, 'Targets: put back to 24; emails and batches fields present', async () => {
       await page.locator('#t-labelHours').fill('24')
       ok(await page.locator('#t-batches').isVisible() && await page.locator('#t-emails').isVisible(), 'fields missing')
+      ok((await page.locator('#t-checkinWindowDays').inputValue()) === '7', 'check-in window (default 7) missing')
       await tid(page, 'targets-save').click()
       await toast(page, /Saved 1 change/)
     })
@@ -398,6 +399,9 @@ async function adminFlow(browser, cookies, vp, phone) {
 
     // Order page.
     await check(S, 'open an order from the list', async () => {
+      // The fixture delivers #27803 on 14 Dec 2026; a check-in is only due within 7 days of delivery,
+      // so pin a recent delivery (the real clock moves on) to keep the Check-in done button.
+      if (!phone) await rest('order_tracking?order_name=eq.%2327803', { method: 'PATCH', body: JSON.stringify({ delivered_at: new Date(Date.now() - 86400_000).toISOString(), stage: 'delivered' }) })
       await tid(page, 'order-search').fill('27803')
       await tid(page, 'order-search-go').click()
       await listReady(page)
@@ -661,6 +665,10 @@ async function failureFlow(browser, cookies) {
       ok((await tid(page, 'sent-by-hand').innerText()).trim() === 'Sent by hand (Office)')
       ok(/MY0000000004 · GDEX/.test(await page.locator('body').innerText()), 'courier GDEX not shown')
       ok(/^Sent by hand \(Office\)\./.test((await tid(page, 'team-line').innerText()).trim()), await tid(page, 'team-line').innerText())
+      // Delivered 19 Nov: far outside the 7-day check-in window, so done with no check-in.
+      ok(/Delivered on 19 Nov\. No check-in \(delivered more than 7 days ago\)\.$/.test((await tid(page, 'team-line').innerText()).trim()), await tid(page, 'team-line').innerText())
+      const [d4] = await rest('order_tracking?select=stage,checked_in_at&order_name=eq.%2327804')
+      ok(d4.stage === 'done' && d4.checked_in_at === null, `old delivery not skipped to done: ${JSON.stringify(d4)}`)
       ok((await tid(page, 'link-jt').count()) === 0, 'no J&T link for a GDEX number')
       await flexTracking({})
       await page.goto('http://localhost:3000/admin/orders')
