@@ -36,6 +36,7 @@ import {
   ShoppingBasket,
   Boxes,
   Palette,
+  PackageSearch,
 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
@@ -51,6 +52,7 @@ const NAV_SECTIONS = [
     section: 'Overview',
     items: [
       { label: 'Dashboard', href: '/admin/dashboard', icon: LayoutDashboard },
+      { label: 'Orders', href: '/admin/orders', icon: PackageSearch },
     ],
   },
   {
@@ -161,6 +163,7 @@ function getPageTitle(pathname: string): string {
     [/^\/admin\/products\/import$/, 'Import products'],
     [/^\/admin\/central-market\/shifts\/[^/]+$/, 'Central Market · Shift'],
     [/^\/admin\/whatsapp\/onboard$/, 'WhatsApp · Onboard'],
+    [/^\/admin\/orders\/[^/]+$/, 'Order'],
   ]
   for (const [re, title] of exact) if (re.test(pathname)) return title
   const map: Record<string, string> = {
@@ -168,6 +171,7 @@ function getPageTitle(pathname: string): string {
     '/admin/central-market/exchanges': 'Central Market · Exchanges',
     '/admin/central-market/parked': 'Central Market · Parked sync',
     '/admin/notifications': 'Notifications',
+    '/admin/orders': 'Orders',
     '/admin/dashboard': 'Dashboard',
     '/admin/stores': 'Stores',
     '/admin/store-types': 'Store Types',

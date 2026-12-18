@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback } from 'react'
 import { Bell, CheckCheck, Package, Truck, DollarSign, AlertTriangle, Info } from 'lucide-react'
+import Link from 'next/link'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
 
@@ -117,6 +118,9 @@ export default function AdminNotificationsPage() {
                   {n.title}
                 </p>
                 <p className="text-xs text-gray-500 mt-0.5">{n.message}</p>
+                {n.type === 'order_case' && (
+                  <Link href="/admin/orders" className="inline-block text-xs font-medium text-blue-700 hover:underline mt-1">Open Orders</Link>
+                )}
                 <p className="text-[10px] text-gray-400 mt-1">
                   {new Date(n.created_at).toLocaleString('en-MY', { timeZone: 'Asia/Kuala_Lumpur' })}
                 </p>

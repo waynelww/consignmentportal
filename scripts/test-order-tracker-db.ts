@@ -1,0 +1,277 @@
+// Order tracker against the LOCAL test database (scripts/e2e/order-tracker/local-stack.sh).
+// Invented orders, a fake Shopify and a fake Flexship built from lib/flexship/fixtures/.
+// Refuses to run unless NEXT_PUBLIC_SUPABASE_URL is 127.0.0.1 / localhost.
+//
+// Run:
+//   scripts/e2e/order-tracker/local-stack.sh start
+//   eval "$(scripts/e2e/order-tracker/local-stack.sh env | sed 's/^/export /')"
+//   scripts/mobile/with-local-env.sh npx tsx scripts/test-order-tracker-db.ts
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import { parseErrorLog, parseOrderList, parseTracking, type FlexshipOrderRow, type Parsed } from '../lib/flexship/parse'
+import type { FlexshipReader } from '../lib/flexship/client'
+import { runOrderTracker } from '../lib/orders/sync'
+import { getOrderStatus } from '../lib/orders/status'
+import { runReport } from '../lib/orders/reports'
+import type { ShopifyOrderNode, ShopifyOrdersPage } from '../lib/orders/shopify'
+
+const URL_ = process.env.NEXT_PUBLIC_SUPABASE_URL ?? ''
+if (!/^http:\/\/(127\.0\.0\.1|localhost):/.test(URL_)) {
+  console.error('Refusing: NEXT_PUBLIC_SUPABASE_URL is not a local address. This test only runs on the local test stack.')
+  process.exit(1)
+}
+const db = createClient(URL_, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false } })
+const anon = createClient(URL_, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, { auth: { persistSession: false } })
+
+const fx = (f: string) => readFileSync(join(__dirname, '../lib/flexship/fixtures', f), 'utf8')
+const SECRET = 'local-test-only-flexship-secret-7731'
+process.env.FLEXSHIP_USERNAME = 'reader@example.test'
+process.env.FLEXSHIP_PASSWORD = SECRET
+
+let passed = 0
+async function step(name: string, fn: () => Promise<void>) {
+  try { await fn(); passed++; console.log(`PASS ${name}`) } catch (e) { console.error(`FAIL ${name}`); throw e }
+}
+
+// ── Fake Shopify ────────────────────────────────────────────────────────────────────────────
+// Paid Sat 12 Dec 2026 10:00 MYT → label due Mon 14 Dec 10:00 MYT (Sunday skipped).
+const PAID = '2026-12-12T02:00:00Z'
+function node(n: number, over: Partial<ShopifyOrderNode> = {}): ShopifyOrderNode {
+  return {
+    id: `gid://shopify/Order/90${n}`, name: `#${n}`, createdAt: PAID, processedAt: PAID, updatedAt: '2026-12-12T02:05:00Z',
+    cancelledAt: null, test: false, displayFinancialStatus: 'PAID', displayFulfillmentStatus: 'UNFULFILLED', sourceName: 'web',
+    email: `buyer${n}@example.test`, phone: `0120000${n % 1000}`.slice(0, 11), customer: { displayName: `Test Buyer ${n}`, email: null, phone: null },
+    shippingAddress: { name: `Test Buyer ${n}`, phone: null, province: 'Selangor', provinceCode: 'SGR' },
+    fulfillments: [], transactions: [{ kind: 'SALE', status: 'SUCCESS', processedAt: PAID }],
+    ...over,
+  }
+}
+let shopifyOrders: ShopifyOrderNode[] = []
+const resetShopify = () => {
+  shopifyOrders = [
+    node(27801),
+    node(27802, { displayFulfillmentStatus: 'FULFILLED', fulfillments: [{ createdAt: '2026-12-12T08:00:00Z', status: 'SUCCESS', trackingInfo: [] }] }),
+    node(27803),
+    node(27804),
+    node(27805),
+    node(27806, { shippingAddress: { name: 'Test Buyer', phone: null, province: 'Sabah', provinceCode: 'SBH' } }),
+    node(27807, { sourceName: 'pos' }),
+    node(27808, { displayFinancialStatus: 'PENDING', transactions: [] }),
+    node(27809, { displayFinancialStatus: 'REFUNDED' }),
+    node(27810, { cancelledAt: '2026-12-12T03:00:00Z', displayFinancialStatus: 'VOIDED' }),
+  ]
+}
+async function fakeShopify(): Promise<ShopifyOrdersPage> {
+  return { orders: { edges: shopifyOrders.map((n) => ({ cursor: n.id, node: n })), pageInfo: { hasNextPage: false, endCursor: null } } }
+}
+
+// ── Fake Flexship (read-only, from the fixtures) ────────────────────────────────────────────
+let listHtml = fx('order-list.html')
+let overrides: Record<string, Partial<FlexshipOrderRow>> = {}
+let trackingHtml: Record<string, string> = { '630000000003': fx('tracking.html') }
+let signInError: string | null = null
+class FakeReader implements FlexshipReader {
+  requests = 0
+  signedOut = false
+  async signIn() { this.requests++; if (signInError) throw new Error(signInError) }
+  async readOrderListPage() { this.requests++; return parseOrderList(listHtml) }
+  async findOrder(ref: string): Promise<Parsed<FlexshipOrderRow | null>> {
+    this.requests++
+    const r = parseOrderList(listHtml)
+    if (!r.ok) return r
+    const row = r.data.rows.find((x) => x.referenceNo === ref) ?? null
+    return { ok: true, data: row ? { ...row, ...(overrides[ref] ?? {}) } : null }
+  }
+  async readErrorLog() { this.requests++; return parseErrorLog(fx('error-log.html')) }
+  async readTracking(no: string) { this.requests++; return parseTracking(trackingHtml[no] ?? fx('tracking-none.html')) }
+  async signOut() { this.signedOut = true }
+}
+let lastReader: FakeReader | null = null
+const reader = () => (lastReader = new FakeReader())
+
+const at = (iso: string) => () => new Date(iso)
+const run = (kind: 'sync' | 'refresh', when: string, extra: Partial<Parameters<typeof runOrderTracker>[1]> = {}) =>
+  runOrderTracker(kind, { db, now: at(when), fetchShopifyPage: fakeShopify, flexship: reader, budgetMs: 50_000, ...extra })
+
+async function count(table: string, filter?: (q: ReturnType<SupabaseClient['from']>['select'] extends (...a: never[]) => infer R ? R : never) => unknown) {
+  let q = db.from(table).select('*', { count: 'exact', head: true })
+  if (filter) q = filter(q as never) as typeof q
+  const { count: c, error } = await q
+  if (error) throw new Error(`${table}: ${error.message}`)
+  return c ?? 0
+}
+async function orderBy(name: string) {
+  const { data } = await db.from('order_tracking').select('*').eq('order_name', name).single()
+  return data as Record<string, unknown>
+}
+async function openCaseTypes(name: string) {
+  const { data } = await db.from('cases').select('type').eq('order_name', name).in('status', ['open', 'acknowledged'])
+  return ((data ?? []) as { type: string }[]).map((c) => c.type).sort()
+}
+
+async function main() {
+  // Clean the tracker tables (local only).
+  for (const t of ['case_events', 'cases', 'order_tracking_events', 'order_tracking', 'order_tracker_runs', 'order_tracker_settings_log']) {
+    const { error } = await db.from(t).delete().not('id', 'is', null)
+    if (error) throw new Error(`clean ${t}: ${error.message}`)
+  }
+  await db.from('notifications').delete().eq('type', 'order_case')
+  await db.from('settings').delete().eq('key', 'order_tracker_shopify_cursor')
+  await db.from('settings').upsert({ key: 'order_tracker_emails', value: 'ops@example.test' }, { onConflict: 'key' })
+  resetShopify()
+
+  await step('first run: only paid web orders tracked, unpaid/refunded/cancelled/non-web skipped', async () => {
+    const s = await run('sync', '2026-12-15T02:00:00Z')
+    assert.equal(s.skipped, undefined)
+    assert.equal(s.shopify.tracked, 6)
+    assert.deepEqual(s.shopify.skipped, { not_web: 1, unpaid: 1, refunded: 1, cancelled: 1 })
+    assert.equal(await count('order_tracking'), 6)
+    assert.equal(s.flexship.connected, true)
+    assert.equal(s.flexship.ok, true, s.flexship.error)
+    assert.equal(s.flexship.refused, 2)
+    assert.ok(lastReader!.signedOut, 'signed out after the run')
+  })
+
+  await step('stages after the first run', async () => {
+    const st = async (n: string) => (await orderBy(n)).stage
+    assert.equal(await st('#27801'), 'in_flexship')
+    assert.equal(await st('#27802'), 'in_flexship')
+    assert.equal(await st('#27803'), 'delivered', 'J&T delivered scan on the tracking page')
+    assert.equal(await st('#27804'), 'in_flexship')
+    assert.equal(await st('#27805'), 'refused')
+    assert.equal(await st('#27806'), 'refused')
+    assert.equal((await orderBy('#27806')).region, 'east')
+    const o3 = await orderBy('#27803')
+    assert.equal(o3.tracking_no, '630000000003')
+    assert.equal(o3.picked_up_at, '2026-12-13T11:10:00+00:00')
+  })
+
+  await step('cases opened, with instant in-app alerts and alert_sent history', async () => {
+    assert.deepEqual(await openCaseTypes('#27801'), ['not_shipped'])
+    assert.deepEqual(await openCaseTypes('#27802'), ['fulfilled_not_shipped', 'not_shipped'])
+    assert.deepEqual(await openCaseTypes('#27803'), [])
+    assert.deepEqual(await openCaseTypes('#27804'), ['insufficient_stock', 'not_shipped'])
+    assert.deepEqual(await openCaseTypes('#27805'), ['refused_by_flexship'])
+    const { data: nos } = await db.from('cases').select('case_no').order('case_no')
+    assert.ok(((nos ?? []) as { case_no: string }[]).every((c) => /^C-\d{4}$/.test(c.case_no)))
+    // Instant types: refused ×2, insufficient ×1, fulfilled_not_shipped ×1 → 4 cases × 2 roles.
+    assert.equal(await count('notifications', (q) => (q as never as { eq: (a: string, b: string) => unknown }).eq('type', 'order_case')), 8)
+    assert.equal(await count('case_events', (q) => (q as never as { eq: (a: string, b: string) => unknown }).eq('kind', 'alert_sent')), 4)
+    assert.equal(await count('case_events', (q) => (q as never as { eq: (a: string, b: string) => unknown }).eq('kind', 'opened')), await count('cases'))
+  })
+
+  const before = { events: await count('order_tracking_events'), cases: await count('cases'), notes: await count('notifications'), caseEvents: await count('case_events') }
+  await step('re-running the sync never duplicates events, cases or alerts', async () => {
+    await run('sync', '2026-12-15T02:40:00Z')
+    await run('refresh', '2026-12-15T02:45:00Z')
+    assert.equal(await count('order_tracking_events'), before.events)
+    assert.equal(await count('cases'), before.cases)
+    assert.equal(await count('notifications'), before.notes)
+    assert.equal(await count('case_events'), before.caseEvents)
+  })
+
+  await step('one open case per order per type (database rule)', async () => {
+    const o = await orderBy('#27801')
+    const { error } = await db.from('cases').insert({ case_no: 'C-9999', order_tracking_id: o.id, order_name: '#27801', type: 'not_shipped', status: 'open', source: 'tracker', summary: 'dup' })
+    assert.equal(error?.code, '23505')
+  })
+
+  await step('cases auto-resolve when the order moves on', async () => {
+    overrides = { '27804': { status: 'Stock Out', statusText: 'Stock Out', trackingNo: '630000000004', stockOutDate: '2026-12-15T03:00:00.000Z' } }
+    trackingHtml['630000000004'] = fx('tracking-list.html') // picked up, then a problem scan
+    await run('refresh', '2026-12-15T03:30:00Z')
+    assert.deepEqual(await openCaseTypes('#27804'), ['problem_scan'])
+    const { data: closed } = await db.from('cases').select('type, status, resolved_by').eq('order_name', '#27804').eq('status', 'auto_resolved')
+    assert.deepEqual(((closed ?? []) as { type: string }[]).map((c) => c.type).sort(), ['insufficient_stock', 'not_shipped'])
+    assert.ok(((closed ?? []) as { resolved_by: string }[]).every((c) => c.resolved_by === 'system'))
+    assert.equal(await count('case_events', (q) => (q as never as { eq: (a: string, b: string) => unknown }).eq('kind', 'auto_resolved')), 2)
+  })
+
+  await step('Shopify cancel after tracking ends the order and resolves its cases', async () => {
+    shopifyOrders = shopifyOrders.map((n) => (n.name === '#27801' ? { ...n, cancelledAt: '2026-12-15T04:00:00Z', updatedAt: '2026-12-15T04:00:00Z' } : n))
+    const s = await run('refresh', '2026-12-15T04:10:00Z')
+    assert.equal(s.shopify.ended, 1)
+    assert.equal((await orderBy('#27801')).stage, 'cancelled')
+    assert.deepEqual(await openCaseTypes('#27801'), [])
+  })
+
+  await step('parse failure keeps the last good data and records the error', async () => {
+    const o2 = await orderBy('#27802')
+    listHtml = fx('order-list-changed.html')
+    const s = await run('refresh', '2026-12-15T05:00:00Z')
+    assert.equal(s.flexship.ok, false)
+    assert.match(s.flexship.error ?? '', /order list|column|reference|status/i)
+    const after = await orderBy('#27802')
+    assert.equal(after.flexship_status, o2.flexship_status, 'last good status kept')
+    const { data: last } = await db.from('order_tracker_runs').select('flexship_ok, flexship_error').eq('kind', 'refresh').order('started_at', { ascending: false }).limit(1).single()
+    assert.equal((last as { flexship_ok: boolean }).flexship_ok, false)
+    assert.ok((last as { flexship_error: string }).flexship_error)
+    listHtml = fx('order-list.html')
+  })
+
+  await step('no secret in logs, run rows or results', async () => {
+    const logs: string[] = []
+    const orig = console.error
+    console.error = (...a: unknown[]) => { logs.push(a.map(String).join(' ')) }
+    signInError = `Flexship sign-in refused for reader@example.test password=${SECRET}`
+    const s = await run('refresh', '2026-12-15T06:00:00Z')
+    console.error = orig
+    signInError = null
+    const everything = JSON.stringify(s) + logs.join('\n')
+    assert.ok(!everything.includes(SECRET), 'password leaked')
+    assert.ok(!everything.includes('reader@example.test'), 'username leaked')
+    const { data: runs } = await db.from('order_tracker_runs').select('*')
+    assert.ok(!JSON.stringify(runs).includes(SECRET))
+  })
+
+  await step('getOrderStatus by order no, phone and email', async () => {
+    const now = new Date('2026-12-15T06:00:00Z')
+    const a = await getOrderStatus({ orderName: '27803' }, { db, now })
+    assert.equal(a.orders.length, 1)
+    assert.equal(a.orders[0].stage, 'delivered')
+    assert.ok(a.orders[0].tracking_link)
+    const phone = (await orderBy('#27803')).phone as string
+    const b = await getOrderStatus({ phone: `+${phone}` }, { db, now })
+    assert.ok(b.orders.some((o) => o.order_name === '#27803'))
+    const c = await getOrderStatus({ email: 'BUYER27803@example.test' }, { db, now })
+    assert.equal(c.orders[0]?.order_name, '#27803')
+    assert.equal((await getOrderStatus({ orderName: '#00000' }, { db, now })).orders.length, 0)
+  })
+
+  await step('daily digest and weekly report email the team (fake sender) and log alert_sent', async () => {
+    const sent: { to: string[]; subject: string; bodyHtml: string }[] = []
+    const send = async (p: { to: string[]; subject: string; bodyHtml: string }) => { sent.push(p); return { ok: true } }
+    const d = await runReport('daily', { db, now: new Date('2026-12-16T01:00:00Z'), send })
+    assert.equal(d.ok, true)
+    assert.deepEqual(sent[0].to, ['ops@example.test'])
+    assert.ok(!sent[0].bodyHtml.includes(SECRET))
+    const w = await runReport('weekly', { db, now: new Date('2026-12-21T01:00:00Z'), send })
+    assert.equal(w.ok, true)
+    assert.equal(sent.length, 2)
+    await db.from('settings').upsert({ key: 'order_tracker_emails', value: '' }, { onConflict: 'key' })
+    const none = await runReport('daily', { db, now: new Date('2026-12-16T01:00:00Z'), send })
+    assert.equal(none.ok, false)
+    assert.match(none.error ?? '', /no recipients/)
+    await db.from('settings').upsert({ key: 'order_tracker_emails', value: 'ops@example.test' }, { onConflict: 'key' })
+  })
+
+  await step('customer tables are unreadable by anon and authenticated users', async () => {
+    for (const t of ['order_tracking', 'order_tracking_events', 'cases', 'case_events', 'order_tracker_runs', 'order_tracker_settings_log']) {
+      const r = await anon.from(t).select('*').limit(1)
+      assert.ok(r.error, `anon could read ${t}`)
+    }
+    const authed = createClient(URL_, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, { auth: { persistSession: false } })
+    const { error: signErr } = await authed.auth.signInWithPassword({ email: 'tracker-admin@example.test', password: 'local-test-only-123' })
+    assert.equal(signErr, null)
+    for (const t of ['order_tracking', 'cases', 'case_events', 'order_tracking_events']) {
+      const r = await authed.from(t).select('*').limit(1)
+      assert.ok(r.error, `authenticated user could read ${t}`)
+    }
+  })
+
+  console.log(`order tracker database tests: ${passed} passed`)
+}
+
+main().catch((e) => { console.error(e); process.exit(1) })
