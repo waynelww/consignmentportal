@@ -616,24 +616,55 @@ async function failureFlow(browser, cookies) {
       await flexShipped({}); await flexTracking({})
       return `${f.ordersRead}/${f.due} read, ${f.trackingFailed} tracking pages failed`
     })
-    await check(S, 'a Ninja Van parcel (MY… number, day-first dates, English statuses) is read from the tracking page', async () => {
+    await check(S, 'a GDEX parcel (MY… number, day-first dates, English statuses) is read from the tracking page', async () => {
       await flexMode('ok')
       const [o4] = await rest('order_tracking?select=id&order_name=eq.%2327804')
       // #27804 already shows Stock Out with a tracking no, so the run reads only its tracking page.
       await rest(`order_tracking?id=eq.${o4.id}`, { method: 'PATCH', body: JSON.stringify({ tracking_no: 'MY0000000004', flexship_status: 'Stock Out', flexship_read_at: '2026-12-01T00:00:00Z' }) })
-      await flexTracking({ MY0000000004: 'tracking-ninjavan.html' })
+      await flexTracking({ MY0000000004: 'tracking-gdex.html' })
       const seen = (await flexLog()).length
       await clickRefresh(page)
       await toast(page, /Refreshed/, 90_000)
       ok((await flexLog()).slice(seen).some((x) => x.route.startsWith('information/order_tracking')), 'tracking page not read')
       const runs = await rest('order_tracker_runs?select=flexship_ok,flexship_error,summary&kind=eq.refresh&order=started_at.desc&limit=1')
       ok(runs[0]?.flexship_ok === true && !runs[0]?.summary?.flexship?.trackingFailed, JSON.stringify(runs[0] ?? {}).slice(0, 200))
-      const [o] = await rest('order_tracking?select=picked_up_at,delivered_at,last_scan_place&order_name=eq.%2327804')
-      ok(o.delivered_at?.startsWith('2026-11-19T04:06:07') && o.picked_up_at?.startsWith('2026-11-18T07:28:32') && o.last_scan_place === 'Kajang', JSON.stringify(o))
+      const [o] = await rest('order_tracking?select=picked_up_at,delivered_at,last_scan_place,courier&order_name=eq.%2327804')
+      ok(o.delivered_at?.startsWith('2026-11-19T04:06:07') && o.picked_up_at?.startsWith('2026-11-18T07:28:37') && o.last_scan_place === 'Bangi' && o.courier === 'GDEX', JSON.stringify(o))
       const ev = await rest(`order_tracking_events?select=kind&source=eq.courier&order_tracking_id=eq.${o4.id}`)
       ok(['picked_up', 'arrived', 'out_for_delivery', 'delivered'].every((k) => ev.some((e) => e.kind === k)), JSON.stringify(ev))
       await flexTracking({})
       return `delivered ${o.delivered_at}, ${ev.length} scans`
+    })
+    await check(S, 'sent by hand (Office): Insufficient Stock + Shopify GDEX number = no stock case, tracked from Shopify, shown on the order', async () => {
+      await flexMode('ok')
+      const [o4] = await rest('order_tracking?select=id&order_name=eq.%2327804')
+      // Like BOOM collab orders: Flexship says Insufficient Stock for ever, Office sent it with GDEX.
+      await rest(`order_tracking?id=eq.${o4.id}`, { method: 'PATCH', body: JSON.stringify({
+        flexship_status: 'Insufficient Stock', flexship_stock_issue: true, shopify_fulfilled_at: '2026-11-18T07:00:00Z',
+        shopify_tracking_no: 'MY0000000004', tracking_no: null, courier: null, label_at: null, picked_up_at: null, last_scan_at: null,
+        last_scan_place: null, out_for_delivery_at: null, delivered_at: null, stage: 'in_flexship', flexship_read_at: '2026-12-01T00:00:00Z',
+      }) })
+      await fetch('http://127.0.0.1:8444/set', { method: 'POST', body: JSON.stringify({ fulfil: { '#27804': 'MY 0000000004' } }) })
+      await flexTracking({ MY0000000004: 'tracking-gdex.html' })
+      const seen = (await flexLog()).length
+      await clickRefresh(page)
+      await toast(page, /Refreshed/, 90_000)
+      const log = (await flexLog()).slice(seen)
+      ok(!log.some((x) => /27804/.test(x.ref ?? '')), 'sent by hand: Flexship was searched again')
+      ok(log.some((x) => x.route.startsWith('information/order_tracking')), 'tracking page not read')
+      const [o] = await rest('order_tracking?select=flexship_stock_issue,tracking_no,courier,delivered_at&order_name=eq.%2327804')
+      ok(o.flexship_stock_issue === false && o.tracking_no === 'MY0000000004' && o.courier === 'GDEX' && o.delivered_at?.startsWith('2026-11-19T04:06:07'), JSON.stringify(o))
+      const stock = await rest('cases?select=case_no&order_name=eq.%2327804&type=in.(insufficient_stock,fulfilled_not_shipped)&status=in.(open,acknowledged)')
+      ok(stock.length === 0, `stock case still open: ${JSON.stringify(stock)}`)
+      await page.goto('http://localhost:3000/admin/orders/27804')
+      await tid(page, 'sent-by-hand').waitFor()
+      ok((await tid(page, 'sent-by-hand').innerText()).trim() === 'Sent by hand (Office)')
+      ok(/MY0000000004 · GDEX/.test(await page.locator('body').innerText()), 'courier GDEX not shown')
+      ok(/^Sent by hand \(Office\)\./.test((await tid(page, 'team-line').innerText()).trim()), await tid(page, 'team-line').innerText())
+      ok((await tid(page, 'link-jt').count()) === 0, 'no J&T link for a GDEX number')
+      await flexTracking({})
+      await page.goto('http://localhost:3000/admin/orders')
+      return `stock flag cleared, ${o.courier} ${o.tracking_no} delivered ${o.delivered_at}`
     })
     await check(S, 'back to normal: banner goes away', async () => {
       await flexMode('ok')

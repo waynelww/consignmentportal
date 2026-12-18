@@ -70,6 +70,8 @@ async function fakeShopify(): Promise<ShopifyOrdersPage> {
 // ── Fake Flexship (read-only, from the fixtures) ────────────────────────────────────────────
 let listHtml = fx('order-list.html')
 let overrides: Record<string, Partial<FlexshipOrderRow>> = {}
+/** Orders that are not in the fixture list but should be found as a copy of a fixture row (ref → fixture ref). */
+const asRef: Record<string, string> = {}
 let trackingHtml: Record<string, string> = { '630000000003': fx('tracking.html') }
 let signInError: string | null = null
 let findThrows: string | null = null
@@ -90,15 +92,16 @@ class FakeReader implements FlexshipReader {
     if (!r.ok) return r
     // Like the real search by "#<no>": only that order's rows come back. Nothing found = the real
     // "You have not made any previous orders!" page, with no results table at all.
-    const mine = r.data.rows.filter((x) => x.html.includes(`data-ref="#${ref}"`))
+    const fxRef = asRef[ref] ?? ref
+    const mine = r.data.rows.filter((x) => x.html.includes(`data-ref="#${fxRef}"`))
     if (!mine.length) {
       const none = parseOrderList(fx('order-list-none.html'))
       if (!none.ok) return none
       return pickOrderRow(none.data.rows, ref)
     }
-    const p = pickOrderRow(mine, ref)
+    const p = pickOrderRow(mine, fxRef)
     if (!p.ok) return p
-    return { ok: true, data: p.data ? { ...p.data, ...(overrides[ref] ?? {}) } : null }
+    return { ok: true, data: p.data ? { ...p.data, ...(fxRef !== ref ? { referenceNo: ref } : {}), ...(overrides[ref] ?? {}) } : null }
   }
   async readErrorLog() { this.requests++; return parseErrorLog(fx('error-log.html')) }
   async readTracking(no: string) { this.requests++; return parseTracking(trackingHtml[no] ?? fx('tracking-none.html')) }
@@ -335,23 +338,66 @@ async function main() {
     delete trackingHtml['630000000002']
   })
 
-  await step('a Ninja Van parcel (MY… number) is read from the same tracking page', async () => {
+  await step('a GDEX parcel (MY… number) is read from the same tracking page', async () => {
     // Its page: day-first dates, English statuses, and tracking-item templates in the page script.
     await db.from('order_tracking').update({ flexship_read_at: '2026-12-01T00:00:00Z' }).not('id', 'is', null)
     await db.from('order_tracking').update({ tracking_no: 'MY0000000002', flexship_status: 'Stock Out' }).eq('order_name', '#27802')
-    trackingHtml['MY0000000002'] = fx('tracking-ninjavan.html')
+    trackingHtml['MY0000000002'] = fx('tracking-gdex.html')
     const s = await run('refresh', '2026-12-16T07:55:00Z')
     assert.equal(s.flexship.ok, true, s.flexship.error)
     assert.equal(s.flexship.trackingFailed, undefined)
     const o = await orderBy('#27802')
-    assert.equal(o.picked_up_at, '2026-11-18T07:28:32+00:00')
+    assert.equal(o.picked_up_at, '2026-11-18T07:28:37+00:00')
     assert.equal(o.delivered_at, '2026-11-19T04:06:07+00:00')
-    assert.equal(o.last_scan_place, 'Kajang')
+    assert.equal(o.last_scan_place, 'Bangi')
+    assert.equal(o.courier, 'GDEX')
     const { data: ev } = await db.from('order_tracking_events').select('kind, raw_label').eq('order_tracking_id', o.id).eq('source', 'courier').gte('at', '2026-11-18').lt('at', '2026-11-20')
     const kinds = ((ev ?? []) as { kind: string; raw_label: string }[])
     assert.deepEqual([...new Set(kinds.map((e) => e.kind))].sort(), ['arrived', 'delivered', 'out_for_delivery', 'picked_up'])
     assert.ok(kinds.some((e) => e.raw_label === 'Pickup'))
     delete trackingHtml['MY0000000002']
+  })
+
+  await step('sent by hand (Office): a BOOM-like order is never a stock case and is tracked from the Shopify GDEX number', async () => {
+    // Paid 9 Nov; Office sent it with GDEX (Shopify fulfilled, MY number); Flexship says Insufficient Stock for ever.
+    const paid = '2026-11-09T04:00:00Z'
+    shopifyOrders.push(node(27812, {
+      createdAt: paid, processedAt: paid, updatedAt: '2026-12-16T07:50:00Z', transactions: [{ kind: 'SALE', status: 'SUCCESS', processedAt: paid }],
+      displayFulfillmentStatus: 'FULFILLED',
+      fulfillments: [{ createdAt: '2026-11-18T07:00:00Z', status: 'SUCCESS', trackingInfo: [{ number: 'MY 37388709509', company: 'GDEX' }] }],
+    }))
+    asRef['27812'] = '27804'
+    overrides['27812'] = { status: 'Insufficient Stock', statusText: 'Insufficient Stock', trackingNo: null, stockOutDate: null, deliveredDate: null }
+    trackingHtml['MY37388709509'] = fx('tracking-gdex.html')
+    const notesBefore = await count('notifications')
+    const s = await run('refresh', '2026-12-16T07:56:00Z')
+    assert.equal(s.flexship.ok, true, s.flexship.error)
+    assert.ok(searched.includes('27812'), 'Flexship was read once')
+    let o = await orderBy('#27812')
+    assert.equal(o.flexship_status, 'Insufficient Stock')
+    assert.equal(o.flexship_stock_issue, false)
+    assert.equal(o.shopify_tracking_no, 'MY37388709509')
+    assert.equal(o.tracking_no, 'MY37388709509')
+    assert.equal(o.courier, 'GDEX')
+    assert.equal(o.picked_up_at, '2026-11-18T07:28:37+00:00')
+    assert.equal(o.delivered_at, '2026-11-19T04:06:07+00:00', 'delivered from the GDEX "Delivered" row')
+    assert.equal(o.last_scan_place, 'Bangi')
+    assert.deepEqual(await openCaseTypes('#27812'), [])
+    assert.equal(await count('cases', (q) => (q as never as { eq: (a: string, b: string) => unknown }).eq('order_name', '#27812')), 0, 'no stock case, ever')
+    assert.equal(await count('notifications'), notesBefore, 'no alert')
+    const { data: ev } = await db.from('order_tracking_events').select('kind').eq('order_tracking_id', o.id)
+    assert.ok(!((ev ?? []) as { kind: string }[]).some((e) => e.kind === 'insufficient_stock'))
+    // An old stock flag (from before this rule) is cleared, still with no case or alert.
+    await db.from('order_tracking').update({ flexship_stock_issue: true, stage: 'label', delivered_at: null, flexship_read_at: '2026-12-01T00:00:00Z' }).eq('id', o.id)
+    const n0 = searched.length
+    await run('refresh', '2026-12-16T07:57:00Z')
+    assert.ok(!searched.slice(n0).includes('27812'), 'sent by hand: Flexship is not searched again, only the tracking page')
+    o = await orderBy('#27812')
+    assert.equal(o.flexship_stock_issue, false)
+    assert.equal(o.delivered_at, '2026-11-19T04:06:07+00:00')
+    assert.equal(await count('cases', (q) => (q as never as { eq: (a: string, b: string) => unknown }).eq('order_name', '#27812')), 0)
+    assert.equal(await count('notifications'), notesBefore)
+    delete overrides['27812']
   })
 
   await step('out of time: Flexship reads stop cleanly (flexship_ok true, fewer orders read, no error)', async () => {

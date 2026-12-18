@@ -473,19 +473,28 @@ export const SCAN_LABELS: Record<string, EventKind> = {
 }
 
 /**
- * Ninja Van parcels (tracking numbers starting "MY") show English one-word statuses on the same
- * Flexship tracking page. Only statuses seen on the live page are mapped; anything else is
- * counted as unrecognised, never guessed.
+ * GDEX parcels (tracking numbers starting "MY": BOOM collab orders sent by hand from Office) show
+ * English statuses on the same Flexship tracking page. Matched as whole words, case-insensitive,
+ * ignoring spaces, underscores and hyphens. Anything else is counted as unrecognised (no error,
+ * never guessed).
  */
 export const SCAN_LABELS_EN: Record<string, EventKind> = {
-  pickup: 'picked_up',
   pickedup: 'picked_up',
+  pickup: 'picked_up',
   intransit: 'arrived', // a scan at a hub or station on the way
+  departed: 'departed',
+  arrived: 'arrived',
   outfordelivery: 'out_for_delivery',
   delivered: 'delivered',
+  failed: 'problem',
+  faileddelivery: 'problem',
+  exception: 'problem',
+  return: 'problem',
+  returnedtosender: 'problem',
+  onhold: 'problem',
 }
 
-/** Event kind for a scan label (Chinese, possibly with extra text around it; or a Ninja Van English status), or null. */
+/** Event kind for a scan label (Chinese, possibly with extra text around it; or a GDEX English status), or null. */
 export function mapScanLabel(label: string): EventKind | null {
   const en = SCAN_LABELS_EN[label.replace(/[\s_-]+/g, '').toLowerCase()]
   if (en) return en
@@ -528,7 +537,7 @@ const DMY_DATETIME_RE = /\b(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}:\d{2}(?::\d{
 
 /**
  * Date and time of a tracking item as "YYYY-MM-DD HH:MM[:SS]" (Malaysia time), or null.
- * J&T items show "2026-12-18 09:00:43"; Ninja Van items show "19/11/2026 12:06:07" (day first,
+ * J&T items show "2026-12-18 09:00:43"; GDEX items show "19/11/2026 12:06:07" (day first,
  * as everywhere on Flexship).
  */
 export function itemDateTime(text: string): string | null {
@@ -542,7 +551,7 @@ export function itemDateTime(text: string): string | null {
 }
 
 /**
- * The .tracking-item scans of the real tracking page (J&T or Ninja Van), or null if the page has no tracking list.
+ * The .tracking-item scans of the real tracking page (J&T or GDEX), or null if the page has no tracking list.
  * `found` counts the item blocks seen, including any without a readable date.
  */
 export function trackingItems(html: string): { found: number; items: { date: string; label: string; place: string | null }[] } | null {

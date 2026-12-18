@@ -1,13 +1,14 @@
 // LOCAL TEST ONLY: mock Shopify Admin GraphQL for the order tracker E2E (never real Shopify).
 // HTTPS :8443 answers the tracker's read-only orders query with made-up orders; refuses any
-// mutation. HTTP :8444 is the control port: GET /log, POST /set {"cancel":"#27801"}.
+// mutation. HTTP :8444 is the control port: GET /log, POST /set {"cancel":"#27801"},
+// {"fulfil":{"#27804":"MY0000000004"}} (fulfilled with that tracking number, e.g. sent by hand), {"reset":true}.
 import https from 'node:https'
 import http from 'node:http'
 import { readFileSync } from 'node:fs'
 
 const dir = process.env.MOCK_CERT_DIR.replace(/\/?$/, '/')
 const PAID = '2026-12-12T02:00:00Z' // Sat 12 Dec 2026, 10:00 MYT
-const state = { log: [], cancelled: new Set() }
+const state = { log: [], cancelled: new Set(), fulfilled: {} }
 
 function node(n, over = {}) {
   return {
@@ -35,7 +36,9 @@ function orders() {
   // 50 Shopify test orders (test: true): tracked but never read from Flexship, no cases; they
   // make the list long enough to page.
   for (let i = 0; i < 50; i++) list.push(node(28000 + i, { test: true, createdAt: `2026-12-1${i % 6}T0${i % 9}:00:00Z`, processedAt: `2026-12-1${i % 6}T0${i % 9}:00:00Z`, transactions: [] }))
-  return list.map((o) => (state.cancelled.has(o.name) ? { ...o, cancelledAt: '2026-12-15T04:00:00Z', updatedAt: '2026-12-15T04:00:00Z' } : o))
+  return list
+    .map((o) => (state.fulfilled[o.name] ? { ...o, displayFulfillmentStatus: 'FULFILLED', updatedAt: '2026-12-15T05:00:00Z', fulfillments: [{ createdAt: '2026-11-18T07:00:00Z', status: 'SUCCESS', trackingInfo: [{ number: state.fulfilled[o.name], company: 'GDEX' }] }] } : o))
+    .map((o) => (state.cancelled.has(o.name) ? { ...o, cancelledAt: '2026-12-15T04:00:00Z', updatedAt: '2026-12-15T04:00:00Z' } : o))
 }
 
 https.createServer({ key: readFileSync(dir + 'mock-key.pem'), cert: readFileSync(dir + 'mock-cert.pem') }, (req, res) => {
@@ -68,7 +71,8 @@ http.createServer((req, res) => {
     if (req.url === '/set') {
       const b = JSON.parse(body || '{}')
       if (b.cancel) state.cancelled.add(b.cancel)
-      if (b.reset) state.cancelled.clear()
+      if (b.fulfil) Object.assign(state.fulfilled, b.fulfil)
+      if (b.reset) { state.cancelled.clear(); state.fulfilled = {} }
       return res.end('{"ok":true}')
     }
     res.statusCode = 404

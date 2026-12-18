@@ -6,7 +6,7 @@ import { normalizePhone } from '@/lib/gang/phone'
 import { flexshipTrackingUrl, jtTrackingUrl } from '@/lib/flexship/config'
 import { customerLine, teamLine } from './lines'
 import {
-  checkinDue, computeStage, deliveryDue, dueForStage, flexshipStartedPicking, labelDue, pickupDue, scanDue,
+  checkinDue, computeStage, courierFor, deliveryDue, dueForStage, flexshipStartedPicking, labelDue, pickupDue, scanDue, sentByHand,
 } from './stages'
 import { loadTargets } from './targets'
 import { fmtDuration, nextBatch } from './time'
@@ -39,6 +39,8 @@ export interface OrderStatus {
   open_cases: { case_no: string; type: string; type_label: string; status: string; opened_at: string; summary: string; promised_update_at: string | null }[]
   tracking_no: string | null
   courier: string | null
+  /** Sent by hand from Office (HQ) with the Shopify tracking number, not by Flexship. */
+  sent_by_hand: boolean
   tracking_link: string | null
   flexship_link: string | null
   flexship_status: string | null
@@ -97,8 +99,10 @@ export function buildOrderStatus(o: OrderRow, events: EventRow[], cases: CaseRow
         opened_at: c.opened_at, summary: c.summary, promised_update_at: c.promised_update_at,
       })),
     tracking_no: trackingNo,
-    courier: o.courier ?? (trackingNo ? 'J&T' : null),
-    tracking_link: trackingNo ? jtTrackingUrl(trackingNo) : null,
+    courier: courierFor(trackingNo) === 'GDEX' ? 'GDEX' : o.courier ?? (trackingNo ? 'J&T' : null),
+    sent_by_hand: sentByHand(o),
+    // The J&T site only knows J&T numbers; the Flexship parcel page shows GDEX parcels too.
+    tracking_link: trackingNo && courierFor(trackingNo) !== 'GDEX' ? jtTrackingUrl(trackingNo) : null,
     flexship_link: trackingNo ? flexshipTrackingUrl(trackingNo) : null,
     flexship_status: o.flexship_status,
     expected_ship_batch: shipBatch ? shipBatch.toISOString() : null,

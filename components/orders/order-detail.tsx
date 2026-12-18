@@ -25,6 +25,7 @@ interface Status {
   late: { what: string; due_at: string; late_text: string }[]
   tracking_no: string | null
   courier: string | null
+  sent_by_hand: boolean
   tracking_link: string | null
   flexship_link: string | null
   flexship_status: string | null
@@ -161,6 +162,7 @@ export function OrderDetail({ orderName }: { orderName: string }) {
           <h1 className="text-2xl font-bold text-[#0A0A0A]">{s.order_name}</h1>
           <StagePill stage={s.stage} label={s.stage_label} />
           {s.is_test && <span className="text-xs text-gray-400">(Shopify test order)</span>}
+          {s.sent_by_hand && <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800" data-testid="sent-by-hand">Sent by hand (Office)</span>}
         </div>
         <p className="text-sm text-gray-800" data-testid="team-line">{s.team_line}</p>
         <div className="rounded-lg bg-gray-50 px-3 py-2">
@@ -175,7 +177,7 @@ export function OrderDetail({ orderName }: { orderName: string }) {
         <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2">
           <Fact label="Paid">{s.paid_at ? fmtDayTime(s.paid_at) : '–'}</Fact>
           <Fact label="Ship to">{s.customer.ship_state ?? '–'}{s.region === 'east' ? ' (East)' : ''}</Fact>
-          <Fact label="Flexship status">{s.flexship_status ?? '–'}</Fact>
+          <Fact label="Flexship status">{s.sent_by_hand ? `Not shipped by Flexship${s.flexship_status ? ` (${s.flexship_status})` : ''}` : s.flexship_status ?? '–'}</Fact>
           <Fact label="Tracking no">{s.tracking_no ? `${s.tracking_no}${s.courier ? ` · ${s.courier}` : ''}` : '–'}</Fact>
           <Fact label="Expected ship">{s.expected_ship_batch ? `${fmtDay(s.expected_ship_batch)}, ${fmtTime(s.expected_ship_batch)}` : '–'}</Fact>
           <Fact label="Expected delivery">{s.expected_delivery_day ? `by ${fmtDay(s.expected_delivery_day)}` : '–'}</Fact>
@@ -210,7 +212,7 @@ export function OrderDetail({ orderName }: { orderName: string }) {
               <span className="text-gray-400 whitespace-nowrap w-28 shrink-0">{fmtDayTime(e.at)}</span>
               <span className="min-w-0 break-words">
                 <span className={cn('font-medium', e.kind === 'problem' || e.kind === 'refused' || e.kind === 'insufficient_stock' ? 'text-red-700' : 'text-gray-900')}>{KIND_LABELS[e.kind] ?? e.kind}</span>
-                <span className="text-gray-500"> · {SOURCE_LABELS[e.source] ?? e.source}{e.place ? ` · ${e.place}` : ''}{e.raw_label && e.source !== 'courier' ? ` · ${e.raw_label}` : ''}</span>
+                <span className="text-gray-500"> · {e.source === 'courier' && s.courier === 'GDEX' ? 'GDEX' : SOURCE_LABELS[e.source] ?? e.source}{e.place ? ` · ${e.place}` : ''}{e.raw_label && e.source !== 'courier' ? ` · ${e.raw_label}` : ''}</span>
               </span>
             </li>
           ))}

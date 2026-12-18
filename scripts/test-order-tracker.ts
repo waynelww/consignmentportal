@@ -12,7 +12,7 @@ import {
 } from '../lib/flexship/parse'
 import { flexshipTimeoutMs, isLoginRoute, orderSearchPath, redactSecrets } from '../lib/flexship/config'
 import { FlexshipClient, FlexshipOutOfTime } from '../lib/flexship/client'
-import { computeStage, deliveryDue, expectedCases, labelDue, pickupDue, regionForState, type StageFacts } from '../lib/orders/stages'
+import { computeStage, courierFor, deliveryDue, expectedCases, labelDue, pickupDue, regionForState, sentByHand, type StageFacts } from '../lib/orders/stages'
 import { addHoursSkippingSundays, nextBatch, parseBatches } from '../lib/orders/time'
 import { CUSTOMER_FORBIDDEN, customerLine, teamLine, type LineFacts } from '../lib/orders/lines'
 import { DEFAULT_TARGETS, validateTargetEdit, parseEmails } from '../lib/orders/targets'
@@ -243,29 +243,35 @@ test('tracking pages: real J&T shape (nested tracking-item divs, newest first)',
   assert.equal(parseTracking('<div class="tracking-list"><div class="tracking-item"><div class="date">soon</div><div class="content">快件揽收</div></div></div>').ok, false)
 })
 
-test('tracking pages: Ninja Van parcel (day-first dates, English statuses, script templates ignored)', () => {
-  const r = parseTracking(fx('tracking-ninjavan.html'))
+test('tracking pages: GDEX parcel (day-first dates, English statuses, script templates ignored)', () => {
+  const r = parseTracking(fx('tracking-gdex.html'))
   assert.ok(r.ok, r.ok ? '' : r.reason)
   if (!r.ok) return
-  assert.equal(r.data.scans.length, 8, 'the 2 tracking-item templates in the page script are not scans')
+  assert.equal(r.data.scans.length, 6, 'the 2 tracking-item templates in the page script are not scans')
   assert.equal(r.data.unrecognised, 0)
-  assert.deepEqual(r.data.scans.map((s) => s.kind), ['picked_up', 'picked_up', 'arrived', 'arrived', 'arrived', 'arrived', 'out_for_delivery', 'delivered'])
-  assert.equal(r.data.scans[0].at, '2026-11-18T07:28:32.000Z', '18/11/2026 15:28:32 MYT, day first')
-  assert.equal(r.data.scans.at(-1)!.at, '2026-11-19T04:06:07.000Z')
-  assert.equal(r.data.scans.at(-1)!.place, 'Kajang')
-  assert.equal(r.data.scans[4].place, 'PJY Hub (Petaling Jaya)')
+  assert.deepEqual(r.data.scans.map((s) => s.kind), ['picked_up', 'arrived', 'arrived', 'arrived', 'out_for_delivery', 'delivered'])
+  assert.equal(r.data.scans[0].at, '2026-11-18T07:28:37.000Z', '18/11/2026 15:28:37 MYT, day first')
+  assert.equal(r.data.scans[0].place, 'Ampang')
+  assert.equal(r.data.scans[1].place, 'Auto Hub')
+  assert.equal(r.data.scans[2].place, 'PJY Hub (Petaling Jaya)', 'brackets kept')
+  assert.equal(r.data.scans.at(-1)!.at, '2026-11-19T04:06:07.000Z', 'delivered 19/11/2026 12:06:07 MYT')
+  assert.equal(r.data.scans.at(-1)!.place, 'Bangi')
   // Dates.
   assert.equal(itemDateTime('2026-12-18 09:00:43'), '2026-12-18 09:00:43')
   assert.equal(itemDateTime('19/11/2026 12:06:07'), '2026-11-19 12:06:07')
   assert.equal(itemDateTime('1/2/2026 8:05'), '2026-02-01 8:05')
   assert.equal(itemDateTime('19/13/2026 12:06:07'), null, 'no month 13')
   assert.equal(itemDateTime('19/11/2026'), null, 'no time')
-  // English statuses: exact words only, nothing guessed.
-  assert.equal(mapScanLabel('Pickup'), 'picked_up')
-  assert.equal(mapScanLabel('InTransit'), 'arrived')
-  assert.equal(mapScanLabel('OutForDelivery'), 'out_for_delivery')
-  assert.equal(mapScanLabel('Out For Delivery'), 'out_for_delivery')
-  assert.equal(mapScanLabel('Delivered'), 'delivered')
+  // English statuses: case, spaces, underscores and hyphens ignored; unseen words are not guessed.
+  const en: [string, string][] = [
+    ['PickedUp', 'picked_up'], ['Picked Up', 'picked_up'], ['Pickup', 'picked_up'], ['picked_up', 'picked_up'],
+    ['InTransit', 'arrived'], ['In Transit', 'arrived'], ['Departed', 'departed'], ['Arrived', 'arrived'],
+    ['OutForDelivery', 'out_for_delivery'], ['Out For Delivery', 'out_for_delivery'], ['out-for-delivery', 'out_for_delivery'],
+    ['Delivered', 'delivered'], ['DELIVERED', 'delivered'],
+    ['Failed', 'problem'], ['FailedDelivery', 'problem'], ['Failed Delivery', 'problem'], ['Exception', 'problem'],
+    ['Return', 'problem'], ['ReturnedToSender', 'problem'], ['Returned To Sender', 'problem'], ['OnHold', 'problem'], ['on_hold', 'problem'],
+  ]
+  for (const [label, kind] of en) assert.equal(mapScanLabel(label), kind, label)
   assert.equal(mapScanLabel('DeliveryException'), null, 'unseen status: unrecognised, not guessed')
   assert.equal(mapScanLabel('Delivered to neighbour'), null)
   // A page whose only "tracking-item" text is in its script has no scans to read: not mistaken for scans.
@@ -413,6 +419,56 @@ test('applyFlexshipRow and applyScans', () => {
 })
 
 // ── Shopify: what is tracked ────────────────────────────────────────────────────────────────
+test('sent by hand (Office): a BOOM-like order is not a stock problem and is tracked from Shopify', () => {
+  // Paid 9 Nov, Flexship: Insufficient Stock for ever; Office sent it with GDEX (Shopify fulfilled, MY number).
+  const boom = order({
+    order_name: '#26782', paid_at: '2026-11-09T04:00:00Z', placed_at: '2026-11-09T04:00:00Z',
+    flexship_status: 'Insufficient Stock', flexship_stock_issue: true, flexship_read_at: '2026-12-18T05:00:00Z',
+    shopify_fulfilled_at: '2026-11-18T07:00:00Z', shopify_tracking_no: 'MY37388709509',
+  })
+  const now = '2026-12-18T06:00:00Z'
+  assert.equal(sentByHand(boom), true)
+  assert.equal(sentByHand({ ...boom, flexship_status: null }), true, 'no Delivery Order in Flexship (read) + Shopify tracking no')
+  assert.equal(sentByHand({ ...boom, flexship_status: null, flexship_read_at: null }), false, 'Flexship not read yet: unknown')
+  assert.equal(sentByHand({ ...boom, shopify_tracking_no: null }), false, 'no Shopify tracking number: a real stock problem')
+  assert.equal(sentByHand({ ...boom, flexship_status: 'Stock Out' }), false, 'shipped by Flexship')
+  assert.equal(sentByHand({ ...boom, shopify_cancelled: true }), false)
+  // No stock case and no "fulfilled but not shipped" case, even long overdue, even with the stock flag still set.
+  const noLabel = types(boom, now)
+  assert.ok(!noLabel.includes('insufficient_stock') && !noLabel.includes('fulfilled_not_shipped'), noLabel.join())
+  assert.ok(types({ ...boom, shopify_tracking_no: null }, now).includes('insufficient_stock'), 'without the Shopify number it is still a stock case')
+  // Courier cases still apply: tracked like any parcel.
+  const tracked = { ...boom, tracking_no: 'MY37388709509', label_at: '2026-11-18T07:00:00Z', flexship_stock_issue: false }
+  assert.ok(types(tracked, now).includes('not_picked_up'))
+  assert.deepEqual(types({ ...tracked, picked_up_at: '2026-11-18T07:28:37Z', delivered_at: '2026-11-19T04:06:07Z' }, now), [])
+  // Flexship row "Insufficient Stock" for a hand-sent order: no stock flag, no stock event.
+  const a = applyFlexshipRow({ ...boom, flexship_stock_issue: false }, { referenceNo: '26782', deliveryOrderId: 'DO-9', status: 'Insufficient Stock', statusText: 'Insufficient Stock', trackingNo: null, courier: null, dateAdded: null, stockOutDate: null, deliveredDate: null, marketplace: null }, new Date(now))
+  assert.equal(a.patch.flexship_stock_issue, undefined)
+  assert.ok(!a.events.some((e) => e.kind === 'insufficient_stock'))
+  const a2 = applyFlexshipRow(boom, { referenceNo: '26782', deliveryOrderId: 'DO-9', status: 'Insufficient Stock', statusText: 'Insufficient Stock', trackingNo: null, courier: null, dateAdded: null, stockOutDate: null, deliveredDate: null, marketplace: null }, new Date(now))
+  assert.equal(a2.patch.flexship_stock_issue, false, 'an old stock flag is cleared')
+  const real = applyFlexshipRow(order(), { referenceNo: '27801', deliveryOrderId: 'DO-1', status: 'Insufficient Stock', statusText: 'Insufficient Stock', trackingNo: null, courier: null, dateAdded: null, stockOutDate: null, deliveredDate: null, marketplace: null }, new Date(now))
+  assert.equal(real.patch.flexship_stock_issue, true, 'a normal order is still a stock issue')
+  // Courier from the number.
+  assert.equal(courierFor('MY37388709509'), 'GDEX')
+  assert.equal(courierFor('my37388709509'), 'GDEX')
+  assert.equal(courierFor('630000000003'), 'J&T Express')
+  assert.equal(courierFor(null), null)
+  // Status and team line.
+  const st = buildOrderStatus(tracked, [], [], t, new Date(now))
+  assert.equal(st.sent_by_hand, true)
+  assert.equal(st.courier, 'GDEX')
+  assert.equal(st.tracking_link, null, 'the J&T site does not know GDEX numbers')
+  assert.ok(st.flexship_link?.includes('MY37388709509'))
+  assert.match(st.team_line, /^Sent by hand \(Office\)\. /)
+  assert.ok(!/J&T|insufficient stock/i.test(st.team_line), st.team_line)
+  const jt = buildOrderStatus(order({ tracking_no: '630000000003', label_at: '2026-12-14T10:00:00Z' }), [], [], t, new Date(now))
+  assert.equal(jt.sent_by_hand, false)
+  assert.equal(jt.courier, 'J&T')
+  assert.ok(jt.tracking_link)
+  assert.ok(!CUSTOMER_FORBIDDEN.test(st.customer_line), st.customer_line)
+})
+
 test('Shopify: only paid web orders', () => {
   const node = (over: Partial<ShopifyOrderNode> = {}): ShopifyOrderNode => ({
     id: 'gid://shopify/Order/9', name: '#27809', createdAt: '2026-12-14T02:00:00Z', processedAt: '2026-12-14T02:00:00Z',
@@ -535,7 +591,7 @@ async function clientTests() {
 
     // J&T tracking pages: the real nested-div page reads; one parcel's HTTP 500 or unreadable
     // page is that parcel's problem (perOrder), so the run can read on.
-    await fetch('http://127.0.0.1:8556/tracking', { method: 'POST', body: JSON.stringify({ '630000000004': 'http500', '630000000005': 'tracking-changed.html', '630000000007': 'tracking-empty-list.html', MY0000000008: 'tracking-ninjavan.html' }) })
+    await fetch('http://127.0.0.1:8556/tracking', { method: 'POST', body: JSON.stringify({ '630000000004': 'http500', '630000000005': 'tracking-changed.html', '630000000007': 'tracking-empty-list.html', MY0000000008: 'tracking-gdex.html' }) })
     const tc = client()
     await tc.signIn()
     const good = await tc.readTracking('630000000003')
@@ -545,7 +601,7 @@ async function clientTests() {
     const bad = await tc.readTracking('630000000005')
     assert.ok(!bad.ok && bad.perOrder === true && /no scan rows/.test(bad.reason), JSON.stringify(bad))
     const nv = await tc.readTracking('MY0000000008')
-    assert.ok(nv.ok && nv.data.scans.length === 8 && nv.data.scans.at(-1)!.kind === 'delivered', JSON.stringify(nv).slice(0, 200))
+    assert.ok(nv.ok && nv.data.scans.length === 6 && nv.data.scans.at(-1)!.kind === 'delivered', JSON.stringify(nv).slice(0, 200))
     const emptyList = await tc.readTracking('630000000007')
     assert.deepEqual(emptyList, { ok: true, data: { scans: [], unrecognised: 0 } })
     await tc.signOut()
