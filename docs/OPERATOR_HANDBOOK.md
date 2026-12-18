@@ -613,8 +613,8 @@ emails and WhatsApp to Flexship are later steps.
 
 - **Read-only, always.** It only reads Shopify (Admin GraphQL `orders`) and the
   Flexship portal. It never creates, changes or cancels anything in either, and
-  never touches Office (HQ) stock. In Flexship it only signs in, searches, opens
-  pages, exports and signs out. It reads at most a few requests a second and
+  never touches Office (HQ) stock. In Flexship it only signs in (the one POST),
+  reads pages with GET and signs out. It reads at most a few requests a second and
   only orders that are not finished.
 - **Which orders:** paid web orders only. Unpaid, refunded, cancelled and
   non-web (POS, drafts) orders are skipped. The first run backfills the last 30
@@ -701,17 +701,79 @@ emails and WhatsApp to Flexship are later steps.
     returned, and the session cookie is kept in memory for one run only.
   - Without them everything still runs on Shopify alone, and the page shows
     "Flexship not connected".
+  - The plain `/index.php?route=account/login` page is only a Merchant /
+    Supplier / Dropshipper chooser. The merchant form is at
+    `/index.php?route=account/login/getForm&type=1&merchant=1` (fields `email` and
+    `password`, hidden `code` and `redirect`, `action=""` so it posts to the same
+    address, no captcha). That is the default `FLEXSHIP_LOGIN_PATH`.
+  - Sign-in is proved, not assumed: after the POST (cookies kept across the
+    redirects) the reader opens `/index.php?route=account/account`. It counts as
+    signed in only if that page does not end on any `account/login…` route and
+    shows no password box. Otherwise the run stops with "sign-in refused or not
+    kept" (wrong password, or a session the portal did not keep).
   - If the sign-in page shows a captcha or a second step, the run stops and the
     page says so. Nothing is clicked.
-  - Optional overrides, normally unset: `FLEXSHIP_BASE_URL` (tests only),
-    `FLEXSHIP_LOGIN_PATH`, `FLEXSHIP_LOGOUT_PATH`, `FLEXSHIP_ORDER_LIST_PATH`,
-    `FLEXSHIP_ERROR_LOG_PATH`.
+- **Flexship pages read** (all GET after the one sign-in POST; read-only):
+
+  | What | Address (default) | Env override |
+  |---|---|---|
+  | Sign-in form | `/index.php?route=account/login/getForm&type=1&merchant=1` | `FLEXSHIP_LOGIN_PATH` |
+  | Sign-in check | `/index.php?route=account/account` | `FLEXSHIP_ACCOUNT_PATH` |
+  | Delivery Order (one order) | `/index.php?route=account/order&transaction_type=0&filter_reference_no=%23<no>&limit=10` | `FLEXSHIP_ORDER_LIST_PATH` (the path; the search params are added) |
+  | Marketplace Order Error Log | `/index.php?route=account/marketplace_order_error_log` | `FLEXSHIP_ERROR_LOG_PATH` |
+  | Parcel tracking | `/index.php?route=information/order_tracking/orderTrackingSearch&inline=1&order_tracking_search=<tracking no>` | — |
+  | Sign-out | `/index.php?route=account/logout` | `FLEXSHIP_LOGOUT_PATH` |
+
+  `FLEXSHIP_BASE_URL` is for local tests only; leave all of these unset in Vercel
+  unless Flexship moves a page.
+- **Delivery Order page.** It has no filter form: the boxes are loose inputs and
+  "Search" is a JavaScript button that loads a GET address, so the reader builds
+  that address directly. A Shopify order is found by its Reference No **with the
+  `#`** (`#28023`, sent as `%2328023`); without it nothing is found.
+  - Columns are found by their header text, never by position: Delivery Order ID,
+    Shipping Note, Date Added, Shipping Deadline, Recipient, Delivery Method,
+    Total(RM), Order Status, Action. Recipient is never read.
+  - Needed: Delivery Order ID, Shipping Note, Order Status. If one is missing the
+    run stops with an error naming it and keeps the last good data.
+  - The tracking number is taken from Shipping Note when there is one (a run of
+    10+ digits, e.g. a J&T number).
+  - Status values: Pending, In Process, Picking Completed, Complete Distribution,
+    Stock Out, Delivered, Insufficient Stock, Insufficient Fund, Cancelled. Any
+    other text is not guessed: that order keeps its last good status.
+  - No row = "not in Flexship yet" (not an error). If a search returns several
+    rows, the one showing the exact `#<no>` is used, else the only one that is not
+    Cancelled; otherwise that one order is skipped with a reason.
+- **Parsing and failures.**
   - All page parsing is in `lib/flexship/parse.ts`, with fixtures in
     `lib/flexship/fixtures/`.
   - If a page looks different from what the parser expects, the run keeps the
     last good data, logs the error, and shows
     "Flexship read failed at <time>: <reason>" on the tracker page. Nothing is
     guessed.
+  - Flexship errors (including a request that fails outright) are filed under
+    `order_tracker_runs.summary.flexship.error` and `flexship_error`, with
+    `flexship_ok = false`, never under Shopify.
+  - **While Flexship reads are failing or not connected, no case opens and none
+    auto-resolves** (the facts may be stale, so "No label yet"-style cases would
+    be false alarms). Stages and due times still update; cases of cancelled
+    orders still close. The refresh toast says "cases on hold until Flexship
+    reads work".
+- **Test Flexship connection** (super_admin): signs in (with the proof above),
+  looks up one known order on the Delivery Order page (the newest order Flexship
+  has known, else the newest paid order), reads the error log and, if there is a
+  tracking number, its tracking page, then signs out. It also saves to
+  `order_tracker_runs.summary` (kind `flexship_test`):
+  - `sign_in`: routes and yes/no only (which route the form was on, where the
+    POST and the account check ended, whether a password box was shown, cookie
+    names, hidden field names).
+  - `snapshot`: a REDACTED structure of that order's Delivery Order page: header
+    texts, cell and table class names, input/button names and ids, link
+    addresses with numbers replaced by `N` and query values other than `route`
+    hidden, the search script with numbers and strings masked, and the shape of
+    each cell (letters → `a`, digits → `9`; nothing at all for Recipient or other
+    personal columns). No customer text. Use it to tune `lib/flexship/parse.ts`
+    when the portal changes; read it in the Supabase SQL editor with
+    `select summary from order_tracker_runs where kind = 'flexship_test' order by started_at desc limit 1;`.
 - **Schedules** (pg_cron, applied by the migration):
   - The jobs use the same single-use `cron_tokens` + pg_net pattern as the
     hourly Shopify sync.
@@ -731,15 +793,24 @@ emails and WhatsApp to Flexship are later steps.
   `order_tracker_runs` (newest first) in the Supabase SQL editor.
 - **Tests** (local test data only; never real customers, staff or passwords):
   - `npx tsx scripts/test-order-tracker.ts`: pure rules (stages, Sundays,
-    regions, cases, parser fixtures, customer-line wording, redaction).
+    regions, cases, parser fixtures, customer-line wording, redaction), plus the
+    real Flexship client against the mock portal (sign-in proof, a sign-in that
+    bounces back to the login page, `#` in the search).
   - `scripts/mobile/with-local-env.sh npx tsx scripts/test-order-tracker-db.ts`:
     the full sync against a local Postgres, with a fake Shopify and Flexship. It
     refuses to run unless the URL is local.
   - `node scripts/e2e/order-tracker/run.mjs <outDir>`: Playwright at 1280 px and
     390 px against `next build && next start`, with mock Shopify (HTTPS, read
     only) and a mock Flexship portal. Set up the local stack first with
-    `scripts/e2e/order-tracker/local-stack.sh`. It writes
+    `scripts/e2e/order-tracker/local-stack.sh`, and build with
+    `scripts/mobile/with-local-env.sh npx next build` (a plain build bakes in the
+    wrong Supabase URL and every signed-in check fails with 401). Stop any old
+    `next start` on ports 3000/3001 first. It writes
     `scripts/e2e/order-tracker/last-run.txt`.
+  - The mock portal (`mock-flexship.mjs`) has the real shapes: the chooser page,
+    the getForm form with `action=""`, the Delivery Order page with loose filter
+    inputs and a GET search that only finds `#<no>`, and modes `changed`,
+    `captcha` and `bounce` (sign-in that is not kept).
 
 ## Automation inventory (GitHub Actions + webhooks)
 

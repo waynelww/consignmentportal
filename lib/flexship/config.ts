@@ -14,16 +14,49 @@ export function flexshipConfigured(): boolean {
   return !!(process.env.FLEXSHIP_USERNAME && process.env.FLEXSHIP_PASSWORD)
 }
 
-/** Paths, relative to the base. Overridable by env while tuning against the real portal. */
+/**
+ * Paths, relative to the base. Overridable by env while tuning against the real portal.
+ * Real portal (checked 18 Dec 2026):
+ *   - /index.php?route=account/login is only a Merchant / Supplier / Dropshipper chooser; the
+ *     merchant sign-in form is at …/login/getForm&type=1&merchant=1 (email, password, hidden
+ *     code + redirect, action="" so it posts to the same address, no captcha).
+ *   - The Delivery Order page (route=account/order) has no filter <form>; its "Search" button is
+ *     JavaScript that loads a GET address, which we build directly (see orderSearch).
+ */
 export const FLEXSHIP_PATHS = {
-  login: () => process.env.FLEXSHIP_LOGIN_PATH || '/index.php?route=account/login',
+  login: () => process.env.FLEXSHIP_LOGIN_PATH || '/index.php?route=account/login/getForm&type=1&merchant=1',
   logout: () => process.env.FLEXSHIP_LOGOUT_PATH || '/index.php?route=account/logout',
-  /** Order list. When unset, the link labelled "Order List"/"Orders" after sign-in is used. */
-  orderList: () => process.env.FLEXSHIP_ORDER_LIST_PATH || '',
-  /** Marketplace Order Error Log. When unset, the link labelled "Error Log" after sign-in is used. */
-  errorLog: () => process.env.FLEXSHIP_ERROR_LOG_PATH || '',
+  /** Opened after the sign-in POST to prove the session was kept (must not bounce to sign-in). */
+  account: () => process.env.FLEXSHIP_ACCOUNT_PATH || '/index.php?route=account/account',
+  /** The Delivery Order page. */
+  orderList: () => process.env.FLEXSHIP_ORDER_LIST_PATH || '/index.php?route=account/order',
+  /** Marketplace Order Error Log. */
+  errorLog: () => process.env.FLEXSHIP_ERROR_LOG_PATH || '/index.php?route=account/marketplace_order_error_log',
   tracking: (trackingNo: string) =>
     `/index.php?route=information/order_tracking/orderTrackingSearch&inline=1&order_tracking_search=${encodeURIComponent(trackingNo)}`,
+}
+
+/**
+ * The Delivery Order search for one Shopify order, as the page's "Search" button loads it:
+ * …&transaction_type=0&filter_reference_no=%23<no>&limit=10. Flexship stores the Shopify order
+ * number WITH the "#"; without it nothing is found.
+ */
+export function orderSearchPath(orderNo: string): string {
+  const u = new URL(FLEXSHIP_PATHS.orderList(), 'http://x')
+  u.searchParams.set('transaction_type', '0')
+  u.searchParams.set('filter_reference_no', `#${orderNo.replace(/^#/, '')}`)
+  u.searchParams.set('limit', '10')
+  return `${u.pathname}${u.search}`
+}
+
+/** True when an address is any variant of the sign-in route (account/login, account/login/getForm, …). */
+export function isLoginRoute(url: string): boolean {
+  try {
+    const route = new URL(url, 'http://x').searchParams.get('route') ?? ''
+    return /^account\/login(\/|$)/i.test(route)
+  } catch {
+    return false
+  }
 }
 
 /** The parcel's Flexship tracking page (for the team). */
@@ -41,10 +74,14 @@ export function jtTrackingUrl(trackingNo: string): string {
  * string before it is logged, stored or returned.
  */
 export function redactSecrets(text: string): string {
+  return scrubSecrets(text).slice(0, 500)
+}
+
+/** redactSecrets without the length cap (for the structure snapshot). */
+export function scrubSecrets(text: string): string {
   let out = String(text ?? '')
   for (const secret of [process.env.FLEXSHIP_PASSWORD, process.env.FLEXSHIP_USERNAME]) {
     if (secret && secret.length >= 3) out = out.split(secret).join('[redacted]')
   }
-  out = out.replace(/(cookie|set-cookie|password|passwd|pwd)\s*[:=]\s*[^\s;,&]+/gi, '$1=[redacted]')
-  return out.slice(0, 500)
+  return out.replace(/(cookie|set-cookie|password|passwd|pwd)\s*[:=]\s*[^\s;,&"]+/gi, '$1=[redacted]')
 }

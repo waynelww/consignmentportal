@@ -5,10 +5,13 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { spawn } from 'node:child_process'
 import {
-  mapScanLabel, parseErrorLog, parseLoginPage, parseOrderList, parseOrderSearchForm, parseTracking, signInResult,
+  maskHref, mapScanLabel, pageSnapshot, parseErrorLog, parseLoginPage, parseOrderList, parseTracking, pickOrderRow,
+  signInResult, trackingFromShippingNote, type DeliveryOrderRow,
 } from '../lib/flexship/parse'
-import { redactSecrets } from '../lib/flexship/config'
+import { isLoginRoute, orderSearchPath, redactSecrets } from '../lib/flexship/config'
+import { FlexshipClient } from '../lib/flexship/client'
 import { computeStage, deliveryDue, expectedCases, labelDue, pickupDue, regionForState, type StageFacts } from '../lib/orders/stages'
 import { addHoursSkippingSundays, nextBatch, parseBatches } from '../lib/orders/time'
 import { CUSTOMER_FORBIDDEN, customerLine, teamLine, type LineFacts } from '../lib/orders/lines'
@@ -55,11 +58,17 @@ test('scan labels', () => {
 
 // ── Flexship fixtures ───────────────────────────────────────────────────────────────────────
 test('login page and sign-in states', () => {
+  // The plain login page is only a Merchant / Supplier / Dropshipper chooser: no form to fill.
+  const chooser = parseLoginPage(fx('login-chooser.html'))
+  assert.equal(chooser.ok, false)
+  // The merchant form (getForm): email + password, hidden code + redirect, action="".
   const lp = parseLoginPage(fx('login.html'))
   assert.ok(lp.ok)
   if (lp.ok) {
-    assert.ok(lp.data.usernameField && lp.data.passwordField)
-    assert.ok(!JSON.stringify(lp.data).match(/local-test|password123/i))
+    assert.equal(lp.data.usernameField, 'email')
+    assert.equal(lp.data.passwordField, 'password')
+    assert.deepEqual(lp.data.hidden, { code: 'mc-4821', redirect: '' })
+    assert.equal(lp.data.action, '', 'action="" posts to the same address')
   }
   const cap = parseLoginPage(fx('login-captcha.html'))
   assert.equal(cap.ok, false)
@@ -68,33 +77,109 @@ test('login page and sign-in states', () => {
   assert.equal(signInResult(fx('login-bad.html')), 'bad_login')
   assert.equal(signInResult(fx('second-step.html')), 'second_step')
   assert.equal(signInResult(fx('login-captcha.html')), 'captcha')
+  // Every variant of the sign-in route counts as "bounced to sign-in".
+  assert.ok(isLoginRoute('https://flexship.com.my/index.php?route=account/login'))
+  assert.ok(isLoginRoute('https://flexship.com.my/index.php?route=account/login/getForm&type=1&merchant=1'))
+  assert.ok(!isLoginRoute('https://flexship.com.my/index.php?route=account/account'))
+  assert.ok(!isLoginRoute('https://flexship.com.my/index.php?route=account/logout'))
 })
 
-test('order list', () => {
+test('Delivery Order page: GET search address with "#", columns by header text', () => {
+  const path = orderSearchPath('28023')
+  assert.equal(path, '/index.php?route=account%2Forder&transaction_type=0&filter_reference_no=%2328023&limit=10')
+  assert.equal(new URL(path, 'http://x').searchParams.get('route'), 'account/order')
+  assert.equal(new URL(orderSearchPath('#28023'), 'http://x').searchParams.get('filter_reference_no'), '#28023', 'no double #')
+  process.env.FLEXSHIP_ORDER_LIST_PATH = '/index.php?route=account/order_v2'
+  assert.equal(new URL(orderSearchPath('1'), 'http://x').searchParams.get('route'), 'account/order_v2', 'path overridable by env')
+  delete process.env.FLEXSHIP_ORDER_LIST_PATH
+
   const r = parseOrderList(fx('order-list.html'))
-  assert.ok(r.ok)
+  assert.ok(r.ok, r.ok ? '' : r.reason)
   if (!r.ok) return
   assert.equal(r.data.rows.length, 4)
-  const by = Object.fromEntries(r.data.rows.map((x) => [x.referenceNo, x]))
-  assert.equal(by['27801'].status, 'Pending')
-  assert.equal(by['27802'].status, 'Picking Completed')
-  assert.equal(by['27803'].status, 'Stock Out')
-  assert.equal(by['27803'].trackingNo, '630000000003')
-  assert.equal(by['27803'].stockOutDate, '2026-12-13T10:05:00.000Z', '18:05 MYT')
-  assert.equal(by['27804'].status, 'Insufficient Stock')
+  assert.deepEqual(r.data.columnsFound.sort(), ['dateAdded', 'deliveryMethod', 'deliveryOrderId', 'orderStatus', 'shippingDeadline', 'shippingNote'])
+  const one = (ref: string) => {
+    const rows = r.data.rows.filter((x) => x.html.includes(`data-ref="#${ref}"`))
+    const p = pickOrderRow(rows, ref)
+    assert.ok(p.ok && p.data)
+    return p.ok ? p.data! : null!
+  }
+  assert.equal(one('27801').status, 'Pending')
+  assert.equal(one('27801').trackingNo, null)
+  assert.equal(one('27802').status, 'Picking Completed')
+  assert.equal(one('27803').status, 'Stock Out')
+  assert.equal(one('27803').trackingNo, '630000000003', 'tracking no from Shipping Note')
+  assert.equal(one('27803').deliveryOrderId, 'DO-90003')
+  assert.equal(one('27803').courier, 'J&T Express')
+  assert.equal(one('27803').dateAdded, '2026-12-13T01:00:00.000Z', '13/12/2026 09:00 MYT')
+  assert.equal(one('27803').referenceNo, '27803')
+  assert.equal(one('27804').status, 'Insufficient Stock')
+  assert.equal(one('27804').trackingNo, null, '"-" is no tracking no')
+
+  // Columns found by header text, not position: shuffle the columns and it still reads.
+  const shuffled = `<table><tr><td>Order Status</td><td>Recipient</td><td>Shipping Note</td><td>Delivery Order ID</td></tr>
+    <tr><td>Complete Distribution</td><td>X</td><td>J&amp;T 630000000099</td><td>DO-1</td></tr></table>`
+  const sh = parseOrderList(shuffled)
+  assert.ok(sh.ok)
+  if (sh.ok) {
+    const p = pickOrderRow(sh.data.rows, '1')
+    assert.ok(p.ok && p.data && p.data.status === 'Complete Distribution' && p.data.trackingNo === '630000000099')
+  }
+
+  // No row = not in Flexship yet (not an error).
   const empty = parseOrderList(fx('order-list-empty.html'))
   assert.ok(empty.ok && empty.data.empty && empty.data.rows.length === 0)
+  if (empty.ok) assert.deepEqual(pickOrderRow(empty.data.rows, '27899'), { ok: true, data: null })
+
+  // A needed column missing: a clear error naming it (the run stops, last good data kept).
   const changed = parseOrderList(fx('order-list-changed.html'))
-  assert.equal(changed.ok, false, 'renamed columns: do not guess')
-  const form = parseOrderSearchForm(fx('order-list.html'), 'http://flex.test/index.php?route=sale/order')
-  assert.ok(form.ok)
+  assert.equal(changed.ok, false, 'renamed column: do not guess')
+  if (!changed.ok) assert.match(changed.reason, /"Shipping Note" not found/)
+  const noTable = parseOrderList('<html><body><p>Maintenance</p></body></html>')
+  assert.equal(noTable.ok, false)
+  const signedOut = parseOrderList(fx('login.html'))
+  assert.equal(signedOut.ok, false)
+  if (!signedOut.ok) assert.match(signedOut.reason, /sign-in/)
+
+  // Several rows for one search: the exact "#<no>", else the only one not Cancelled, else skip this order.
+  const row = (id: string, st: string, html = ''): DeliveryOrderRow => ({ deliveryOrderId: id, statusText: st, shippingNote: '', deliveryMethod: null, dateAdded: null, html })
+  const p1 = pickOrderRow([row('A', 'Pending', '<td>#280231</td>'), row('B', 'Pending', '<td>#28023</td>')], '28023')
+  assert.ok(p1.ok && p1.data?.deliveryOrderId === 'B')
+  const p2 = pickOrderRow([row('A', 'Cancelled'), row('B', 'In Process')], '28023')
+  assert.ok(p2.ok && p2.data?.deliveryOrderId === 'B')
+  const p3 = pickOrderRow([row('A', 'Pending'), row('B', 'In Process')], '28023')
+  assert.ok(!p3.ok && p3.perOrder, 'unclear: skip this order only')
+
+  assert.equal(trackingFromShippingNote(''), null)
+  assert.equal(trackingFromShippingNote('-'), null)
+  assert.equal(trackingFromShippingNote('JNT: 630000000003 '), '630000000003')
+  assert.equal(trackingFromShippingNote('leave at guard house'), null)
+})
+
+test('structure snapshot: shape only, no customer text, numbers as N', () => {
+  const snap = pageSnapshot(fx('order-list.html'), 'https://flexship.com.my/index.php?route=account/order&transaction_type=0&filter_reference_no=%2327803&limit=10')
+  assert.equal(snap.route, 'account/order')
+  assert.deepEqual(snap.params, ['route', 'transaction_type', 'filter_reference_no', 'limit'])
+  assert.equal(snap.forms, 0)
+  assert.ok(snap.inputs.some((i) => i.name === 'filter_reference_no'))
+  assert.ok(snap.buttons.some((b) => b.id === 'button-filter'))
+  const t0 = snap.tables[0]
+  assert.deepEqual(t0.headers, ['Delivery Order ID', 'Shipping Note', 'Date Added', 'Shipping Deadline', 'Recipient', 'Delivery Method', 'Total(RM)', 'Order Status', 'Action'])
+  assert.equal(t0.rows, 4)
+  assert.ok(t0.header_classes.includes('text-left'))
+  assert.ok(snap.links.includes('/index.php?route=account/order/info&order_id=N'))
+  assert.ok(snap.search_script.some((s) => s.includes('filter_reference_no')))
+  const all = JSON.stringify(snap)
+  assert.ok(!/Test Buyer|90001|630000000003|27803|DO-9/.test(all), 'customer text or a real number leaked')
+  assert.equal(maskHref('/index.php?route=account/order/info&order_id=123&user_token=abcDEF99'), '/index.php?route=account/order/info&order_id=N&user_token=*')
+  assert.equal(maskHref('mailto:someone@example.test'), 'mailto:*')
 })
 
 test('error log', () => {
   const r = parseErrorLog(fx('error-log.html'))
   assert.ok(r.ok)
   if (!r.ok) return
-  assert.deepEqual(r.data.rows.map((x) => x.referenceNo).sort(), ['27805', '27806'])
+  assert.deepEqual(r.data.rows.map((x) => x.referenceNo).sort(), ['27805', '27806'], '"#" stripped')
   assert.match(r.data.rows.find((x) => x.referenceNo === '27805')!.reason, /Product not found/)
 })
 
@@ -213,13 +298,13 @@ test('each case type opens, and goes away when the order moves on', () => {
 // ── Sync helpers ────────────────────────────────────────────────────────────────────────────
 test('applyFlexshipRow and applyScans', () => {
   const now = new Date('2026-12-14T12:00:00Z')
-  const a = applyFlexshipRow(order(), { referenceNo: '27801', status: 'Stock Out', statusText: 'Stock Out', trackingNo: '630000000003', courier: null, dateAdded: null, stockOutDate: '2026-12-14T10:05:00.000Z', deliveredDate: null, marketplace: null }, now)
+  const a = applyFlexshipRow(order(), { referenceNo: '27801', deliveryOrderId: 'DO-1', status: 'Stock Out', statusText: 'Stock Out', trackingNo: '630000000003', courier: null, dateAdded: null, stockOutDate: '2026-12-14T10:05:00.000Z', deliveredDate: null, marketplace: null }, now)
   assert.equal(a.error, undefined)
   assert.equal(a.patch.flexship_status, 'Stock Out')
   assert.equal(a.patch.tracking_no, '630000000003')
   assert.equal(a.patch.label_at, '2026-12-14T10:05:00.000Z')
   assert.ok(a.events.some((e) => e.kind === 'label') && a.events.some((e) => e.kind === 'imported'))
-  const bad = applyFlexshipRow(order(), { referenceNo: '27801', status: null, statusText: 'Teleported', trackingNo: null, courier: null, dateAdded: null, stockOutDate: null, deliveredDate: null, marketplace: null }, now)
+  const bad = applyFlexshipRow(order(), { referenceNo: '27801', deliveryOrderId: null, status: null, statusText: 'Teleported', trackingNo: null, courier: null, dateAdded: null, stockOutDate: null, deliveredDate: null, marketplace: null }, now)
   assert.ok(bad.error, 'unknown status is an error, not a guess')
   const missing = applyFlexshipRow(order(), null, now)
   assert.deepEqual(Object.keys(missing.patch), ['flexship_read_at'])
@@ -328,4 +413,58 @@ test('targets validation and secrets', () => {
   delete process.env.FLEXSHIP_PASSWORD
 })
 
-console.log(`order tracker rules: ${passed} groups passed`)
+// ── The real client against the mock portal (sign-in proof, GET search) ─────────────────────
+async function clientTests() {
+  const USER = 'reader@example.test'
+  const PASS = 'local-test-only-secret-5521'
+  const mock = spawn('node', [join(__dirname, 'e2e/order-tracker/mock-flexship.mjs')], { env: { PATH: process.env.PATH, MOCK_FLEXSHIP_USER: USER, MOCK_FLEXSHIP_PASS: PASS } as unknown as NodeJS.ProcessEnv, stdio: 'ignore' })
+  try {
+    for (let i = 0; i < 50; i++) {
+      try { await fetch('http://127.0.0.1:8556/log'); break } catch { await new Promise((r) => setTimeout(r, 100)) }
+    }
+    const mode = (m: string) => fetch('http://127.0.0.1:8556/mode', { method: 'POST', body: JSON.stringify({ mode: m }) })
+    const log = async () => ((await (await fetch('http://127.0.0.1:8556/clearlog', { method: 'POST' })).json()) as { log: { method: string; route: string; ref: string | null }[] }).log
+    const client = () => new FlexshipClient('http://127.0.0.1:8555', { username: USER, password: PASS })
+
+    await mode('ok'); await log()
+    const c = client()
+    await c.signIn()
+    assert.equal(c.signInTrace.signed_in, true)
+    assert.equal(c.signInTrace.check_route, 'account/account')
+    const f = await c.findOrder('27803')
+    assert.ok(f.ok && f.data?.status === 'Stock Out' && f.data.trackingNo === '630000000003', JSON.stringify(f))
+    const none = await c.findOrder('27899')
+    assert.deepEqual(none, { ok: true, data: null }, 'not in Flexship yet')
+    const errLog = await c.readErrorLog()
+    assert.ok(errLog.ok && errLog.data.rows.length === 2)
+    await c.signOut()
+    const l = await log()
+    assert.deepEqual(l.filter((x) => x.method !== 'GET').map((x) => x.route), ['account/login/getForm'], 'only the sign-in POST')
+    assert.deepEqual(l.filter((x) => x.route === 'account/order').map((x) => x.ref), ['#27803', '#27899'], 'searched WITH "#"')
+    passed++
+
+    // A sign-in that "works" but bounces back to the sign-in page is caught.
+    await mode('bounce')
+    const b = client()
+    await assert.rejects(b.signIn(), /sign-in refused or not kept/)
+    assert.equal(b.signInTrace.signed_in, false)
+    assert.ok(!JSON.stringify(b.signInTrace).includes(PASS) && !JSON.stringify(b.signInTrace).includes(USER))
+    await b.signOut()
+    // Wrong password: refused, same message.
+    await mode('ok')
+    await assert.rejects(new FlexshipClient('http://127.0.0.1:8555', { username: USER, password: 'wrong-password' }).signIn(), /sign-in refused or not kept/)
+    // Captcha: stopped.
+    await mode('captcha')
+    await assert.rejects(client().signIn(), /captcha/)
+    // The plain chooser page as the login path: no form, a clear error.
+    process.env.FLEXSHIP_LOGIN_PATH = '/index.php?route=account/login'
+    await mode('ok')
+    await assert.rejects(client().signIn(), /no form with a password box/)
+    delete process.env.FLEXSHIP_LOGIN_PATH
+    passed++
+  } finally {
+    mock.kill()
+  }
+}
+
+clientTests().then(() => console.log(`order tracker rules: ${passed} groups passed`), (e) => { console.error('FAIL Flexship client against the mock portal'); console.error(e); process.exit(1) })

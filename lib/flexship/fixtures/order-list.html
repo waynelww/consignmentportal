@@ -1,28 +1,34 @@
 <!DOCTYPE html>
-<html><body>
+<html><head><title>Delivery Order</title></head><body>
 <a href="/index.php?route=account/logout">Logout</a>
-<h1>Order List</h1>
-<form action="/index.php" method="get" id="filter-order">
-  <input type="hidden" name="route" value="sale/order" />
-  <input type="text" name="filter_date_added" placeholder="Date Added" />
-  <input type="text" name="filter_stock_out_date" placeholder="Stock Out Date" />
-  <input type="text" name="filter_date_delivered" placeholder="Delivered Date" />
-  <select name="filter_marketplace"><option value="">All</option><option value="shopify">Shopify</option></select>
-  <input type="text" name="filter_reference_no" placeholder="Reference No" id="input-reference-no" />
-  <input type="text" name="filter_sku" placeholder="SKU" />
-  <button type="submit">Filter</button>
-</form>
-<button type="button">Export</button> <button type="button">Export All</button>
-<table class="table">
+<h1>Delivery Order</h1>
+<!-- Real shape: no filter <form>. Loose inputs and a JavaScript "Search" button that loads a GET address. -->
+<div class="well">
+  <select name="transaction_type" id="input-transaction-type" class="form-control"><option value="0">All</option><option value="1">Shopify</option></select>
+  <input type="text" name="filter_delivery_order_id" id="input-delivery-order-id" placeholder="Delivery Order ID" class="form-control" />
+  <input type="text" name="filter_reference_no" id="input-reference-no" placeholder="Reference No" class="form-control" />
+  <input type="text" name="filter_date_added" id="input-date-added" placeholder="Date Added" class="form-control" />
+  <button type="button" id="button-filter" class="btn btn-primary">Search</button>
+</div>
+<table class="table table-bordered table-hover list">
   <thead><tr>
-    <th>Order ID</th><th>Reference No</th><th>Marketplace</th><th>Status</th><th>Tracking No</th>
-    <th>Courier</th><th>Date Added</th><th>Stock Out Date</th><th>Delivered Date</th>
+    <td class="text-left">Delivery Order ID</td><td class="text-left">Shipping Note</td><td class="text-left">Date Added</td>
+    <td class="text-left">Shipping Deadline</td><td class="text-left">Recipient</td><td class="text-left">Delivery Method</td>
+    <td class="text-right">Total(RM)</td><td class="text-left">Order Status</td><td class="text-right">Action</td>
   </tr></thead>
   <tbody>
-    <tr><td>90001</td><td>27801</td><td>Shopify</td><td>Pending</td><td></td><td></td><td>2026-12-14 10:02:11</td><td>-</td><td>-</td></tr>
-    <tr><td>90002</td><td>27802</td><td>Shopify</td><td>Picking Completed</td><td></td><td>J&amp;T Express</td><td>2026-12-14 11:15:40</td><td>-</td><td>-</td></tr>
-    <tr><td>90003</td><td>27803</td><td>Shopify</td><td>Stock Out</td><td>630000000003</td><td>J&amp;T Express</td><td>2026-12-13 09:00:00</td><td>2026-12-13 18:05:00</td><td>-</td></tr>
-    <tr><td>90004</td><td>27804</td><td>Shopify</td><td>Insufficient Stock</td><td></td><td></td><td>2026-12-14 12:00:00</td><td>-</td><td>-</td></tr>
+    <tr data-ref="#27801"><td class="text-left">DO-90001</td><td class="text-left"></td><td class="text-left">14/12/2026 10:02</td><td class="text-left">15/12/2026</td><td class="text-left">Test Buyer A</td><td class="text-left">J&amp;T Express</td><td class="text-right">39.00</td><td class="text-left">Pending</td><td class="text-right"><a href="/index.php?route=account/order/info&amp;order_id=90001" class="btn btn-info">View</a></td></tr>
+    <tr data-ref="#27802"><td class="text-left">DO-90002</td><td class="text-left"></td><td class="text-left">14/12/2026 11:15</td><td class="text-left">15/12/2026</td><td class="text-left">Test Buyer B</td><td class="text-left">J&amp;T Express</td><td class="text-right">59.00</td><td class="text-left">Picking Completed</td><td class="text-right"><a href="/index.php?route=account/order/info&amp;order_id=90002" class="btn btn-info">View</a></td></tr>
+    <tr data-ref="#27803"><td class="text-left">DO-90003</td><td class="text-left">630000000003</td><td class="text-left">13/12/2026 09:00</td><td class="text-left">14/12/2026</td><td class="text-left">Test Buyer C</td><td class="text-left">J&amp;T Express</td><td class="text-right">29.00</td><td class="text-left">Stock Out</td><td class="text-right"><a href="/index.php?route=account/order/info&amp;order_id=90003" class="btn btn-info">View</a></td></tr>
+    <tr data-ref="#27804"><td class="text-left">DO-90004</td><td class="text-left">-</td><td class="text-left">14/12/2026 12:00</td><td class="text-left">15/12/2026</td><td class="text-left">Test Buyer D</td><td class="text-left">J&amp;T Express</td><td class="text-right">19.00</td><td class="text-left">Insufficient Stock</td><td class="text-right"><a href="/index.php?route=account/order/info&amp;order_id=90004" class="btn btn-info">View</a></td></tr>
   </tbody>
 </table>
+<script>
+$('#button-filter').on('click', function() {
+  var url = 'index.php?route=account/order&transaction_type=' + $('#input-transaction-type').val();
+  var filter_reference_no = $('input[name=\'filter_reference_no\']').val();
+  if (filter_reference_no) { url += '&filter_reference_no=' + encodeURIComponent(filter_reference_no); }
+  location = url + '&limit=10';
+});
+</script>
 </body></html>

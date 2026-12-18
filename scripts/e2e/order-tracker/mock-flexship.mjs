@@ -2,7 +2,13 @@
 // Made-up orders. Listens on 127.0.0.1 only. Logs every request so the E2E can prove the tracker
 // only signs in, searches, opens pages and signs out (no other POST, no clicks on anything else).
 //   :8555  the "portal"      (FLEXSHIP_BASE_URL=http://127.0.0.1:8555)
-//   :8556  control: POST /mode {"mode":"ok"|"changed"|"captcha"}, GET /log, POST /clearlog
+//   :8556  control: POST /mode {"mode":"ok"|"changed"|"captcha"|"bounce"}, GET /log, POST /clearlog
+// Shaped like the real portal (18 Dec 2026): route=account/login is only a Merchant / Supplier /
+// Dropshipper chooser; the merchant form is at account/login/getForm&type=1&merchant=1 (email,
+// password, hidden code + redirect, action="" → posts to the same address). The Delivery Order
+// page (account/order) has no filter form: it is searched by GET with filter_reference_no, and
+// only "#<no>" finds an order. "bounce" mode: the sign-in POST looks fine but the session is not
+// kept, so the account page goes back to sign-in.
 import http from 'node:http'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -29,8 +35,9 @@ function orderList(ref) {
   if (mode === 'changed') return fx('order-list-changed.html')
   const html = fx('order-list.html')
   if (!ref) return html
-  const rows = html.match(/<tr><td>\d+<\/td><td>\d+<\/td>[\s\S]*?<\/tr>/g) ?? []
-  const keep = rows.filter((r) => r.includes(`<td>${ref}</td>`))
+  const rows = html.match(/<tr data-ref="[^"]*">[\s\S]*?<\/tr>/g) ?? []
+  // Like the real portal: the reference no is stored WITH the "#", so "27801" finds nothing.
+  const keep = rows.filter((r) => r.includes(`data-ref="${ref}"`))
   if (!keep.length) return fx('order-list-empty.html')
   let out = html
   for (const r of rows) if (!keep.includes(r)) out = out.replace(r, '')
@@ -51,16 +58,21 @@ const portal = http.createServer((req, res) => {
     const signedIn = sid && sessions.has(sid)
 
     if (route === 'account/login') {
+      // Only the account-type chooser (no form here).
+      if (signedIn) return send(res, 302, '', { location: '/index.php?route=account/account' })
+      return send(res, 200, fx('login-chooser.html'))
+    }
+    if (route === 'account/login/getForm') {
       if (req.method === 'POST') {
         const f = new URLSearchParams(body)
-        if (f.get('email') === USER && f.get('password') === PASS && f.get('login_token') === 'tok-123') {
+        if (url.searchParams.get('type') === '1' && f.get('email') === USER && f.get('password') === PASS && f.get('code') === 'mc-4821' && f.has('redirect')) {
           const id = Math.random().toString(36).slice(2)
-          sessions.add(id)
-          return send(res, 302, '', { location: '/index.php?route=common/home', 'set-cookie': `FLEXSID=${id}; Path=/; HttpOnly` })
+          if (mode !== 'bounce') sessions.add(id) // bounce: cookie set, but the server forgets the session
+          return send(res, 302, '', { location: '/index.php?route=account/account', 'set-cookie': `FLEXSID=${id}; Path=/; HttpOnly` })
         }
         return send(res, 200, fx('login-bad.html'))
       }
-      if (signedIn) return send(res, 302, '', { location: '/index.php?route=common/home' })
+      if (signedIn) return send(res, 302, '', { location: '/index.php?route=account/account' })
       return send(res, 200, mode === 'captcha' ? fx('login-captcha.html') : fx('login.html'))
     }
     if (route === 'account/logout') {
@@ -73,9 +85,9 @@ const portal = http.createServer((req, res) => {
     }
     if (!signedIn) return send(res, 302, '', { location: '/index.php?route=account/login' })
     if (req.method !== 'GET') return send(res, 405, 'read-only mock: only GET after sign-in')
-    if (route === 'common/home') return send(res, 200, fx('home.html'))
-    if (route === 'sale/order') return send(res, 200, orderList(url.searchParams.get('filter_reference_no')))
-    if (route === 'marketplace/error_log') return send(res, 200, fx('error-log.html'))
+    if (route === 'account/account') return send(res, 200, fx('home.html'))
+    if (route === 'account/order') return send(res, 200, orderList(url.searchParams.get('filter_reference_no')))
+    if (route === 'account/marketplace_order_error_log') return send(res, 200, fx('error-log.html'))
     return send(res, 404, 'not found')
   })
 })
