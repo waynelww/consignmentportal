@@ -14,3 +14,6 @@ Tracking pages (J&T, `orderTrackingSearch&inline=1`):
 - `tracking-empty-list.html`: the tracking list with no items (no scans yet).
 - `tracking-table.html`, `tracking-list.html`: older table / list shapes, kept as fallbacks.
 - `tracking-none.html`: "no record" text. `tracking-changed.html`: unreadable (an error).
+- `tracking-ninjavan.html`: a Ninja Van parcel (tracking no `MY…`) on the same page: same nested
+  divs, but day-first dates (`19/11/2026 12:06:07`) and English statuses (Pickup, InTransit,
+  OutForDelivery, Delivered). Its script holds more `tracking-item` templates, which are not scans.

@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import {
-  maskHref, mapScanLabel, pageSnapshot, parseErrorLog, parseLoginPage, parseOrderList, parseTracking, pickOrderRow,
+  itemDateTime, maskHref, mapScanLabel, pageSnapshot, parseErrorLog, parseLoginPage, parseOrderList, parseTracking, pickOrderRow,
   signInResult, trackingFromShippingNote, type DeliveryOrderRow,
 } from '../lib/flexship/parse'
 import { flexshipTimeoutMs, isLoginRoute, orderSearchPath, redactSecrets } from '../lib/flexship/config'
@@ -241,6 +241,36 @@ test('tracking pages: real J&T shape (nested tracking-item divs, newest first)',
   assert.ok(odd.ok && odd.data.scans.length === 1 && odd.data.scans[0].place === null && odd.data.scans[0].kind === null && odd.data.unrecognised === 1)
   // Items without any readable date are an error (page changed), not silently empty.
   assert.equal(parseTracking('<div class="tracking-list"><div class="tracking-item"><div class="date">soon</div><div class="content">快件揽收</div></div></div>').ok, false)
+})
+
+test('tracking pages: Ninja Van parcel (day-first dates, English statuses, script templates ignored)', () => {
+  const r = parseTracking(fx('tracking-ninjavan.html'))
+  assert.ok(r.ok, r.ok ? '' : r.reason)
+  if (!r.ok) return
+  assert.equal(r.data.scans.length, 8, 'the 2 tracking-item templates in the page script are not scans')
+  assert.equal(r.data.unrecognised, 0)
+  assert.deepEqual(r.data.scans.map((s) => s.kind), ['picked_up', 'picked_up', 'arrived', 'arrived', 'arrived', 'arrived', 'out_for_delivery', 'delivered'])
+  assert.equal(r.data.scans[0].at, '2026-11-18T07:28:32.000Z', '18/11/2026 15:28:32 MYT, day first')
+  assert.equal(r.data.scans.at(-1)!.at, '2026-11-19T04:06:07.000Z')
+  assert.equal(r.data.scans.at(-1)!.place, 'Kajang')
+  assert.equal(r.data.scans[4].place, 'PJY Hub (Petaling Jaya)')
+  // Dates.
+  assert.equal(itemDateTime('2026-12-18 09:00:43'), '2026-12-18 09:00:43')
+  assert.equal(itemDateTime('19/11/2026 12:06:07'), '2026-11-19 12:06:07')
+  assert.equal(itemDateTime('1/2/2026 8:05'), '2026-02-01 8:05')
+  assert.equal(itemDateTime('19/13/2026 12:06:07'), null, 'no month 13')
+  assert.equal(itemDateTime('19/11/2026'), null, 'no time')
+  // English statuses: exact words only, nothing guessed.
+  assert.equal(mapScanLabel('Pickup'), 'picked_up')
+  assert.equal(mapScanLabel('InTransit'), 'arrived')
+  assert.equal(mapScanLabel('OutForDelivery'), 'out_for_delivery')
+  assert.equal(mapScanLabel('Out For Delivery'), 'out_for_delivery')
+  assert.equal(mapScanLabel('Delivered'), 'delivered')
+  assert.equal(mapScanLabel('DeliveryException'), null, 'unseen status: unrecognised, not guessed')
+  assert.equal(mapScanLabel('Delivered to neighbour'), null)
+  // A page whose only "tracking-item" text is in its script has no scans to read: not mistaken for scans.
+  const scriptOnly = parseTracking(`<div id="tracking"><div class="tracking-list"></div></div><script>var h = '<div class="tracking-item"><div class="date">' + d + '</div></div>'</script>`)
+  assert.ok(scriptOnly.ok && scriptOnly.data.scans.length === 0)
 })
 
 test('tracking pages: table and list fallbacks', () => {
@@ -505,7 +535,7 @@ async function clientTests() {
 
     // J&T tracking pages: the real nested-div page reads; one parcel's HTTP 500 or unreadable
     // page is that parcel's problem (perOrder), so the run can read on.
-    await fetch('http://127.0.0.1:8556/tracking', { method: 'POST', body: JSON.stringify({ '630000000004': 'http500', '630000000005': 'tracking-changed.html', '630000000007': 'tracking-empty-list.html' }) })
+    await fetch('http://127.0.0.1:8556/tracking', { method: 'POST', body: JSON.stringify({ '630000000004': 'http500', '630000000005': 'tracking-changed.html', '630000000007': 'tracking-empty-list.html', MY0000000008: 'tracking-ninjavan.html' }) })
     const tc = client()
     await tc.signIn()
     const good = await tc.readTracking('630000000003')
@@ -514,6 +544,8 @@ async function clientTests() {
     assert.deepEqual(h500, { ok: false, reason: 'tracking page: Flexship answered HTTP 500', perOrder: true })
     const bad = await tc.readTracking('630000000005')
     assert.ok(!bad.ok && bad.perOrder === true && /no scan rows/.test(bad.reason), JSON.stringify(bad))
+    const nv = await tc.readTracking('MY0000000008')
+    assert.ok(nv.ok && nv.data.scans.length === 8 && nv.data.scans.at(-1)!.kind === 'delivered', JSON.stringify(nv).slice(0, 200))
     const emptyList = await tc.readTracking('630000000007')
     assert.deepEqual(emptyList, { ok: true, data: { scans: [], unrecognised: 0 } })
     await tc.signOut()

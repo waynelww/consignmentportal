@@ -616,6 +616,25 @@ async function failureFlow(browser, cookies) {
       await flexShipped({}); await flexTracking({})
       return `${f.ordersRead}/${f.due} read, ${f.trackingFailed} tracking pages failed`
     })
+    await check(S, 'a Ninja Van parcel (MY… number, day-first dates, English statuses) is read from the tracking page', async () => {
+      await flexMode('ok')
+      const [o4] = await rest('order_tracking?select=id&order_name=eq.%2327804')
+      // #27804 already shows Stock Out with a tracking no, so the run reads only its tracking page.
+      await rest(`order_tracking?id=eq.${o4.id}`, { method: 'PATCH', body: JSON.stringify({ tracking_no: 'MY0000000004', flexship_status: 'Stock Out', flexship_read_at: '2026-12-01T00:00:00Z' }) })
+      await flexTracking({ MY0000000004: 'tracking-ninjavan.html' })
+      const seen = (await flexLog()).length
+      await clickRefresh(page)
+      await toast(page, /Refreshed/, 90_000)
+      ok((await flexLog()).slice(seen).some((x) => x.route.startsWith('information/order_tracking')), 'tracking page not read')
+      const runs = await rest('order_tracker_runs?select=flexship_ok,flexship_error,summary&kind=eq.refresh&order=started_at.desc&limit=1')
+      ok(runs[0]?.flexship_ok === true && !runs[0]?.summary?.flexship?.trackingFailed, JSON.stringify(runs[0] ?? {}).slice(0, 200))
+      const [o] = await rest('order_tracking?select=picked_up_at,delivered_at,last_scan_place&order_name=eq.%2327804')
+      ok(o.delivered_at?.startsWith('2026-11-19T04:06:07') && o.picked_up_at?.startsWith('2026-11-18T07:28:32') && o.last_scan_place === 'Kajang', JSON.stringify(o))
+      const ev = await rest(`order_tracking_events?select=kind&source=eq.courier&order_tracking_id=eq.${o4.id}`)
+      ok(['picked_up', 'arrived', 'out_for_delivery', 'delivered'].every((k) => ev.some((e) => e.kind === k)), JSON.stringify(ev))
+      await flexTracking({})
+      return `delivered ${o.delivered_at}, ${ev.length} scans`
+    })
     await check(S, 'back to normal: banner goes away', async () => {
       await flexMode('ok')
       await clickRefresh(page)

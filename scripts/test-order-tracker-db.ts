@@ -335,6 +335,25 @@ async function main() {
     delete trackingHtml['630000000002']
   })
 
+  await step('a Ninja Van parcel (MY… number) is read from the same tracking page', async () => {
+    // Its page: day-first dates, English statuses, and tracking-item templates in the page script.
+    await db.from('order_tracking').update({ flexship_read_at: '2026-12-01T00:00:00Z' }).not('id', 'is', null)
+    await db.from('order_tracking').update({ tracking_no: 'MY0000000002', flexship_status: 'Stock Out' }).eq('order_name', '#27802')
+    trackingHtml['MY0000000002'] = fx('tracking-ninjavan.html')
+    const s = await run('refresh', '2026-12-16T07:55:00Z')
+    assert.equal(s.flexship.ok, true, s.flexship.error)
+    assert.equal(s.flexship.trackingFailed, undefined)
+    const o = await orderBy('#27802')
+    assert.equal(o.picked_up_at, '2026-11-18T07:28:32+00:00')
+    assert.equal(o.delivered_at, '2026-11-19T04:06:07+00:00')
+    assert.equal(o.last_scan_place, 'Kajang')
+    const { data: ev } = await db.from('order_tracking_events').select('kind, raw_label').eq('order_tracking_id', o.id).eq('source', 'courier').gte('at', '2026-11-18').lt('at', '2026-11-20')
+    const kinds = ((ev ?? []) as { kind: string; raw_label: string }[])
+    assert.deepEqual([...new Set(kinds.map((e) => e.kind))].sort(), ['arrived', 'delivered', 'out_for_delivery', 'picked_up'])
+    assert.ok(kinds.some((e) => e.raw_label === 'Pickup'))
+    delete trackingHtml['MY0000000002']
+  })
+
   await step('out of time: Flexship reads stop cleanly (flexship_ok true, fewer orders read, no error)', async () => {
     await db.from('order_tracking').update({ flexship_read_at: '2026-12-01T00:00:00Z' }).not('id', 'is', null)
     const casesBefore = await count('cases')

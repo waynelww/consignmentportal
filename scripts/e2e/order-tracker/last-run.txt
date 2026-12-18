@@ -1,4 +1,4 @@
-Order tracker E2E — 2026-12-18T05:50:28.515Z — 118/118 passed
+Order tracker E2E — 2026-12-18T06:09:30.875Z — 119/119 passed
 PASS | access | signed-out: /admin/orders goes to /login
 PASS | access | signed-out: /api/admin/orders is 401
 PASS | access | signed-out: /api/orders/status is 401
@@ -93,13 +93,14 @@ PASS | ops_manager @ 390 | Targets panel opens for ops
 PASS | ops_manager @ 390 | fits a 390px screen
 PASS | ops_manager @ 390 | ops: no console errors
 PASS | ops_manager @ 390 | ops: no unexpected 4xx/5xx
-PASS | Flexship problems @ 1280 | changed page layout: "Flexship read failed at <time>: <reason>", last good data kept | Flexship read failed at 18 Dec, 1:51pm: delivery order page: column "Shipping Note" not found (headers: Delivery Order ID | AWB | Date Added
+PASS | Flexship problems @ 1280 | changed page layout: "Flexship read failed at <time>: <reason>", last good data kept | Flexship read failed at 18 Dec, 2:10pm: delivery order page: column "Shipping Note" not found (headers: Delivery Order ID | AWB | Date Added
 PASS | Flexship problems @ 1280 | captcha at sign-in: stops and says so
 PASS | Flexship problems @ 1280 | sign-in that silently bounces back to the sign-in page is caught; no cases opened or closed
 PASS | Flexship problems @ 1280 | an order not in Flexship (no results table, "You have not made any previous orders!") is "not in Flexship yet"; the run reads on | 5 searched, #27805 first
 PASS | Flexship problems @ 1280 | slow portal: a timed-out GET is tried once more and the run works | retries 1
 PASS | Flexship problems @ 1280 | sign-in POST that times out is not sent again; filed under flexship
 PASS | Flexship problems @ 1280 | bad J&T tracking pages (unreadable, HTTP 500) are recorded; the run reads on; the real page shape reads | 5/5 read, 2 tracking pages failed
+PASS | Flexship problems @ 1280 | a Ninja Van parcel (MY… number, day-first dates, English statuses) is read from the tracking page | delivered 2026-11-19T04:06:07+00:00, 8 scans
 PASS | Flexship problems @ 1280 | back to normal: banner goes away
 PASS | Flexship problems @ 1280 | Flexship problems: no console errors
 PASS | Flexship problems @ 1280 | Flexship problems: no unexpected 4xx/5xx
@@ -108,8 +109,8 @@ PASS | api + safety | cron sync with the cron secret runs and returns a summary
 PASS | api + safety | daily digest via cron: no email key locally, error recorded, nothing sent
 PASS | api + safety | re-running the sync added no duplicate events or cases
 PASS | api + safety | customer tables unreadable with the anon key and a signed-in user
-PASS | api + safety | read-only: Flexship got only sign-in, searches, page opens and sign-out | 114 requests, 13 sign-ins
-PASS | api + safety | read-only: Shopify got no mutation | 24 queries
+PASS | api + safety | read-only: Flexship got only sign-in, searches, page opens and sign-out | 121 requests, 14 sign-ins
+PASS | api + safety | read-only: Shopify got no mutation | 26 queries
 PASS | api + safety | no Flexship password or username in app logs or API answers
 PASS | api + safety | in-app alerts: one per role per instant case, each logged as alert_sent
 PASS | Flexship not connected (no env vars) @ 390 | page shows "Flexship not connected"

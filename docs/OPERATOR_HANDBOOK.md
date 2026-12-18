@@ -766,7 +766,7 @@ emails and WhatsApp to Flexship are later steps.
   - No row = "not in Flexship yet" (not an error). If a search returns several
     rows, the one showing the exact `#<no>` is used, else the only one that is not
     Cancelled; otherwise that one order is skipped with a reason.
-- **J&T tracking page** (`orderTrackingSearch&inline=1`). It has **no table**:
+- **Tracking page** (J&T and Ninja Van, `orderTrackingSearch&inline=1`). It has **no table**:
   each scan is a nested `<div class="tracking-item">` inside
   `#tracking > .tracking-list`, **newest first**. In each item, `.date` holds the
   date with the time in a `<span>` (Malaysia time), and `.content` holds the
@@ -776,6 +776,16 @@ emails and WhatsApp to Flexship are later steps.
     departed, 到件扫描 arrived, 出仓扫描 out for delivery, 快件签收 delivered,
     问题件扫描 problem). The class `outfordelivery` on the newest item is only a
     CSS marker for the top row and is **not** read as out for delivery.
+  - **Ninja Van parcels** (tracking numbers starting `MY`; 7 of 319 tracked
+    orders on 18 Dec 2026) use the same page and the same nested divs, but the
+    date is **day first** (`19/11/2026 12:06:07`, Malaysia time) and the status
+    is an English word with the place in a plain span (`Delivered <span>Bangi</span>`).
+    Mapped statuses: Pickup → picked up, InTransit → arrived (a hub scan),
+    OutForDelivery → out for delivery, Delivered → delivered. Any other English
+    status is counted as unrecognised, never guessed; add it to
+    `SCAN_LABELS_EN` in `lib/flexship/parse.ts` once it is seen live.
+  - The page script also builds `tracking-item` blocks from JSON templates;
+    scripts are stripped before reading, so those are never taken as scans.
   - A tracking list with no items = no scans yet (fine, not an error). Older
     shapes (a table with a date column, or simple list rows) are still read as
     fallbacks.
