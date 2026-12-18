@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { parseErrorLog, parseOrderList, parseTracking, pickOrderRow, type FlexshipOrderRow, type Parsed } from '../lib/flexship/parse'
-import type { FlexshipReader } from '../lib/flexship/client'
+import { FlexshipOutOfTime, type FlexshipReader } from '../lib/flexship/client'
 import { runOrderTracker } from '../lib/orders/sync'
 import { getOrderStatus } from '../lib/orders/status'
 import { runReport } from '../lib/orders/reports'
@@ -73,19 +73,30 @@ let overrides: Record<string, Partial<FlexshipOrderRow>> = {}
 let trackingHtml: Record<string, string> = { '630000000003': fx('tracking.html') }
 let signInError: string | null = null
 let findThrows: string | null = null
+/** Throw FlexshipOutOfTime from the Nth order search on (the run's time budget ran out). */
+let outOfTimeAfter: number | null = null
 const searched: string[] = []
 class FakeReader implements FlexshipReader {
   requests = 0
+  finds = 0
   signedOut = false
   async signIn() { this.requests++; if (signInError) throw new Error(signInError) }
   async findOrder(ref: string): Promise<Parsed<FlexshipOrderRow | null>> {
     this.requests++
     searched.push(ref)
     if (findThrows) throw new Error(findThrows) // e.g. an HTTP error from the portal
+    if (outOfTimeAfter !== null && this.finds++ >= outOfTimeAfter) throw new FlexshipOutOfTime()
     const r = parseOrderList(listHtml)
     if (!r.ok) return r
-    // Like the real search by "#<no>": only that order's rows come back.
-    const p = pickOrderRow(r.data.rows.filter((x) => x.html.includes(`data-ref="#${ref}"`)), ref)
+    // Like the real search by "#<no>": only that order's rows come back. Nothing found = the real
+    // "You have not made any previous orders!" page, with no results table at all.
+    const mine = r.data.rows.filter((x) => x.html.includes(`data-ref="#${ref}"`))
+    if (!mine.length) {
+      const none = parseOrderList(fx('order-list-none.html'))
+      if (!none.ok) return none
+      return pickOrderRow(none.data.rows, ref)
+    }
+    const p = pickOrderRow(mine, ref)
     if (!p.ok) return p
     return { ok: true, data: p.data ? { ...p.data, ...(overrides[ref] ?? {}) } : null }
   }
@@ -265,6 +276,47 @@ async function main() {
     const ok = await run('refresh', '2026-12-16T06:00:00Z')
     assert.equal(ok.flexship.ok, true, ok.flexship.error)
     assert.deepEqual(await openCaseTypes('#27811'), ['not_shipped'])
+  })
+
+  await step('an order not in Flexship (no-results page) never stops the run: the others are read', async () => {
+    // #27805, #27806 and #27811 have no row (the real "You have not made any previous orders!" page).
+    await db.from('order_tracking').update({ flexship_read_at: '2026-12-01T00:00:00Z' }).not('id', 'is', null)
+    searched.length = 0
+    const s = await run('refresh', '2026-12-16T07:00:00Z')
+    assert.equal(s.flexship.ok, true, s.flexship.error)
+    assert.equal(s.flexship.error, undefined)
+    assert.ok(searched.includes('27805') && searched.includes('27811'), searched.join(','))
+    const { data: rows } = await db.from('order_tracking').select('order_name, flexship_read_at, stage').eq('is_test', false).eq('shopify_cancelled', false)
+    const unread = ((rows ?? []) as { order_name: string; flexship_read_at: string | null; stage: string }[])
+      .filter((r) => !['done', 'cancelled', 'delivered', 'check_in_due'].includes(r.stage) && (r.flexship_read_at ?? '') < '2026-12-16')
+    assert.deepEqual(unread.map((r) => r.order_name), [], 'every due order read, found or not')
+    assert.equal(s.flexship.ordersRead, s.flexship.due)
+  })
+
+  await step('out of time: Flexship reads stop cleanly (flexship_ok true, fewer orders read, no error)', async () => {
+    await db.from('order_tracking').update({ flexship_read_at: '2026-12-01T00:00:00Z' }).not('id', 'is', null)
+    const casesBefore = await count('cases')
+    outOfTimeAfter = 2
+    const s = await run('refresh', '2026-12-16T08:00:00Z')
+    outOfTimeAfter = null
+    assert.equal(s.flexship.ok, true)
+    assert.equal(s.flexship.outOfTime, true)
+    assert.equal(s.flexship.error, undefined)
+    assert.equal(s.flexship.ordersRead, 2)
+    assert.ok((s.flexship.due ?? 0) > 2)
+    assert.notEqual(s.recompute.casesHeld, true, 'not a failure: cases are not held')
+    assert.equal(lastReader?.signedOut, true, 'still signs out')
+    const { data: last } = await db.from('order_tracker_runs').select('ok, flexship_ok, flexship_error, summary').eq('kind', 'refresh').order('started_at', { ascending: false }).limit(1).single()
+    const l = last as { ok: boolean; flexship_ok: boolean; flexship_error: string | null; summary: { flexship: { outOfTime?: boolean } } }
+    assert.equal(l.flexship_ok, true)
+    assert.equal(l.flexship_error, null)
+    assert.equal(l.summary.flexship.outOfTime, true)
+    assert.ok(await count('cases') >= casesBefore)
+    // Out of time during sign-in (Shopify used the time): also a clean stop.
+    const r = await run('refresh', '2026-12-16T08:10:00Z', { flexship: () => { const f = reader(); f.signIn = async () => { throw new FlexshipOutOfTime() }; return f } })
+    assert.equal(r.flexship.ok, true)
+    assert.equal(r.flexship.outOfTime, true)
+    assert.equal(r.flexship.ordersRead, 0)
   })
 
   await step('order searches use the order number (the client adds "#")', async () => {

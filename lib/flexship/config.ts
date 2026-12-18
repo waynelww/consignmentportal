@@ -23,6 +23,17 @@ export function flexshipConfigured(): boolean {
  *   - The Delivery Order page (route=account/order) has no filter <form>; its "Search" button is
  *     JavaScript that loads a GET address, which we build directly (see orderSearch).
  */
+/**
+ * Per-request timeout. Flexship is slow to load, so the default is 30 s (env FLEXSHIP_TIMEOUT_MS),
+ * clamped to 5–45 s. A run's time budget still caps every request (see FlexshipClient).
+ */
+export const FLEXSHIP_TIMEOUT_DEFAULT_MS = 30_000
+export function flexshipTimeoutMs(env: Record<string, string | undefined> = process.env): number {
+  const n = Number(env.FLEXSHIP_TIMEOUT_MS)
+  if (!env.FLEXSHIP_TIMEOUT_MS || !Number.isFinite(n)) return FLEXSHIP_TIMEOUT_DEFAULT_MS
+  return Math.min(45_000, Math.max(5_000, Math.round(n)))
+}
+
 export const FLEXSHIP_PATHS = {
   login: () => process.env.FLEXSHIP_LOGIN_PATH || '/index.php?route=account/login/getForm&type=1&merchant=1',
   logout: () => process.env.FLEXSHIP_LOGOUT_PATH || '/index.php?route=account/logout',

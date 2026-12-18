@@ -10,8 +10,8 @@ import {
   maskHref, mapScanLabel, pageSnapshot, parseErrorLog, parseLoginPage, parseOrderList, parseTracking, pickOrderRow,
   signInResult, trackingFromShippingNote, type DeliveryOrderRow,
 } from '../lib/flexship/parse'
-import { isLoginRoute, orderSearchPath, redactSecrets } from '../lib/flexship/config'
-import { FlexshipClient } from '../lib/flexship/client'
+import { flexshipTimeoutMs, isLoginRoute, orderSearchPath, redactSecrets } from '../lib/flexship/config'
+import { FlexshipClient, FlexshipOutOfTime } from '../lib/flexship/client'
 import { computeStage, deliveryDue, expectedCases, labelDue, pickupDue, regionForState, type StageFacts } from '../lib/orders/stages'
 import { addHoursSkippingSundays, nextBatch, parseBatches } from '../lib/orders/time'
 import { CUSTOMER_FORBIDDEN, customerLine, teamLine, type LineFacts } from '../lib/orders/lines'
@@ -131,6 +131,28 @@ test('Delivery Order page: GET search address with "#", columns by header text',
   assert.ok(empty.ok && empty.data.empty && empty.data.rows.length === 0)
   if (empty.ok) assert.deepEqual(pickOrderRow(empty.data.rows, '27899'), { ok: true, data: null })
 
+  // The live "nothing found" page: NO results table, just "You have not made any previous orders!"
+  // and the footer tables. That is "not in Flexship yet", not a layout change.
+  const none = parseOrderList(fx('order-list-none.html'))
+  assert.ok(none.ok && none.data.empty && none.data.rows.length === 0, 'no-result page is not an error')
+  if (none.ok) assert.deepEqual(pickOrderRow(none.data.rows, '27899'), { ok: true, data: null })
+  const showing0 = parseOrderList('<html><body><table><tr><td>SERVICES</td><td>ABOUT</td></tr></table><div>Showing 0 to 0 of 0 (0 Pages)</div></body></html>')
+  assert.ok(showing0.ok && showing0.data.empty, '"Showing 0 to 0" = nothing found')
+  const inTable = parseOrderList(fx('order-list-empty.html').replace('No results!', 'You have not made any previous orders!'))
+  assert.ok(inTable.ok && inTable.data.empty)
+  // Footer tables only and no such sentence: still a layout change.
+  const footerOnly = parseOrderList(fx('order-list-none.html').replace('You have not made any previous orders!', 'Welcome'))
+  assert.equal(footerOnly.ok, false)
+  if (!footerOnly.ok) assert.match(footerOnly.reason, /no table with "Delivery Order ID"/)
+
+  // The real header row: <td> cells in <thead>, the first one holds a checkbox before the text.
+  const withBox = parseOrderList(fx('order-list.html'))
+  assert.ok(withBox.ok && withBox.data.columnsFound.includes('deliveryOrderId'))
+  if (withBox.ok) assert.equal(withBox.data.rows[0].deliveryOrderId, 'DO-90001')
+  const tight = parseOrderList(`<table><thead><tr><td class="text-center"><input type="checkbox" onclick="$('input[name*=\\'selected\\']').prop('checked', this.checked);"/>Delivery Order ID</td><td>Shipping Note</td><td>Order Status</td></tr></thead>
+    <tbody><tr><td><input type="checkbox" name="selected[]" value="1"/>DO-7</td><td></td><td>Pending</td></tr></tbody></table>`)
+  assert.ok(tight.ok && tight.data.rows[0]?.deliveryOrderId === 'DO-7', 'checkbox in header cell')
+
   // A needed column missing: a clear error naming it (the run stops, last good data kept).
   const changed = parseOrderList(fx('order-list-changed.html'))
   assert.equal(changed.ok, false, 'renamed column: do not guess')
@@ -164,7 +186,7 @@ test('structure snapshot: shape only, no customer text, numbers as N', () => {
   assert.ok(snap.inputs.some((i) => i.name === 'filter_reference_no'))
   assert.ok(snap.buttons.some((b) => b.id === 'button-filter'))
   const t0 = snap.tables[0]
-  assert.deepEqual(t0.headers, ['Delivery Order ID', 'Shipping Note', 'Date Added', 'Shipping Deadline', 'Recipient', 'Delivery Method', 'Total(RM)', 'Order Status', 'Action'])
+  assert.deepEqual(t0.headers, ['Delivery Order ID', 'Shipping Note', 'Date Added', 'Shipping Deadline', 'No. of Products', 'Recipient', 'Delivery Method', 'Total(RM)', 'Order Status', 'Action'])
   assert.equal(t0.rows, 4)
   assert.ok(t0.header_classes.includes('text-left'))
   assert.ok(snap.links.includes('/index.php?route=account/order/info&order_id=N'))
@@ -461,6 +483,46 @@ async function clientTests() {
     await mode('ok')
     await assert.rejects(client().signIn(), /no form with a password box/)
     delete process.env.FLEXSHIP_LOGIN_PATH
+    passed++
+
+    // Timeouts. FLEXSHIP_TIMEOUT_MS: default 30 s, clamped to 5–45 s.
+    assert.equal(flexshipTimeoutMs({}), 30_000)
+    assert.equal(flexshipTimeoutMs({ FLEXSHIP_TIMEOUT_MS: '20000' }), 20_000)
+    assert.equal(flexshipTimeoutMs({ FLEXSHIP_TIMEOUT_MS: '1000' }), 5_000)
+    assert.equal(flexshipTimeoutMs({ FLEXSHIP_TIMEOUT_MS: '90000' }), 45_000)
+    assert.equal(flexshipTimeoutMs({ FLEXSHIP_TIMEOUT_MS: 'slow' }), 30_000)
+    const slow = (rule: object) => fetch('http://127.0.0.1:8556/slow', { method: 'POST', body: JSON.stringify(rule) })
+    const quick = (deadline?: number) => new FlexshipClient('http://127.0.0.1:8555', { username: USER, password: PASS }, { timeoutMs: 400, deadline })
+    await mode('ok'); await log()
+    // A slow GET (the sign-in page) is tried once more and then works.
+    await slow({ method: 'GET', route: 'account/login/getForm', ms: 1200, times: 1 })
+    const r1 = quick()
+    await r1.signIn()
+    assert.equal(r1.retries, 1)
+    await r1.signOut()
+    assert.equal((await log()).filter((x) => x.route === 'account/login/getForm' && x.method === 'GET').length, 2, 'GET tried twice')
+    // Slow twice in a row: "could not reach", no third try.
+    await slow({ method: 'GET', route: 'account/login/getForm', ms: 1200, times: 2 })
+    await assert.rejects(quick().signIn(), /could not reach Flexship \(TimeoutError/)
+    assert.equal((await log()).filter((x) => x.route === 'account/login/getForm').length, 2)
+    // The sign-in POST is NEVER tried again.
+    await slow({ method: 'POST', route: 'account/login/getForm', ms: 1200, times: 1 })
+    await assert.rejects(quick().signIn(), /could not reach Flexship \(TimeoutError/)
+    await slow({})
+    assert.equal((await log()).filter((x) => x.method === 'POST').length, 1, 'one POST only')
+    // The run deadline caps the wait: out of time, not "could not reach".
+    const r2 = new FlexshipClient('http://127.0.0.1:8555', { username: USER, password: PASS }, { timeoutMs: 30_000 })
+    await r2.signIn()
+    await slow({ method: 'GET', route: 'account/order', ms: 5000, times: -1 })
+    r2.setDeadline(Date.now() + 2_500)
+    const t0 = Date.now()
+    await assert.rejects(r2.findOrder('27803'), (e: unknown) => e instanceof FlexshipOutOfTime)
+    assert.ok(Date.now() - t0 < 4_000, 'stopped at the deadline, not after the 30 s timeout')
+    // Too little time left to start a request: out of time straight away.
+    r2.setDeadline(Date.now() + 500)
+    await assert.rejects(r2.findOrder('27803'), (e: unknown) => e instanceof FlexshipOutOfTime)
+    await slow({})
+    await r2.signOut()
     passed++
   } finally {
     mock.kill()

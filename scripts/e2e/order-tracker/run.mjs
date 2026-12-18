@@ -115,6 +115,7 @@ async function startMocks() {
   return bundle
 }
 const flexMode = (mode) => fetch('http://127.0.0.1:8556/mode', { method: 'POST', body: JSON.stringify({ mode }) })
+const flexSlow = (rule) => fetch('http://127.0.0.1:8556/slow', { method: 'POST', body: JSON.stringify(rule) })
 const flexLog = async () => (await (await fetch('http://127.0.0.1:8556/log')).json()).log
 const shopLog = async () => (await (await fetch('http://127.0.0.1:8444/log')).json()).log
 
@@ -532,6 +533,53 @@ async function failureFlow(browser, cookies) {
       ok(/not kept/.test(runs[0]?.summary?.flexship?.error ?? '') && !runs[0]?.summary?.shopify?.error, JSON.stringify(runs[0]?.summary ?? {}).slice(0, 200))
       ok((await countCases()) === before, 'cases changed while Flexship sign-in failed')
     })
+    await check(S, 'an order not in Flexship (no results table, "You have not made any previous orders!") is "not in Flexship yet"; the run reads on', async () => {
+      await flexMode('ok')
+      // #27805 has no row in Flexship. Make it the first order read (earliest due), and every open
+      // order due for a read, so the run must carry on past it.
+      const open = (await rest('order_tracking?select=id,order_name,stage&stage=not.in.(done,cancelled,delivered,check_in_due)&is_test=eq.false'))
+      for (const o of open) await rest(`order_tracking?id=eq.${o.id}`, { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
+      await rest('order_tracking?order_name=eq.%2327805', { method: 'PATCH', body: JSON.stringify({ due_at: '2026-12-01T00:00:00Z' }) })
+      const seen = (await flexLog()).length
+      await clickRefresh(page)
+      await toast(page, /Refreshed/, 90_000)
+      const refs = (await flexLog()).slice(seen).filter((l) => l.route === 'account/order').map((l) => l.ref)
+      ok(refs[0] === '#27805', `searched ${refs.join(',')}`)
+      ok(refs.length === open.length, `${refs.length} of ${open.length} searched`)
+      const runs = await rest('order_tracker_runs?select=flexship_ok,flexship_error,summary&kind=eq.refresh&order=started_at.desc&limit=1')
+      ok(runs[0]?.flexship_ok === true && !runs[0]?.flexship_error, JSON.stringify(runs[0] ?? {}).slice(0, 200))
+      const after = await rest('order_tracking?select=order_name,flexship_status,flexship_read_at&stage=not.in.(done,cancelled,delivered,check_in_due)&is_test=eq.false')
+      ok(after.every((r) => r.flexship_read_at > '2026-12-02'), JSON.stringify(after).slice(0, 200))
+      ok(!after.find((r) => r.order_name === '#27805')?.flexship_status, 'no status invented')
+      ok(!(await tid(page, 'flexship-banner').count()), 'failure banner shown')
+      return `${refs.length} searched, #27805 first`
+    })
+    await check(S, 'slow portal: a timed-out GET is tried once more and the run works', async () => {
+      await flexMode('ok')
+      await rest('order_tracking?order_name=eq.%2327802', { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
+      await flexSlow({ method: 'GET', route: 'account/order', ms: 7000, times: 1 })
+      await clickRefresh(page)
+      await toast(page, /Refreshed/, 90_000)
+      await flexSlow({})
+      const runs = await rest('order_tracker_runs?select=flexship_ok,flexship_error,summary&kind=eq.refresh&order=started_at.desc&limit=1')
+      ok(runs[0]?.flexship_ok === true && !runs[0]?.flexship_error, JSON.stringify(runs[0] ?? {}).slice(0, 200))
+      ok(runs[0]?.summary?.flexship?.retries >= 1, `retries ${runs[0]?.summary?.flexship?.retries}`)
+      ok((await flexLog()).filter((l) => l.method === 'POST').every((l) => l.route === 'account/login/getForm'), 'only the sign-in POST')
+      return `retries ${runs[0].summary.flexship.retries}`
+    })
+    await check(S, 'sign-in POST that times out is not sent again; filed under flexship', async () => {
+      await rest('order_tracking?order_name=eq.%2327802', { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
+      const postsBefore = (await flexLog()).filter((l) => l.method === 'POST').length
+      await flexSlow({ method: 'POST', route: 'account/login/getForm', ms: 7000, times: 1 })
+      await clickRefresh(page)
+      await toast(page, /Refreshed/, 90_000)
+      await flexSlow({})
+      const posts = (await flexLog()).filter((l) => l.method === 'POST').length - postsBefore
+      ok(posts === 1, `${posts} sign-in POSTs`)
+      const runs = await rest('order_tracker_runs?select=flexship_ok,flexship_error,summary&kind=eq.refresh&order=started_at.desc&limit=1')
+      ok(runs[0]?.flexship_ok === false && /could not reach Flexship \(TimeoutError/.test(runs[0]?.flexship_error ?? ''), runs[0]?.flexship_error)
+      ok(!runs[0]?.summary?.shopify?.error, 'filed under Shopify')
+    })
     await check(S, 'back to normal: banner goes away', async () => {
       await flexMode('ok')
       await clickRefresh(page)
@@ -678,7 +726,8 @@ async function main() {
   const started = new Date()
   await resetData()
   const bundle = await startMocks()
-  const flexEnv = { FLEXSHIP_BASE_URL: 'http://127.0.0.1:8555', FLEXSHIP_USERNAME: FLEX_USER, FLEXSHIP_PASSWORD: FLEX_PASS }
+  // FLEXSHIP_TIMEOUT_MS at its 5 s minimum so the slow-portal check stays quick.
+  const flexEnv = { FLEXSHIP_BASE_URL: 'http://127.0.0.1:8555', FLEXSHIP_USERNAME: FLEX_USER, FLEXSHIP_PASSWORD: FLEX_PASS, FLEXSHIP_TIMEOUT_MS: '5000' }
   const shopEnv = { SHOPIFY_STORE_DOMAIN: 'localhost:8443', SHOPIFY_ADMIN_TOKEN: 'mock-token-not-real', NODE_EXTRA_CA_CERTS: bundle }
   const a = await startApp(3000, { ...flexEnv, ...shopEnv })
   const cookies = {

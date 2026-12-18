@@ -34,6 +34,9 @@ export function textOf(html: string): string {
       .replace(/<script[\s\S]*?<\/script>/gi, ' ')
       .replace(/<style[\s\S]*?<\/style>/gi, ' ')
       .replace(/<br\s*\/?>/gi, ' ')
+      // Quote-aware, so a tag such as <input onclick="a > b"> (the checkbox in the real header
+      // cell) is removed whole and leaves only the text after it.
+      .replace(/<[a-zA-Z\/!](?:"[^"]*"|'[^']*'|[^'">])*>/g, ' ')
       .replace(/<[^>]+>/g, ' '),
   ).replace(/\s+/g, ' ').trim()
 }
@@ -196,6 +199,12 @@ const COLUMN_LABEL: Record<string, string> = {
   deliveryOrderId: 'Delivery Order ID', shippingNote: 'Shipping Note', orderStatus: 'Order Status',
 }
 const EMPTY_RE = /no (results|records?|orders?|data)( found)?|tiada rekod/i
+/**
+ * The live portal's "nothing found" page for a Delivery Order search: no results table at all,
+ * only the text "You have not made any previous orders!" (and footer tables). "Showing 0 to 0"
+ * is the paging line OpenCart prints for an empty list.
+ */
+export const NO_ORDERS_RE = /you have not made any previous orders|showing 0 to 0\b/i
 
 function isoOrNull(text: string | undefined): string | null {
   const t = (text ?? '').trim()
@@ -261,6 +270,9 @@ export function parseOrderList(html: string): Parsed<OrderListResult> {
     if (!missing.length) break
   }
   if (!best || best.missing.length === Object.keys(DELIVERY_ORDER_COLUMNS.required).length) {
+    // No results table, but the page says there is nothing: "not in Flexship yet", not an error.
+    // A page with neither the table nor that text is still a layout change.
+    if (NO_ORDERS_RE.test(textOf(html))) return { ok: true, data: { rows: [], columnsFound: [], empty: true } }
     const seen = tables.map((t) => `[${t.headers.slice(0, 9).map((h) => h.text).join(' | ')}]`).join(' ').slice(0, 200) || 'no tables'
     return { ok: false, reason: `delivery order page: no table with "Delivery Order ID", "Shipping Note" and "Order Status" columns (saw ${seen})` }
   }
@@ -273,7 +285,7 @@ export function parseOrderList(html: string): Parsed<OrderListResult> {
   const rows: DeliveryOrderRow[] = []
   let empty = false
   for (const r of table.rows) {
-    if (r.cells.length === 1 && EMPTY_RE.test(r.cells[0].text)) { empty = true; continue }
+    if (r.cells.length === 1 && (EMPTY_RE.test(r.cells[0].text) || NO_ORDERS_RE.test(r.cells[0].text))) { empty = true; continue }
     if (r.cells.length < Object.keys(DELIVERY_ORDER_COLUMNS.required).length) continue
     const statusText = cell(r.cells, 'orderStatus')
     const id = cell(r.cells, 'deliveryOrderId')

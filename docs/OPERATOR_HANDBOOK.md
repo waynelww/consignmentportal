@@ -726,13 +726,31 @@ emails and WhatsApp to Flexship are later steps.
 
   `FLEXSHIP_BASE_URL` is for local tests only; leave all of these unset in Vercel
   unless Flexship moves a page.
+
+  Other Flexship env vars:
+
+  | Env var | What | Default |
+  |---|---|---|
+  | `FLEXSHIP_USERNAME`, `FLEXSHIP_PASSWORD` | The sign-in (required to connect) | — |
+  | `FLEXSHIP_TIMEOUT_MS` | How long one Flexship request may take. Flexship is slow to load; 15 s was too short (6 of 10 cron runs on 18 Dec 2026 timed out before the first page). Clamped to 5000–45000 | `30000` |
+- **Slow Flexship.** A GET that times out is tried once more; the sign-in POST
+  is never sent twice. Both tries timing out = "could not reach Flexship
+  (TimeoutError after N s)", a Flexship error. The run keeps Vercel's 60 s limit
+  (`maxDuration` 60, 50 s run budget; Flexship reads stop 10 s before the end so
+  the update still runs). If the time runs out, Flexship reads stop cleanly:
+  `summary.flexship.outOfTime = true`, `flexship_ok` stays true, fewer orders are
+  read (`ordersRead` of `due`), and the next run reads on, oldest due first. That
+  is not an error and does not put cases on hold. The cron log line shows
+  `flexship read=N/M (out of time)` and `retries=N`.
 - **Delivery Order page.** It has no filter form: the boxes are loose inputs and
   "Search" is a JavaScript button that loads a GET address, so the reader builds
   that address directly. A Shopify order is found by its Reference No **with the
   `#`** (`#28023`, sent as `%2328023`); without it nothing is found.
   - Columns are found by their header text, never by position: Delivery Order ID,
     Shipping Note, Date Added, Shipping Deadline, Recipient, Delivery Method,
-    Total(RM), Order Status, Action. Recipient is never read.
+    Total(RM), Order Status, Action (the live page also has No. of Products).
+    Recipient is never read. The header cells are `<td>` cells inside `<thead>`,
+    and the first one holds a select-all checkbox before "Delivery Order ID".
   - Needed: Delivery Order ID, Shipping Note, Order Status. If one is missing the
     run stops with an error naming it and keeps the last good data.
   - The tracking number is taken from Shipping Note when there is one (a run of
@@ -740,6 +758,11 @@ emails and WhatsApp to Flexship are later steps.
   - Status values: Pending, In Process, Picking Completed, Complete Distribution,
     Stock Out, Delivered, Insufficient Stock, Insufficient Fund, Cancelled. Any
     other text is not guessed: that order keeps its last good status.
+  - A search that finds nothing returns a page with **no results table at all**,
+    only "You have not made any previous orders!" (the only tables are the footer
+    ones). That page, or "Showing 0 to 0", = "not in Flexship yet", not an error,
+    and the run reads the other due orders. A page with neither the results
+    table nor that text is still a layout change (the run stops).
   - No row = "not in Flexship yet" (not an error). If a search returns several
     rows, the one showing the exact `#<no>` is used, else the only one that is not
     Cancelled; otherwise that one order is skipped with a reason.

@@ -40,7 +40,8 @@ export async function POST() {
   if (!flexshipConfigured()) {
     steps.push({ step: 'Sign in', ok: false, detail: 'Flexship not connected: FLEXSHIP_USERNAME / FLEXSHIP_PASSWORD are not set in Vercel' })
   } else {
-    const client = new FlexshipClient()
+    // Same 60 s function limit as the run: stop reading at 50 s so the result is still saved.
+    const client = new FlexshipClient(undefined, undefined, { deadline: started.getTime() + 50_000 })
     try {
       try {
         await client.signIn()
@@ -59,7 +60,7 @@ export async function POST() {
         else {
           const row = pickOrderRow(parsed.data.rows, orderName)
           if (!row.ok) steps.push({ step: 'Order list', ok: false, detail: `${orderName}: ${row.reason}` })
-          else if (!row.data) steps.push({ step: 'Order list', ok: true, detail: `${orderName}: not in Flexship yet (columns found: ${parsed.data.columnsFound.join(', ')})` })
+          else if (!row.data) steps.push({ step: 'Order list', ok: true, detail: `${orderName}: not in Flexship yet (${parsed.data.columnsFound.length ? `columns found: ${parsed.data.columnsFound.join(', ')}` : 'no results table; the page says there are no orders'})` })
           else {
             const r = row.data
             steps.push({
