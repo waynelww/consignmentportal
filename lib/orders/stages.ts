@@ -48,16 +48,28 @@ export type StageFacts = Pick<OrderRow,
   Partial<Pick<OrderRow, 'shopify_tracking_no'>>
 
 /**
- * Sent by hand (Office): Shopify shows a fulfillment with a tracking number, but Flexship says
- * Insufficient Stock or has no Delivery Order for it (read at least once). Collab orders (BOOM)
- * are packed at Office (HQ) and sent with GDEX: the stock was never at Flexship, so Flexship stays
- * "Insufficient Stock" for ever. Such an order is tracked from the Shopify tracking number only
- * and never raises a stock or "fulfilled but not shipped" case.
+ * Sent by hand (Office): Shopify shows a fulfillment (with or without a tracking number), but
+ * Flexship says Insufficient Stock or has no Delivery Order for it (read at least once). Collab
+ * orders (BOOM) are packed at Office (HQ) and sent with GDEX: the stock was never at Flexship, so
+ * Flexship stays "Insufficient Stock" for ever. Festive / patch orders are fulfilled in Shopify
+ * by hand with no tracking number at all (18 Dec 2026: #26476, #26551, #26580, #26966).
+ * With a Shopify tracking number such an order is tracked from that number only; without one it
+ * is done ("Sent by hand (Office), no tracking"). Never a stock, "fulfilled but not shipped" or
+ * any other case, and never chased with Flexship.
  */
-export function sentByHand(o: Pick<StageFacts, 'shopify_tracking_no' | 'shopify_cancelled' | 'flexship_status' | 'flexship_read_at'>): boolean {
-  if (!o.shopify_tracking_no || o.shopify_cancelled) return false
+export function sentByHand(o: Pick<StageFacts, 'shopify_tracking_no' | 'shopify_cancelled' | 'flexship_status' | 'flexship_read_at'> & Partial<Pick<StageFacts, 'shopify_fulfilled_at'>>): boolean {
+  if (o.shopify_cancelled) return false
+  if (!o.shopify_tracking_no && !o.shopify_fulfilled_at) return false
   if (o.flexship_status === 'Insufficient Stock') return true
   return !o.flexship_status && !!o.flexship_read_at
+}
+
+/**
+ * Sent by hand with no Shopify tracking number: nothing to follow (a hand-sent order is only ever
+ * tracked from its Shopify number), so the order is done.
+ */
+export function sentByHandNoTracking(o: Parameters<typeof sentByHand>[0] & Pick<StageFacts, 'delivered_at' | 'tracking_no'>): boolean {
+  return !o.delivered_at && !o.shopify_tracking_no && !o.tracking_no && sentByHand(o)
 }
 
 /** Courier for a tracking number: GDEX numbers start "MY", everything else is J&T. */
@@ -75,6 +87,8 @@ export function computeStage(o: StageFacts, now: Date, t: Targets): Stage {
     if (checkinSkipped(o, now, t)) return 'done'
     return now.getTime() >= checkinDue(o, t)!.getTime() ? 'check_in_due' : 'delivered'
   }
+  // Sent by hand (Office) with no tracking number: nothing to follow.
+  if (sentByHandNoTracking(o)) return 'done'
   if (o.out_for_delivery_at) return 'out_for_delivery'
   if (o.picked_up_at) return o.last_scan_at && ms(o.last_scan_at) > ms(o.picked_up_at) ? 'in_transit' : 'picked_up'
   if (o.label_at || o.tracking_no) return 'label'
@@ -288,7 +302,7 @@ export function chaseFor(stuckAt: StuckAt): ChaseWho {
  *   Shopify → Flexship           not in Flexship (or refused by it)
  */
 export function orderStuckAt(o: StageFacts, facts: { importedAt?: string | null } = {}): StuckInfo | null {
-  if (o.shopify_cancelled || o.delivered_at) return null
+  if (o.shopify_cancelled || o.delivered_at || sentByHandNoTracking(o)) return null
   const mk = (stuckAt: StuckAt, since: string | null | undefined): StuckInfo => ({ stuckAt, chase: chaseFor(stuckAt), since: since ?? null })
   const paid = paidOf(o)
   if (sentByHand(o) && !o.picked_up_at) return mk('Office (sent by hand)', o.label_at ?? o.shopify_fulfilled_at ?? paid)

@@ -1,4 +1,4 @@
-Order tracker E2E — 2026-12-18T10:08:43.279Z — 124/124 passed
+Order tracker E2E — 2026-12-18T10:28:05.173Z — 124/124 passed
 PASS | access | signed-out: /admin/orders goes to /login
 PASS | access | signed-out: /api/admin/orders is 401
 PASS | access | signed-out: /api/orders/status is 401
@@ -24,8 +24,8 @@ PASS | super_admin @ 1280 | search by order no
 PASS | super_admin @ 1280 | search by phone
 PASS | super_admin @ 1280 | search by email
 PASS | super_admin @ 1280 | search: Clear
-PASS | super_admin @ 1280 | Acknowledge a case (dialog) and it stays after reload | C-0004
-PASS | super_admin @ 1280 | Resolve needs a note; resolved case leaves Needs action after reload | C-0001
+PASS | super_admin @ 1280 | Acknowledge a case (dialog) and it stays after reload | C-0001
+PASS | super_admin @ 1280 | Resolve needs a note; resolved case leaves Needs action after reload | C-0007
 PASS | super_admin @ 1280 | case dialog closes with ×
 PASS | super_admin @ 1280 | Targets: edit, save, logged, kept after reload
 PASS | super_admin @ 1280 | Targets: a bad value is refused
@@ -34,7 +34,7 @@ PASS | super_admin @ 1280 | Test Flexship connection: steps and counts, no custo
 PASS | super_admin @ 1280 | Targets: check-in switch shows its fields; Flexship chase number shown
 PASS | super_admin @ 1280 | Stuck on stock names the seller SKU from Flexship
 PASS | super_admin @ 1280 | every open case says where it is stuck, since when, and who to chase | 6 cases
-PASS | super_admin @ 1280 | Flexship chase (TEST MODE): sync drafts ONE message, nothing sent; Copy and WhatsApp link | 4 orders in one draft
+PASS | super_admin @ 1280 | Flexship chase (TEST MODE): sync drafts ONE message, nothing sent; Copy and WhatsApp link | 5 orders in one draft
 PASS | super_admin @ 1280 | orders page: no console errors
 PASS | super_admin @ 1280 | orders page: no unexpected 4xx/5xx
 PASS | super_admin @ 1280 | open an order from the list
@@ -65,7 +65,7 @@ PASS | super_admin @ 390 | search by email
 PASS | super_admin @ 390 | search: Clear
 PASS | super_admin @ 390 | orders page fits a 390px screen
 PASS | super_admin @ 390 | Acknowledge a case (dialog) and it stays after reload | C-0005
-PASS | super_admin @ 390 | Resolve needs a note; resolved case leaves Needs action after reload | C-0005
+PASS | super_admin @ 390 | Resolve needs a note; resolved case leaves Needs action after reload | C-0001
 PASS | super_admin @ 390 | case dialog closes with ×
 PASS | super_admin @ 390 | Targets: edit, save, logged, kept after reload
 PASS | super_admin @ 390 | Targets: a bad value is refused
@@ -97,7 +97,7 @@ PASS | ops_manager @ 390 | Targets panel opens for ops
 PASS | ops_manager @ 390 | fits a 390px screen
 PASS | ops_manager @ 390 | ops: no console errors
 PASS | ops_manager @ 390 | ops: no unexpected 4xx/5xx
-PASS | Flexship problems @ 1280 | changed page layout: "Flexship read failed at <time>: <reason>", last good data kept | Flexship read failed at 18 Dec, 6:09pm: delivery order page: column "Shipping Note" not found (headers: Delivery Order ID | AWB | Date Added
+PASS | Flexship problems @ 1280 | changed page layout: "Flexship read failed at <time>: <reason>", last good data kept | Flexship read failed at 18 Dec, 6:28pm: delivery order page: column "Shipping Note" not found (headers: Delivery Order ID | AWB | Date Added
 PASS | Flexship problems @ 1280 | captcha at sign-in: stops and says so
 PASS | Flexship problems @ 1280 | sign-in that silently bounces back to the sign-in page is caught; no cases opened or closed
 PASS | Flexship problems @ 1280 | an order not in Flexship (no results table, "You have not made any previous orders!") is "not in Flexship yet"; the run reads on | 5 searched, #27805 first
