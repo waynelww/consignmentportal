@@ -1,0 +1,156 @@
+// Shopify side of the order tracker: READ-ONLY. One GraphQL query (orders updated since the
+// watermark); nothing is ever written to Shopify.
+import { shopifyGraphQL } from '@/lib/shopify/gang-perk'
+import { normalizePhone } from '@/lib/gang/phone'
+import { regionForState } from './stages'
+import type { EventKind, Region } from './types'
+
+export const SHOPIFY_CURSOR_KEY = 'order_tracker_shopify_cursor'
+export const BACKFILL_DAYS = 30
+
+export interface ShopifyOrderNode {
+  id: string
+  name: string
+  createdAt: string
+  processedAt: string | null
+  updatedAt: string
+  cancelledAt: string | null
+  test: boolean
+  displayFinancialStatus: string | null
+  displayFulfillmentStatus: string | null
+  sourceName: string | null
+  email: string | null
+  phone: string | null
+  customer: { displayName: string | null; email: string | null; phone: string | null } | null
+  shippingAddress: { name: string | null; phone: string | null; province: string | null; provinceCode: string | null } | null
+  fulfillments: { createdAt: string; status: string | null; trackingInfo: { number: string | null; company: string | null }[] }[]
+  transactions: { kind: string; status: string; processedAt: string | null }[]
+}
+
+export interface ShopifyOrdersPage {
+  orders: {
+    edges: { cursor: string; node: ShopifyOrderNode }[]
+    pageInfo: { hasNextPage: boolean; endCursor: string | null }
+  }
+}
+
+export const TRACKER_ORDERS_QUERY = `
+  query OrderTracker($first: Int!, $after: String, $query: String!) {
+    orders(first: $first, after: $after, query: $query, sortKey: UPDATED_AT) {
+      edges {
+        cursor
+        node {
+          id name createdAt processedAt updatedAt cancelledAt test
+          displayFinancialStatus displayFulfillmentStatus sourceName email phone
+          customer { displayName email phone }
+          shippingAddress { name phone province provinceCode }
+          fulfillments(first: 5) { createdAt status trackingInfo(first: 3) { number company } }
+          transactions(first: 10) { kind status processedAt }
+        }
+      }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+`
+
+export type FetchShopifyPage = (sinceIso: string, after: string | null) => Promise<ShopifyOrdersPage>
+
+export const fetchShopifyPage: FetchShopifyPage = async (sinceIso, after) => {
+  const variables = { first: 50, after, query: `updated_at:>='${sinceIso}'` }
+  try {
+    return await shopifyGraphQL<ShopifyOrdersPage>(TRACKER_ORDERS_QUERY, variables)
+  } catch (err) {
+    if (err instanceof Error && /THROTTLED|Throttled/.test(err.message)) {
+      await new Promise((r) => setTimeout(r, 1500))
+      return shopifyGraphQL<ShopifyOrdersPage>(TRACKER_ORDERS_QUERY, variables)
+    }
+    throw err
+  }
+}
+
+const PAID = new Set(['PAID', 'PARTIALLY_REFUNDED'])
+const ENDED = new Set(['REFUNDED', 'VOIDED'])
+
+export type ShopifyDecision =
+  | { action: 'skip'; reason: 'not_web' | 'unpaid' | 'refunded' | 'cancelled' }
+  /** Only for orders already tracked: refunded/voided/cancelled after we started tracking. */
+  | { action: 'end'; at: string }
+  | { action: 'track'; row: ShopifyTrackingFields; events: { kind: EventKind; at: string }[] }
+
+export interface ShopifyTrackingFields {
+  shopify_order_id: string
+  order_name: string
+  channel: 'web'
+  placed_at: string
+  paid_at: string
+  customer_name: string | null
+  email: string | null
+  phone: string | null
+  ship_state: string | null
+  region: Region | null
+  shopify_fulfilled_at: string | null
+  shopify_tracking_no: string | null
+  courier_hint: string | null
+  is_test: boolean
+}
+
+/**
+ * What to do with one Shopify order. Only paid orders with sourceName 'web' are tracked; unpaid,
+ * refunded and cancelled orders are skipped. An order we already track that is later cancelled,
+ * refunded or voided is ended (stage cancelled, its cases auto-resolve).
+ */
+export function decideShopifyOrder(node: ShopifyOrderNode, alreadyTracked: boolean): ShopifyDecision {
+  if ((node.sourceName ?? '').toLowerCase() !== 'web') return { action: 'skip', reason: 'not_web' }
+  const fin = (node.displayFinancialStatus ?? '').toUpperCase()
+  if (node.cancelledAt || ENDED.has(fin)) {
+    if (alreadyTracked) return { action: 'end', at: node.cancelledAt ?? node.updatedAt }
+    return { action: 'skip', reason: node.cancelledAt ? 'cancelled' : 'refunded' }
+  }
+  if (!PAID.has(fin)) return { action: 'skip', reason: 'unpaid' }
+
+  const paidTx = node.transactions
+    .filter((t) => ['SALE', 'CAPTURE'].includes(t.kind?.toUpperCase()) && t.status?.toUpperCase() === 'SUCCESS' && t.processedAt)
+    .map((t) => t.processedAt!)
+    .sort()
+  const placedAt = node.createdAt
+  const paidAt = paidTx[0] ?? node.processedAt ?? placedAt
+
+  const fulfilments = [...node.fulfillments]
+    .filter((f) => (f.status ?? '').toUpperCase() !== 'CANCELLED')
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  const firstFul = fulfilments[0] ?? null
+  const tracking = fulfilments.flatMap((f) => f.trackingInfo).find((t) => t.number) ?? null
+
+  const addr = node.shippingAddress
+  const state = addr?.province ?? addr?.provinceCode ?? null
+  const rawPhone = addr?.phone || node.phone || node.customer?.phone || null
+  const name = addr?.name || node.customer?.displayName || null
+  const email = (node.email || node.customer?.email || '').trim().toLowerCase() || null
+
+  const events: { kind: EventKind; at: string }[] = [
+    { kind: 'placed', at: placedAt },
+    { kind: 'paid', at: paidAt },
+  ]
+  if (firstFul) events.push({ kind: 'fulfilled_in_shopify', at: firstFul.createdAt })
+
+  return {
+    action: 'track',
+    row: {
+      shopify_order_id: node.id,
+      order_name: node.name,
+      channel: 'web',
+      placed_at: placedAt,
+      paid_at: paidAt,
+      customer_name: name,
+      email,
+      phone: rawPhone ? normalizePhone(rawPhone) : null,
+      ship_state: state,
+      region: [addr?.provinceCode, addr?.province].some((s) => regionForState(s) === 'east') ? 'east' : state ? 'peninsula' : null,
+      shopify_fulfilled_at: firstFul?.createdAt ?? null,
+      shopify_tracking_no: tracking?.number?.replace(/\s+/g, '') ?? null,
+      courier_hint: tracking?.company ?? null,
+      is_test: !!node.test,
+    },
+    events,
+  }
+}

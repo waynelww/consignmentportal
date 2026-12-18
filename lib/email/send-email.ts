@@ -491,3 +491,32 @@ export async function sendHrReportEmail(params: {
     throw err
   }
 }
+
+// ── Order tracker team emails (daily digest, weekly report) ──────────────────
+
+/**
+ * Sends one team email (order tracker digest / weekly report). The body is HTML built by
+ * lib/orders/reports.ts and is wrapped in the XOCKS layout here. Returns { ok, error } instead of
+ * throwing, so the caller can record the outcome. Never sends to customers.
+ */
+export async function sendTeamEmail(params: {
+  to: string[]
+  subject: string
+  bodyHtml: string
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!params.to.length) return { ok: false, error: 'no recipients (set order_tracker_emails on /admin/orders)' }
+  if (!process.env.RESEND_API_KEY) return { ok: false, error: 'RESEND_API_KEY not set' }
+  try {
+    const res = await getResend().emails.send({
+      from: FROM,
+      to: params.to,
+      subject: params.subject,
+      html: emailWrapper(params.bodyHtml),
+    })
+    if (res.error) return { ok: false, error: res.error.message }
+    return { ok: true }
+  } catch (err) {
+    console.error('[sendTeamEmail] Failed to send email:', err instanceof Error ? err.message : err)
+    return { ok: false, error: err instanceof Error ? err.message : 'send failed' }
+  }
+}

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html><body>
+<a href="/index.php?route=account/logout">Logout</a>
+<h1>Order List</h1>
+<form action="/index.php" method="get" id="filter-order">
+  <input type="hidden" name="route" value="sale/order" />
+  <input type="text" name="filter_date_added" placeholder="Date Added" />
+  <input type="text" name="filter_stock_out_date" placeholder="Stock Out Date" />
+  <input type="text" name="filter_date_delivered" placeholder="Delivered Date" />
+  <select name="filter_marketplace"><option value="">All</option><option value="shopify">Shopify</option></select>
+  <input type="text" name="filter_reference_no" placeholder="Reference No" id="input-reference-no" />
+  <input type="text" name="filter_sku" placeholder="SKU" />
+  <button type="submit">Filter</button>
+</form>
+<button type="button">Export</button> <button type="button">Export All</button>
+<table class="table">
+  <thead><tr>
+    <th>Order ID</th><th>Reference No</th><th>Marketplace</th><th>Status</th><th>Tracking No</th>
+    <th>Courier</th><th>Date Added</th><th>Stock Out Date</th><th>Delivered Date</th>
+  </tr></thead>
+  <tbody>
+    <tr><td>90001</td><td>27801</td><td>Shopify</td><td>Pending</td><td></td><td></td><td>2026-12-14 10:02:11</td><td>-</td><td>-</td></tr>
+    <tr><td>90002</td><td>27802</td><td>Shopify</td><td>Picking Completed</td><td></td><td>J&amp;T Express</td><td>2026-12-14 11:15:40</td><td>-</td><td>-</td></tr>
+    <tr><td>90003</td><td>27803</td><td>Shopify</td><td>Stock Out</td><td>630000000003</td><td>J&amp;T Express</td><td>2026-12-13 09:00:00</td><td>2026-12-13 18:05:00</td><td>-</td></tr>
+    <tr><td>90004</td><td>27804</td><td>Shopify</td><td>Insufficient Stock</td><td></td><td></td><td>2026-12-14 12:00:00</td><td>-</td><td>-</td></tr>
+  </tbody>
+</table>
+</body></html>

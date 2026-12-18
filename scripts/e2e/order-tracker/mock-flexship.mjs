@@ -1,0 +1,97 @@
+// LOCAL TEST ONLY: a stand-in for the Flexship portal, built from lib/flexship/fixtures/.
+// Made-up orders. Listens on 127.0.0.1 only. Logs every request so the E2E can prove the tracker
+// only signs in, searches, opens pages and signs out (no other POST, no clicks on anything else).
+//   :8555  the "portal"      (FLEXSHIP_BASE_URL=http://127.0.0.1:8555)
+//   :8556  control: POST /mode {"mode":"ok"|"changed"|"captcha"}, GET /log, POST /clearlog
+import http from 'node:http'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const FX = path.resolve(here, '../../../lib/flexship/fixtures')
+const fx = (f) => readFileSync(path.join(FX, f), 'utf8')
+const USER = process.env.MOCK_FLEXSHIP_USER
+const PASS = process.env.MOCK_FLEXSHIP_PASS
+if (!USER || !PASS) { console.error('MOCK_FLEXSHIP_USER / MOCK_FLEXSHIP_PASS required'); process.exit(1) }
+
+let mode = 'ok'
+const sessions = new Set()
+const log = []
+
+function send(res, status, body, headers = {}) {
+  res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', ...headers })
+  res.end(body)
+}
+const cookieOf = (req) => (String(req.headers.cookie ?? '').match(/FLEXSID=([a-z0-9]+)/) ?? [])[1]
+
+function orderList(ref) {
+  if (mode === 'changed') return fx('order-list-changed.html')
+  const html = fx('order-list.html')
+  if (!ref) return html
+  const rows = html.match(/<tr><td>\d+<\/td><td>\d+<\/td>[\s\S]*?<\/tr>/g) ?? []
+  const keep = rows.filter((r) => r.includes(`<td>${ref}</td>`))
+  if (!keep.length) return fx('order-list-empty.html')
+  let out = html
+  for (const r of rows) if (!keep.includes(r)) out = out.replace(r, '')
+  return out
+}
+
+const TRACKING = { '630000000003': 'tracking.html' }
+
+const portal = http.createServer((req, res) => {
+  let body = ''
+  req.on('data', (d) => (body += d))
+  req.on('end', () => {
+    const url = new URL(req.url, 'http://127.0.0.1')
+    const route = url.searchParams.get('route') ?? ''
+    // Log without the password.
+    log.push({ method: req.method, route, ref: url.searchParams.get('filter_reference_no') ?? null, ua: req.headers['user-agent'] ?? '' })
+    const sid = cookieOf(req)
+    const signedIn = sid && sessions.has(sid)
+
+    if (route === 'account/login') {
+      if (req.method === 'POST') {
+        const f = new URLSearchParams(body)
+        if (f.get('email') === USER && f.get('password') === PASS && f.get('login_token') === 'tok-123') {
+          const id = Math.random().toString(36).slice(2)
+          sessions.add(id)
+          return send(res, 302, '', { location: '/index.php?route=common/home', 'set-cookie': `FLEXSID=${id}; Path=/; HttpOnly` })
+        }
+        return send(res, 200, fx('login-bad.html'))
+      }
+      if (signedIn) return send(res, 302, '', { location: '/index.php?route=common/home' })
+      return send(res, 200, mode === 'captcha' ? fx('login-captcha.html') : fx('login.html'))
+    }
+    if (route === 'account/logout') {
+      if (sid) sessions.delete(sid)
+      return send(res, 302, '', { location: '/index.php?route=account/login', 'set-cookie': 'FLEXSID=; Path=/; Max-Age=0' })
+    }
+    if (route.startsWith('information/order_tracking')) {
+      const no = url.searchParams.get('order_tracking_search') ?? ''
+      return send(res, 200, fx(TRACKING[no] ?? 'tracking-none.html'))
+    }
+    if (!signedIn) return send(res, 302, '', { location: '/index.php?route=account/login' })
+    if (req.method !== 'GET') return send(res, 405, 'read-only mock: only GET after sign-in')
+    if (route === 'common/home') return send(res, 200, fx('home.html'))
+    if (route === 'sale/order') return send(res, 200, orderList(url.searchParams.get('filter_reference_no')))
+    if (route === 'marketplace/error_log') return send(res, 200, fx('error-log.html'))
+    return send(res, 404, 'not found')
+  })
+})
+
+const control = http.createServer((req, res) => {
+  let body = ''
+  req.on('data', (d) => (body += d))
+  req.on('end', () => {
+    res.setHeader('content-type', 'application/json')
+    if (req.url === '/mode') { mode = JSON.parse(body || '{}').mode ?? 'ok'; return res.end(JSON.stringify({ mode })) }
+    if (req.url === '/log') return res.end(JSON.stringify({ log }))
+    if (req.url === '/clearlog') { const l = log.splice(0); return res.end(JSON.stringify({ log: l })) }
+    res.statusCode = 404
+    res.end('{}')
+  })
+})
+
+portal.listen(8555, '127.0.0.1')
+control.listen(8556, '127.0.0.1', () => console.log('mock Flexship on http://127.0.0.1:8555 (control :8556)'))

@@ -1,0 +1,166 @@
+// getOrderStatus: the ONE shared answer to "where is my order?". The tracker pages use it, the
+// admin route /api/orders/status wraps it, and the customer service AI will use it later.
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { createAdminClient } from '@/lib/supabase/admin'
+import { normalizePhone } from '@/lib/gang/phone'
+import { flexshipTrackingUrl, jtTrackingUrl } from '@/lib/flexship/config'
+import { customerLine, teamLine } from './lines'
+import {
+  checkinDue, computeStage, deliveryDue, dueForStage, flexshipStartedPicking, labelDue, pickupDue, scanDue,
+} from './stages'
+import { loadTargets } from './targets'
+import { fmtDuration, nextBatch } from './time'
+import {
+  CASE_TYPE_LABELS, OPEN_CASE_STATUSES, STAGE_LABELS,
+  type CaseRow, type EventRow, type OrderRow, type Stage, type Targets,
+} from './types'
+
+export type OrderStatusQuery = { orderName: string } | { phone: string } | { email: string }
+
+export interface LateItem {
+  what: string
+  due_at: string
+  late_ms: number
+  late_text: string
+}
+
+export interface OrderStatus {
+  order_name: string
+  channel: string
+  stage: Stage
+  stage_label: string
+  placed_at: string | null
+  paid_at: string | null
+  region: 'peninsula' | 'east' | null
+  is_test: boolean
+  customer: { name: string | null; email: string | null; phone: string | null; ship_state: string | null }
+  timeline: { at: string; source: string; kind: string; place: string | null; raw_label: string | null }[]
+  late: LateItem[]
+  open_cases: { case_no: string; type: string; type_label: string; status: string; opened_at: string; summary: string; promised_update_at: string | null }[]
+  tracking_no: string | null
+  courier: string | null
+  tracking_link: string | null
+  flexship_link: string | null
+  flexship_status: string | null
+  expected_ship_batch: string | null
+  expected_delivery_day: string | null
+  due_at: string | null
+  can_change_address: boolean
+  team_line: string
+  customer_line: string
+}
+
+/** Pure: everything the status needs is passed in. */
+export function buildOrderStatus(o: OrderRow, events: EventRow[], cases: CaseRow[], t: Targets, now: Date): OrderStatus {
+  const stage = computeStage(o, now, t)
+  const n = now.getTime()
+  const late: LateItem[] = []
+  const push = (what: string, due: Date | null) => {
+    if (due && n > due.getTime()) late.push({ what, due_at: due.toISOString(), late_ms: n - due.getTime(), late_text: fmtDuration(n - due.getTime()) })
+  }
+  const hasLabel = !!(o.label_at || o.tracking_no)
+  if (stage !== 'cancelled' && stage !== 'done') {
+    if (!hasLabel && !o.delivered_at) push('Label', labelDue(o, t))
+    if (hasLabel && !o.picked_up_at && !o.delivered_at) push('J&T pickup', pickupDue(o, t))
+    if (o.picked_up_at && !o.delivered_at) push('Next J&T scan', scanDue(o, t))
+    if (!o.delivered_at) push('Delivery', deliveryDue(o, t))
+    if (stage === 'check_in_due') push('Check-in', checkinDue(o, t))
+  }
+
+  const shipBatch = !o.picked_up_at && !o.delivered_at && stage !== 'cancelled'
+    ? nextBatch(new Date(Math.max(n, new Date(o.label_at ?? o.paid_at ?? now).getTime())), t.dispatchBatches)
+    : null
+  const dDue = deliveryDue(o, t)
+  const due = dueForStage(o, stage, t)
+
+  const canChangeAddress = stage !== 'cancelled' && !hasLabel && !o.picked_up_at && !o.delivered_at && !flexshipStartedPicking(o.flexship_status)
+  const trackingNo = o.tracking_no ?? o.shopify_tracking_no
+
+  return {
+    order_name: o.order_name,
+    channel: o.channel,
+    stage,
+    stage_label: STAGE_LABELS[stage],
+    placed_at: o.placed_at,
+    paid_at: o.paid_at,
+    region: o.region,
+    is_test: o.is_test,
+    customer: { name: o.customer_name, email: o.email, phone: o.phone, ship_state: o.ship_state },
+    timeline: [...events]
+      .sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime())
+      .map((e) => ({ at: e.at, source: e.source, kind: e.kind, place: e.place, raw_label: e.raw_label })),
+    late,
+    open_cases: cases
+      .filter((c) => OPEN_CASE_STATUSES.includes(c.status))
+      .map((c) => ({
+        case_no: c.case_no, type: c.type, type_label: CASE_TYPE_LABELS[c.type] ?? c.type, status: c.status,
+        opened_at: c.opened_at, summary: c.summary, promised_update_at: c.promised_update_at,
+      })),
+    tracking_no: trackingNo,
+    courier: o.courier ?? (trackingNo ? 'J&T' : null),
+    tracking_link: trackingNo ? jtTrackingUrl(trackingNo) : null,
+    flexship_link: trackingNo ? flexshipTrackingUrl(trackingNo) : null,
+    flexship_status: o.flexship_status,
+    expected_ship_batch: shipBatch ? shipBatch.toISOString() : null,
+    expected_delivery_day: dDue && !o.delivered_at && stage !== 'cancelled' ? dDue.toISOString() : null,
+    due_at: due ? due.toISOString() : null,
+    can_change_address: canChangeAddress,
+    team_line: teamLine(o, stage, now, t),
+    customer_line: customerLine(o, stage, now, t),
+  }
+}
+
+/** Order number as stored ("#27804") from what a person types ("27804", "#27804", " 27804 "). */
+export function normaliseOrderName(input: string): string | null {
+  const digits = String(input ?? '').trim().replace(/^#/, '')
+  if (!/^[A-Za-z0-9-]{1,20}$/.test(digits)) return null
+  return `#${digits}`
+}
+
+/**
+ * Status for every order matching the order number, the phone (normalised) or the email
+ * (case-insensitive). Newest first, at most 20.
+ */
+export async function getOrderStatus(
+  query: OrderStatusQuery,
+  opts: { db?: SupabaseClient; now?: Date; targets?: Targets } = {},
+): Promise<{ orders: OrderStatus[]; error?: string }> {
+  const db = opts.db ?? createAdminClient()
+  const now = opts.now ?? new Date()
+  let q = db.from('order_tracking').select('*').order('paid_at', { ascending: false, nullsFirst: false }).limit(20)
+  if ('orderName' in query) {
+    const name = normaliseOrderName(query.orderName)
+    if (!name) return { orders: [], error: 'Order number not recognised' }
+    q = q.eq('order_name', name)
+  } else if ('phone' in query) {
+    const phone = normalizePhone(query.phone)
+    if (!phone) return { orders: [], error: 'Phone number not recognised' }
+    q = q.eq('phone', phone)
+  } else {
+    const email = String(query.email ?? '').trim().toLowerCase()
+    if (!/^[^@\s]+@[^@\s]+$/.test(email)) return { orders: [], error: 'Email not recognised' }
+    q = q.ilike('email', email.replace(/[%_\\]/g, (c) => `\\${c}`))
+  }
+  const { data: orders, error } = await q
+  if (error) return { orders: [], error: error.message }
+  if (!orders?.length) return { orders: [] }
+
+  const ids = orders.map((o) => o.id as string)
+  const [{ data: events }, { data: cases }, targets] = await Promise.all([
+    db.from('order_tracking_events').select('*').in('order_tracking_id', ids),
+    db.from('cases').select('*').in('order_tracking_id', ids),
+    opts.targets ? Promise.resolve(opts.targets) : loadTargets(db),
+  ])
+  return {
+    orders: (orders as OrderRow[]).map((o) =>
+      buildOrderStatus(
+        o,
+        ((events ?? []) as EventRow[]).filter((e) => e.order_tracking_id === o.id),
+        ((cases ?? []) as CaseRow[]).filter((c) => c.order_tracking_id === o.id),
+        targets,
+        now,
+      ),
+    ),
+  }
+}
+

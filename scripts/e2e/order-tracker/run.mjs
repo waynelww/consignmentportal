@@ -1,0 +1,691 @@
+// Full E2E for the order tracker (/admin/orders), on the BUILT app, TEST DATA ONLY:
+//   - local Postgres + PostgREST + gateway (local-stack.sh), invented users and orders
+//   - mock Shopify (mock-shopify.mjs, HTTPS :8443) and mock Flexship (mock-flexship.mjs, :8555)
+//   - the app runs with a clean environment (no live key can be read), see startApp()
+// Every button, link, toggle, filter, form and dialog is used at desktop (1280) and phone (390),
+// with result checks, reload persistence, console errors, 4xx/5xx and phone overflow.
+//
+// Run (after the local stack is up and `scripts/mobile/with-local-env.sh npx next build`):
+//   eval "$(scripts/e2e/order-tracker/local-stack.sh env | sed 's/^/export /')"
+//   node scripts/e2e/order-tracker/run.mjs [outDir]
+import { createRequire } from 'node:module'
+import { spawn, execFileSync } from 'node:child_process'
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const root = path.resolve(here, '../../..')
+const require = createRequire(path.join(root, 'package.json'))
+const { chromium } = require('playwright')
+const { createServerClient } = require('@supabase/ssr')
+
+const outDir = process.argv[2] ?? path.join(here, '.out')
+mkdirSync(outDir, { recursive: true })
+const SUPA = 'http://127.0.0.1:54321'
+const ANON = process.env.LOCAL_ANON_KEY
+const SERVICE = process.env.LOCAL_SERVICE_KEY
+if (!ANON || !SERVICE) { console.error('LOCAL_ANON_KEY / LOCAL_SERVICE_KEY required (local-stack.sh env)'); process.exit(1) }
+const PASSWORD = 'local-test-only-123'
+const FLEX_USER = 'reader@example.test'
+const FLEX_PASS = `local-flex-${Math.random().toString(36).slice(2)}` // made up per run
+const CRON = 'local-test-cron'
+
+const results = []
+const record = (scope, name, pass, detail = '') => {
+  results.push({ scope, name, pass: !!pass, detail })
+  console.log(`${pass ? 'PASS' : 'FAIL'} | ${scope} | ${name}${detail ? ` | ${detail}` : ''}`)
+}
+async function check(scope, name, fn) {
+  try {
+    const detail = await fn()
+    record(scope, name, true, typeof detail === 'string' ? detail : '')
+  } catch (e) {
+    record(scope, name, false, String(e?.message ?? e).split('\n')[0].slice(0, 200))
+  }
+}
+const ok = (cond, msg) => { if (!cond) throw new Error(msg) }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// ── Local database helpers (service role, local only) ───────────────────────────────────────
+const svc = { apikey: SERVICE, Authorization: `Bearer ${SERVICE}`, 'content-type': 'application/json' }
+async function rest(p, init = {}) {
+  const res = await fetch(`${SUPA}/rest/v1/${p}`, { ...init, headers: { ...svc, ...(init.headers ?? {}) } })
+  if (!res.ok) throw new Error(`${p}: ${res.status} ${await res.text()}`)
+  return res.status === 204 ? null : res.json().catch(() => null)
+}
+async function resetData() {
+  for (const t of ['case_events', 'cases', 'order_tracking_events', 'order_tracking', 'order_tracker_runs', 'order_tracker_settings_log']) {
+    await rest(`${t}?id=not.is.null`, { method: 'DELETE' })
+  }
+  await rest('notifications?type=eq.order_case', { method: 'DELETE' })
+  await rest('settings?key=eq.order_tracker_shopify_cursor', { method: 'DELETE' })
+  await rest('settings?on_conflict=key', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([{ key: 'order_tracker_emails', value: 'ops@example.test' }, { key: 'order_label_hours', value: '24' }]) })
+}
+
+// Session cookies for a local test user (password grant against the local gateway).
+async function cookiesFor(email, port) {
+  const jar = new Map()
+  const client = createServerClient(SUPA, ANON, {
+    cookies: { getAll: () => [...jar].map(([name, value]) => ({ name, value })), setAll: (list) => list.forEach((c) => jar.set(c.name, c.value)) },
+  })
+  const { error } = await client.auth.signInWithPassword({ email, password: PASSWORD })
+  if (error) throw error
+  return [...jar].map(([name, value]) => ({ name, value, domain: 'localhost', path: '/', httpOnly: false, secure: false, sameSite: 'Lax' }))
+}
+const cookieHeader = (cookies) => cookies.map((c) => `${c.name}=${c.value}`).join('; ')
+
+// ── Processes ───────────────────────────────────────────────────────────────────────────────
+const procs = []
+function cleanEnv(extra) {
+  // Clean environment: no live key from this shell reaches the app.
+  return {
+    PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1',
+    NEXT_PUBLIC_SUPABASE_URL: SUPA, NEXT_PUBLIC_SUPABASE_ANON_KEY: ANON, SUPABASE_SERVICE_ROLE_KEY: SERVICE,
+    NEXT_PUBLIC_APP_URL: 'http://localhost:3000', CRON_SECRET: CRON,
+    POS_SESSION_SECRET: 'local-test-pos-secret-0123456789abcdef', CM_SESSION_SECRET: 'local-test-cm-secret-0123456789abcdef',
+    HR_PORTAL_SECRET: 'local-test-hr-secret-0123456789abcdef',
+    ...extra,
+  }
+}
+async function startApp(port, extra) {
+  const app = spawn('npx', ['next', 'start', '-p', String(port)], { cwd: root, env: cleanEnv(extra), stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+  let log = ''
+  app.stdout.on('data', (d) => (log += d))
+  app.stderr.on('data', (d) => (log += d))
+  app.stop = () => { try { process.kill(-app.pid, 'SIGTERM') } catch {} }
+  procs.push(app)
+  for (let i = 0; i < 60; i++) {
+    try { if ((await fetch(`http://localhost:${port}/login`)).status < 500) break } catch {}
+    await sleep(1000)
+  }
+  return { app, log: () => log }
+}
+async function startMocks() {
+  const certDir = mkdtempSync(path.join(tmpdir(), 'mock-shopify-'))
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(certDir, 'mock-key.pem'),
+    '-out', path.join(certDir, 'mock-cert.pem'), '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'], { stdio: 'ignore' })
+  const bundle = path.join(certDir, 'ca.pem')
+  writeFileSync(bundle, readFileSync(path.join(certDir, 'mock-cert.pem'), 'utf8'))
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, MOCK_CERT_DIR: certDir, MOCK_FLEXSHIP_USER: FLEX_USER, MOCK_FLEXSHIP_PASS: FLEX_PASS }
+  procs.push(spawn('node', [path.join(here, 'mock-shopify.mjs')], { env, stdio: 'inherit' }))
+  procs.push(spawn('node', [path.join(here, 'mock-flexship.mjs')], { env, stdio: 'inherit' }))
+  await sleep(800)
+  return bundle
+}
+const flexMode = (mode) => fetch('http://127.0.0.1:8556/mode', { method: 'POST', body: JSON.stringify({ mode }) })
+const flexLog = async () => (await (await fetch('http://127.0.0.1:8556/log')).json()).log
+const shopLog = async () => (await (await fetch('http://127.0.0.1:8444/log')).json()).log
+
+// ── Page watchers: console errors, 4xx/5xx, phone overflow ──────────────────────────────────
+function watch(page, scope) {
+  const w = { console: [], bad: [], allow: [], expected: [] }
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return
+    const t = m.text()
+    // The browser also logs an expected (allow-listed) 4xx as a console line: count it once.
+    const st = t.match(/Failed to load resource: the server responded with a status of (\d+)/)?.[1]
+    const i = st ? w.expected.indexOf(Number(st)) : -1
+    if (i >= 0) { w.expected.splice(i, 1); return }
+    w.console.push(t.slice(0, 200))
+  })
+  page.on('pageerror', (e) => w.console.push(`pageerror: ${e.message.slice(0, 200)}`))
+  page.on('response', (r) => {
+    const u = r.url()
+    if (r.status() >= 400 && u.startsWith('http://localhost') && w.allow.some((a) => a(r))) { w.expected.push(r.status()); return }
+    if (r.status() >= 400 && u.startsWith('http://localhost')) w.bad.push(`${r.status()} ${r.request().method()} ${u.replace(/^http:\/\/localhost:\d+/, '')}`)
+  })
+  w.assertClean = async (label) => {
+    await check(scope, `${label}: no console errors`, async () => { ok(!w.console.length, w.console.join(' | ')) })
+    await check(scope, `${label}: no unexpected 4xx/5xx`, async () => { ok(!w.bad.length, w.bad.join(' | ')) })
+    w.console.length = 0
+    w.bad.length = 0
+  }
+  return w
+}
+async function noOverflow(page) {
+  const o = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }))
+  ok(o.sw <= o.iw + 1, `page is ${o.sw}px wide in a ${o.iw}px screen`)
+}
+const tid = (page, id) => page.locator(`[data-testid="${id}"]`)
+async function toast(page, re, timeout = 60_000) {
+  const t = page.locator('[data-sonner-toast]').filter({ hasText: re }).first()
+  await t.waitFor({ state: 'visible', timeout })
+  return (await t.textContent()) ?? ''
+}
+async function listReady(page) {
+  // The dashboard marks the list ready only once the newest request has answered.
+  await page.waitForTimeout(150)
+  await page.locator('[data-testid="orders-list"][data-ready="1"]').waitFor({ timeout: 30_000 })
+  await page.waitForLoadState('networkidle')
+}
+// Press "Refresh now" and wait for that run's own answer and the list reload that follows it,
+// so a toast or banner left over from an earlier run can never be mistaken for this one.
+async function clickRefresh(page) {
+  // Both waits start before the click: the only list GET after the click is the reload that
+  // follows the refresh answer.
+  const post = page.waitForResponse((r) => r.url().includes('/api/admin/orders/refresh') && r.request().method() === 'POST', { timeout: 90_000 })
+  const reload = page.waitForResponse((r) => /\/api\/admin\/orders(\?|$)/.test(r.url()) && r.request().method() === 'GET', { timeout: 90_000 })
+  await tid(page, 'refresh-now').click()
+  const res = await post
+  ok(res.status() === 200, `refresh answered HTTP ${res.status()}`)
+  await reload
+  await listReady(page)
+}
+async function rowsShown(page, phone) {
+  await listReady(page)
+  if (phone) return page.locator('[data-testid="order-card"]:visible').count()
+  return page.locator('[data-testid="orders-table"] tbody tr').filter({ hasNot: page.locator('td[colspan]') }).count()
+}
+async function orderNamesShown(page, phone) {
+  await listReady(page)
+  const sel = phone ? '[data-testid="order-card"]:visible' : '[data-testid="orders-table"] tbody tr td:first-child a'
+  return (await page.locator(sel).allTextContents()).map((s) => (s.match(/#\d+/) ?? [''])[0])
+}
+async function openFilters(page, phone) {
+  if (!phone) return
+  if (!(await tid(page, 'filter-stage').isVisible())) await page.getByRole('button', { name: /^Filters/ }).click()
+}
+async function api(port, cookies, p, init = {}) {
+  const res = await fetch(`http://localhost:${port}${p}`, { ...init, headers: { ...(cookies ? { cookie: cookieHeader(cookies) } : {}), ...(init.headers ?? {}) }, redirect: 'manual' })
+  let body = null
+  try { body = await res.json() } catch {}
+  return { status: res.status, body, location: res.headers.get('location') }
+}
+
+// ── Scenarios ───────────────────────────────────────────────────────────────────────────────
+async function accessChecks(cookies) {
+  const S = 'access'
+  await check(S, 'signed-out: /admin/orders goes to /login', async () => {
+    const r = await api(3000, null, '/admin/orders')
+    ok(r.status >= 300 && r.status < 400 && /\/login/.test(r.location ?? ''), `${r.status} ${r.location}`)
+  })
+  await check(S, 'signed-out: /api/admin/orders is 401', async () => { const r = await api(3000, null, '/api/admin/orders'); ok(r.status === 401, String(r.status)) })
+  await check(S, 'signed-out: /api/orders/status is 401', async () => { const r = await api(3000, null, '/api/orders/status?order=27801'); ok(r.status === 401, String(r.status)) })
+  await check(S, 'store owner: /admin/orders is not shown', async () => {
+    const r = await api(3000, cookies.store, '/admin/orders')
+    ok(r.status >= 300 && r.status < 400 && !/\/admin\/orders/.test(r.location ?? ''), `${r.status} ${r.location}`)
+  })
+  await check(S, 'store owner: /api/admin/orders is 403', async () => { const r = await api(3000, cookies.store, '/api/admin/orders'); ok(r.status === 403, String(r.status)) })
+  await check(S, 'store owner: /api/orders/status is 403', async () => { const r = await api(3000, cookies.store, '/api/orders/status?order=27801'); ok(r.status === 403, String(r.status)) })
+  await check(S, 'ops manager: Flexship test is refused (super admin only)', async () => {
+    const r = await api(3000, cookies.ops, '/api/admin/orders/flexship-test', { method: 'POST' }); ok(r.status === 403, String(r.status))
+  })
+  await check(S, 'cron sync without a token is 401', async () => { const r = await api(3000, null, '/api/cron/order-tracker-sync'); ok(r.status === 401, String(r.status)) })
+  await check(S, 'cron report with a bad x-cron-token is 401', async () => {
+    const r = await api(3000, null, '/api/cron/order-tracker-report?kind=daily', { headers: { 'x-cron-token': '00000000-0000-4000-8000-000000000000' } }); ok(r.status === 401, String(r.status))
+  })
+}
+
+async function adminFlow(browser, cookies, vp, phone) {
+  const S = `super_admin @ ${vp.width}`
+  const context = await browser.newContext({ viewport: vp })
+  await context.addCookies(cookies.admin)
+  const page = await context.newPage()
+  const w = watch(page, S)
+  try {
+    await page.goto('http://localhost:3000/admin/notifications')
+    await check(S, 'sidebar "Orders" opens /admin/orders', async () => {
+      if (phone) {
+        const menu = page.getByRole('button', { name: 'Open menu' })
+        if (await menu.isVisible().catch(() => false)) await menu.click()
+      }
+      await page.getByRole('link', { name: /^Orders$/ }).first().click()
+      await page.waitForURL(/\/admin\/orders$/)
+      await page.getByRole('heading', { name: 'Orders', exact: true, level: 1 }).first().waitFor()
+    })
+    if (!phone) {
+      await check(S, 'empty tracker shows "No open cases"', async () => { await tid(page, 'needs-empty').waitFor({ timeout: 15_000 }) })
+    }
+    await check(S, 'Refresh now reads Shopify and Flexship', async () => {
+      await clickRefresh(page)
+      const text = await toast(page, /Refreshed|Shopify:|failed/i, 90_000)
+      ok(/Refreshed/.test(text), text)
+      return text.trim()
+    })
+    await check(S, 'last-14-day numbers shown', async () => {
+      for (const k of ['kpi-shipped', 'kpi-to-label', 'kpi-delivered', 'kpi-to-delivered', 'kpi-open-cases']) ok(await tid(page, k).isVisible(), `${k} missing`)
+      const open = (await tid(page, 'kpi-open-cases').textContent()) ?? ''
+      ok(/\d/.test(open), open)
+    })
+    await check(S, 'Needs action lists open cases, oldest first', async () => {
+      const n = await tid(page, 'needs-item').count()
+      ok(n >= 5, `${n} items`)
+      const types = await tid(page, 'needs-list').textContent()
+      ok(/Refused by Flexship/.test(types) && /Insufficient stock/.test(types) && /No label yet/.test(types), 'case types missing')
+    })
+    await check(S, 'no "Flexship not connected" / failure banner while it works', async () => { ok(!(await tid(page, 'flexship-banner').count()), 'banner shown') })
+    await check(S, 'all orders list pages (50 per page)', async () => {
+      const n = await rowsShown(page, phone)
+      ok(n === 50, `${n} rows on page 1`)
+      await tid(page, 'page-next').click()
+      await page.getByText(/Page 2 of 2/).waitFor()
+      const n2 = await rowsShown(page, phone)
+      ok(n2 === 6, `${n2} rows on page 2`)
+      ok(await tid(page, 'page-next').isDisabled(), 'Next not disabled on last page')
+      await tid(page, 'page-prev').click()
+      await page.getByText(/Page 1 of 2/).waitFor()
+    })
+    await check(S, 'filter: stage', async () => {
+      await openFilters(page, phone)
+      await tid(page, 'filter-stage').selectOption('refused')
+      const names = await orderNamesShown(page, phone)
+      ok(names.length === 2 && names.includes('#27805') && names.includes('#27806'), names.join(','))
+    })
+    await check(S, 'filter: region', async () => {
+      await tid(page, 'filter-region').selectOption('east')
+      const names = await orderNamesShown(page, phone)
+      ok(names.length === 1 && names[0] === '#27806', names.join(','))
+    })
+    await check(S, 'filter: Clear filters', async () => {
+      await tid(page, 'filter-clear').click()
+      ok((await rowsShown(page, phone)) === 50, 'not all rows back')
+    })
+    await check(S, 'filter: late only', async () => {
+      await openFilters(page, phone)
+      await tid(page, 'filter-late').check()
+      const names = await orderNamesShown(page, phone)
+      ok(names.length >= 4 && !names.includes('#27803') && names.every((n) => !n.startsWith('#280')), names.join(','))
+      await tid(page, 'filter-late').uncheck()
+    })
+    await check(S, 'filter: paid from / to', async () => {
+      await openFilters(page, phone)
+      await tid(page, 'filter-from').fill('2026-12-12')
+      await tid(page, 'filter-to').fill('2026-12-12')
+      const names = await orderNamesShown(page, phone)
+      ok(names.includes('#27801') && names.includes('#27806') && !names.includes('#28001'), names.join(','))
+      await tid(page, 'filter-clear').click()
+      await page.waitForLoadState('networkidle')
+    })
+    for (const [label, q, want] of [['order no', '27803', '#27803'], ['phone', '012-000 7804', '#27804'], ['email', 'BUYER27805@example.test', '#27805']]) {
+      await check(S, `search by ${label}`, async () => {
+        await tid(page, 'order-search').fill(q)
+        await tid(page, 'order-search-go').click()
+        const names = await orderNamesShown(page, phone)
+        ok(names.length === 1 && names[0] === want, `${q} → ${names.join(',')}`)
+      })
+    }
+    await check(S, 'search: Clear', async () => {
+      await page.getByRole('button', { name: 'Clear', exact: true }).click()
+      ok((await rowsShown(page, phone)) === 50, 'rows not back')
+    })
+    if (phone) await check(S, 'orders page fits a 390px screen', () => noOverflow(page))
+
+    // Acknowledge, then resolve (with the note check), and reload persistence.
+    let ackNo = ''
+    await check(S, 'Acknowledge a case (dialog) and it stays after reload', async () => {
+      const item = tid(page, 'needs-item').filter({ has: tid(page, 'ack-case') }).first()
+      ackNo = ((await item.textContent()) ?? '').match(/C-\d{4}/)?.[0] ?? ''
+      await item.locator('[data-testid="ack-case"]').click()
+      await tid(page, 'case-action-save').click()
+      await toast(page, new RegExp(`${ackNo} acknowledged`))
+      await page.reload()
+      await tid(page, 'needs-item').filter({ hasText: ackNo }).filter({ hasText: 'Acknowledged' }).waitFor()
+      return ackNo
+    })
+    await check(S, 'Resolve needs a note; resolved case leaves Needs action after reload', async () => {
+      const item = tid(page, 'needs-item').first()
+      const no = ((await item.textContent()) ?? '').match(/C-\d{4}/)?.[0] ?? ''
+      await item.locator('[data-testid="resolve-case"]').click()
+      await tid(page, 'case-action-save').click()
+      await toast(page, /Add a short note/)
+      await page.locator('#case-note').fill('E2E test: checked and fixed')
+      await tid(page, 'case-action-save').click()
+      await toast(page, new RegExp(`${no} resolved`))
+      await page.reload()
+      await tid(page, 'needs-list').waitFor()
+      ok(!(await tid(page, 'needs-item').filter({ hasText: no }).count()), `${no} still listed`)
+      return no
+    })
+    await check(S, 'case dialog closes with ×', async () => {
+      await tid(page, 'needs-item').first().locator('[data-testid="resolve-case"]').click()
+      await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click()
+      ok(!(await tid(page, 'case-action-save').count()), 'dialog still open')
+    })
+
+    // Targets panel.
+    await check(S, 'Targets: edit, save, logged, kept after reload', async () => {
+      await tid(page, 'open-targets').click()
+      await page.locator('#t-labelHours').fill('30')
+      await tid(page, 'targets-save').click()
+      await toast(page, /Saved 1 change/)
+      await page.reload()
+      await tid(page, 'open-targets').click()
+      ok((await page.locator('#t-labelHours').inputValue()) === '30', 'value not kept')
+      const log = (await tid(page, 'targets-log').textContent()) ?? ''
+      ok(/24/.test(log) && /30/.test(log), `log: ${log.slice(0, 120)}`)
+    })
+    await check(S, 'Targets: a bad value is refused', async () => {
+      w.allow.push((r) => r.status() === 400 && r.url().includes('/api/admin/orders/targets'))
+      await page.locator('#t-labelHours').fill('0')
+      await tid(page, 'targets-save').click()
+      await toast(page, /whole number/)
+    })
+    await check(S, 'Targets: put back to 24; emails and batches fields present', async () => {
+      await page.locator('#t-labelHours').fill('24')
+      ok(await page.locator('#t-batches').isVisible() && await page.locator('#t-emails').isVisible(), 'fields missing')
+      await tid(page, 'targets-save').click()
+      await toast(page, /Saved 1 change/)
+    })
+
+    if (!phone || true) {
+      await check(S, 'Test Flexship connection: steps and counts, no customer details', async () => {
+        await tid(page, 'flexship-test').click()
+        const steps = tid(page, 'flexship-test-steps')
+        await steps.waitFor({ timeout: 60_000 })
+        await page.waitForFunction(() => !document.body.innerText.includes('Testing…'), null, { timeout: 60_000 })
+        const text = (await steps.textContent()) ?? ''
+        ok(/Sign in/.test(text) && /Order list/.test(text) && /Sign out/.test(text), text.slice(0, 200))
+        ok(!/Test Buyer|example\.test|60120/.test(text), 'customer detail shown')
+        ok(!text.includes(FLEX_PASS) && !text.includes(FLEX_USER), 'credential shown')
+        await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click()
+      })
+    }
+    if (phone) await check(S, 'dialogs fit a 390px screen', () => noOverflow(page))
+    await w.assertClean('orders page')
+
+    // Order page.
+    await check(S, 'open an order from the list', async () => {
+      await tid(page, 'order-search').fill('27803')
+      await tid(page, 'order-search-go').click()
+      await listReady(page)
+      if (phone) await tid(page, 'order-card').first().click()
+      else await page.locator('[data-testid="orders-table"] a', { hasText: '#27803' }).click()
+      await page.waitForURL(/\/admin\/orders\/27803$/)
+      await tid(page, 'team-line').waitFor()
+    })
+    await check(S, 'order page: summary, customer line, timeline', async () => {
+      const team = (await tid(page, 'team-line').textContent()) ?? ''
+      const cust = (await tid(page, 'customer-line').textContent()) ?? ''
+      ok(team.length > 10, team)
+      ok(!/warehouse|flexship|courier|j&t|system|staff/i.test(cust), `customer line: ${cust}`)
+      const tl = await tid(page, 'timeline').locator('li').count()
+      ok(tl >= 6, `${tl} timeline rows`)
+    })
+    await check(S, 'order page: links to Shopify, Flexship parcel, J&T, WhatsApp (link only)', async () => {
+      const href = async (id) => tid(page, id).getAttribute('href')
+      ok(/^https:\/\/localhost:8443\/admin\/orders\/\d+$/.test(await href('link-shopify')), await href('link-shopify'))
+      ok(/order_tracking_search=630000000003/.test(await href('link-flexship')), await href('link-flexship'))
+      ok(/jtexpress\.my\/tracking\/630000000003/.test(await href('link-jt')), await href('link-jt'))
+      const wa = await href('link-whatsapp')
+      ok(wa === 'https://wa.me/60120007803', `WhatsApp link ${wa} (must carry no message)`)
+      for (const id of ['link-shopify', 'link-flexship', 'link-jt', 'link-whatsapp']) ok((await tid(page, id).getAttribute('target')) === '_blank', `${id} not a new tab`)
+    })
+    if (!phone) {
+      await check(S, 'Check-in done moves a delivered order to Done (kept after reload)', async () => {
+        await tid(page, 'check-in-done').click()
+        await toast(page, /Check-in marked done/)
+        await page.reload()
+        await page.getByText(/Checked in/).waitFor()
+        ok(/Done/.test((await tid(page, 'order-head').textContent()) ?? ''), 'stage not Done')
+      })
+    } else {
+      await check(S, 'check-in already done: button hidden', async () => { ok(!(await tid(page, 'check-in-done').count()), 'button still shown') })
+    }
+    if (phone) await check(S, 'order page fits a 390px screen', () => noOverflow(page))
+
+    await check(S, 'order page: add a note to a case (kept after reload)', async () => {
+      await page.goto('http://localhost:3000/admin/orders/27804')
+      await tid(page, 'case-card').first().waitFor()
+      const note = `E2E note ${vp.width}`
+      await tid(page, 'detail-note').first().click()
+      await page.locator('#case-note').fill(note)
+      await tid(page, 'case-action-save').click()
+      await toast(page, /Note added/)
+      await page.reload()
+      await tid(page, 'case-history').filter({ hasText: note }).first().waitFor()
+    })
+    await check(S, 'order page: Acknowledge and Resolve buttons', async () => {
+      // Pick an order that still has an open case (the desktop run already closed some).
+      const list = await (await page.request.get('http://localhost:3000/api/admin/orders')).json()
+      const target = list.needs_action.find((n) => n.status === 'open')?.order_name ?? list.needs_action[0]?.order_name
+      ok(target, 'no open case left to act on')
+      await page.goto(`http://localhost:3000/admin/orders/${encodeURIComponent(target.replace(/^#/, ''))}`)
+      await tid(page, 'detail-resolve').first().waitFor()
+      const ack = tid(page, 'detail-ack').first()
+      if (await ack.count()) {
+        await ack.click()
+        await tid(page, 'case-action-save').click()
+        await toast(page, /acknowledged/)
+      }
+      await tid(page, 'detail-resolve').first().click()
+      await page.locator('#case-note').fill('E2E: refusal sorted in Flexship')
+      await tid(page, 'case-action-save').click()
+      await toast(page, /resolved/)
+      await page.reload()
+      await tid(page, 'closed-cases').waitFor()
+      ok(/Resolved/.test((await tid(page, 'closed-cases').textContent()) ?? ''), 'not in closed cases')
+    })
+    await check(S, 'order page: unknown order shows a clear message', async () => {
+      w.allow.push((r) => r.status() === 404 && r.url().includes('/api/admin/orders/99999'))
+      await page.goto('http://localhost:3000/admin/orders/99999')
+      await tid(page, 'order-error').waitFor()
+    })
+    await check(S, 'back link returns to Orders', async () => {
+      await tid(page, 'back-to-orders').click()
+      await page.waitForURL(/\/admin\/orders$/)
+    })
+    await check(S, 'notification for a new case links to Orders', async () => {
+      await page.goto('http://localhost:3000/admin/notifications')
+      const link = page.getByRole('link', { name: 'Open Orders' }).first()
+      await link.waitFor()
+      await link.click()
+      await page.waitForURL(/\/admin\/orders$/)
+    })
+    await w.assertClean('order pages')
+  } catch (e) {
+    record(S, 'flow aborted', false, String(e?.message ?? e).split('\n')[0])
+  } finally {
+    await page.screenshot({ path: path.join(outDir, `admin-${vp.width}.png`), fullPage: true }).catch(() => {})
+    await context.close()
+  }
+}
+
+async function failureFlow(browser, cookies) {
+  const S = 'Flexship problems @ 1280'
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  await context.addCookies(cookies.admin)
+  const page = await context.newPage()
+  const w = watch(page, S)
+  try {
+    await page.goto('http://localhost:3000/admin/orders')
+    const before = (await api(3000, cookies.admin, '/api/admin/orders/27802')).body?.status?.flexship_status
+    await check(S, 'changed page layout: "Flexship read failed at <time>: <reason>", last good data kept', async () => {
+      await rest('order_tracking?order_name=eq.%2327802', { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
+      await flexMode('changed')
+      await clickRefresh(page)
+      await toast(page, /Refreshed/, 90_000)
+      const b = tid(page, 'flexship-banner')
+      await b.waitFor()
+      const text = (await b.textContent()) ?? ''
+      ok(/Flexship read failed at .+: .*(Reference|Status|column)/i.test(text), text)
+      const after = (await api(3000, cookies.admin, '/api/admin/orders/27802')).body?.status?.flexship_status
+      ok(after === before && after, `status ${before} → ${after}`)
+      return text.trim().slice(0, 140)
+    })
+    await check(S, 'captcha at sign-in: stops and says so', async () => {
+      await flexMode('captcha')
+      await rest('order_tracking?order_name=eq.%2327802', { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
+      await clickRefresh(page)
+      await toast(page, /Refreshed/, 90_000)
+      await tid(page, 'flexship-banner').filter({ hasText: /captcha/i }).waitFor()
+    })
+    await check(S, 'back to normal: banner goes away', async () => {
+      await flexMode('ok')
+      await clickRefresh(page)
+      await toast(page, /Refreshed/, 90_000)
+      await page.waitForLoadState('networkidle')
+      ok(!(await tid(page, 'flexship-banner').count()), 'banner still shown')
+    })
+    await w.assertClean('Flexship problems')
+  } catch (e) {
+    record(S, 'flow aborted', false, String(e?.message ?? e).split('\n')[0])
+  } finally {
+    await flexMode('ok')
+    await context.close()
+  }
+}
+
+async function opsFlow(browser, cookies, vp) {
+  const S = `ops_manager @ ${vp.width}`
+  const context = await browser.newContext({ viewport: vp })
+  await context.addCookies(cookies.ops)
+  const page = await context.newPage()
+  const w = watch(page, S)
+  try {
+    await page.goto('http://localhost:3000/admin/orders')
+    await check(S, 'Orders page loads with cases and orders', async () => {
+      await tid(page, 'needs-list').waitFor()
+      ok((await rowsShown(page, vp.width < 500)) > 0, 'no orders')
+    })
+    await check(S, 'no "Test Flexship connection" button (super admin only)', async () => { ok(!(await tid(page, 'flexship-test').count()), 'button shown') })
+    await check(S, 'Targets panel opens for ops', async () => {
+      await tid(page, 'open-targets').click()
+      await page.locator('#t-labelHours').waitFor()
+      await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click()
+    })
+    if (vp.width < 500) await check(S, 'fits a 390px screen', () => noOverflow(page))
+    await w.assertClean('ops')
+  } catch (e) {
+    record(S, 'flow aborted', false, String(e?.message ?? e).split('\n')[0])
+  } finally {
+    await context.close()
+  }
+}
+
+async function notConnectedFlow(browser, cookies) {
+  const S = 'Flexship not connected (no env vars) @ 390'
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  await context.addCookies(cookies.admin)
+  const page = await context.newPage()
+  const w = watch(page, S)
+  try {
+    await page.goto('http://localhost:3001/admin/orders')
+    await check(S, 'page shows "Flexship not connected"', async () => {
+      await tid(page, 'flexship-banner').filter({ hasText: 'Flexship not connected' }).waitFor()
+    })
+    await check(S, 'Refresh now still works (Shopify only)', async () => {
+      await clickRefresh(page)
+      const t = await toast(page, /Refreshed|Shopify:/, 90_000)
+      ok(/Refreshed/.test(t) && !/Flexship/.test(t), t)
+    })
+    await check(S, 'fits a 390px screen', () => noOverflow(page))
+    await w.assertClean('not connected')
+  } catch (e) {
+    record(S, 'flow aborted', false, String(e?.message ?? e).split('\n')[0])
+  } finally {
+    await context.close()
+  }
+}
+
+async function apiChecks(cookies, appLog) {
+  const S = 'api + safety'
+  await check(S, '/api/orders/status by order no, phone, email', async () => {
+    const a = await api(3000, cookies.admin, '/api/orders/status?order=27803')
+    ok(a.status === 200 && a.body.orders[0]?.order_name === '#27803', JSON.stringify(a.body).slice(0, 100))
+    const p = await api(3000, cookies.admin, '/api/orders/status?phone=0120007804')
+    ok(p.body.orders?.[0]?.order_name === '#27804', JSON.stringify(p.body).slice(0, 100))
+    const e = await api(3000, cookies.admin, '/api/orders/status?email=buyer27805@example.test')
+    ok(e.body.orders?.[0]?.order_name === '#27805', JSON.stringify(e.body).slice(0, 100))
+    for (const o of [a, p, e].flatMap((r) => r.body.orders)) ok(!/warehouse|flexship|courier|j&t|system|staff/i.test(o.customer_line), o.customer_line)
+  })
+  await check(S, 'cron sync with the cron secret runs and returns a summary', async () => {
+    const r = await api(3000, null, '/api/cron/order-tracker-sync', { headers: { authorization: `Bearer ${CRON}` } })
+    ok(r.status === 200 && (r.body?.skipped || r.body?.recompute), `${r.status} ${JSON.stringify(r.body).slice(0, 120)}`)
+  })
+  await check(S, 'daily digest via cron: no email key locally, error recorded, nothing sent', async () => {
+    const r = await api(3000, null, '/api/cron/order-tracker-report?kind=daily', { headers: { authorization: `Bearer ${CRON}` } })
+    ok(r.status === 200 && r.body.ok === false && /RESEND_API_KEY/.test(r.body.error ?? ''), JSON.stringify(r.body))
+  })
+  await check(S, 're-running the sync added no duplicate events or cases', async () => {
+    const count = async (t) => (await rest(`${t}?select=id`)).length
+    const before = [await count('order_tracking_events'), await count('cases')]
+    await rest('order_tracking?is_test=eq.false', { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
+    await api(3000, null, '/api/cron/order-tracker-sync', { headers: { authorization: `Bearer ${CRON}` } })
+    const after = [await count('order_tracking_events'), await count('cases')]
+    ok(before.join() === after.join(), `${before} → ${after}`)
+  })
+  await check(S, 'customer tables unreadable with the anon key and a signed-in user', async () => {
+    for (const t of ['order_tracking', 'cases', 'case_events', 'order_tracking_events']) {
+      const a = await fetch(`${SUPA}/rest/v1/${t}?select=*&limit=1`, { headers: { apikey: ANON, Authorization: `Bearer ${ANON}` } })
+      ok(a.status === 401 || a.status === 403, `anon ${t}: ${a.status}`)
+    }
+    const at = cookies.admin.find((c) => c.name.includes('auth-token'))
+    const raw = decodeURIComponent(at.value).replace(/^base64-/, '')
+    const token = JSON.parse(raw.startsWith('{') ? raw : Buffer.from(raw, 'base64').toString()).access_token
+    const u = await fetch(`${SUPA}/rest/v1/cases?select=*&limit=1`, { headers: { apikey: ANON, Authorization: `Bearer ${token}` } })
+    ok(u.status === 401 || u.status === 403, `authenticated cases: ${u.status}`)
+  })
+  await check(S, 'read-only: Flexship got only sign-in, searches, page opens and sign-out', async () => {
+    const log = await flexLog()
+    const posts = log.filter((l) => l.method !== 'GET')
+    ok(posts.every((l) => l.route === 'account/login'), `other POSTs: ${JSON.stringify(posts.filter((l) => l.route !== 'account/login'))}`)
+    const allowed = new Set(['account/login', 'account/logout', 'common/home', 'sale/order', 'marketplace/error_log', 'information/order_tracking/orderTrackingSearch'])
+    const other = [...new Set(log.map((l) => l.route))].filter((r) => !allowed.has(r))
+    ok(!other.length, `other pages: ${other.join(',')}`)
+    ok(log.every((l) => /read-only/.test(l.ua)), 'user agent')
+    return `${log.length} requests, ${posts.length} sign-ins`
+  })
+  await check(S, 'read-only: Shopify got no mutation', async () => {
+    const log = await shopLog()
+    ok(log.length > 0 && log.every((l) => !l.mutation), `${log.filter((l) => l.mutation).length} mutations`)
+    return `${log.length} queries`
+  })
+  await check(S, 'no Flexship password or username in app logs or API answers', async () => {
+    const dash = await api(3000, cookies.admin, '/api/admin/orders')
+    const runs = await rest('order_tracker_runs?select=*')
+    const all = appLog() + JSON.stringify(dash.body) + JSON.stringify(runs)
+    ok(!all.includes(FLEX_PASS), 'password found')
+    ok(!all.includes(FLEX_USER), 'username found')
+  })
+  await check(S, 'in-app alerts: one per role per instant case, each logged as alert_sent', async () => {
+    const notes = await rest('notifications?select=reference_id,recipient_role&type=eq.order_case')
+    const sent = await rest('case_events?select=case_id&kind=eq.alert_sent')
+    const instant = await rest('cases?select=id&type=in.(refused_by_flexship,insufficient_stock,fulfilled_not_shipped,problem_scan)')
+    ok(notes.length === instant.length * 2, `${notes.length} notifications for ${instant.length} instant cases`)
+    ok(sent.length >= instant.length, `${sent.length} alert_sent`)
+  })
+}
+
+// ── Main ────────────────────────────────────────────────────────────────────────────────────
+async function main() {
+  const started = new Date()
+  await resetData()
+  const bundle = await startMocks()
+  const flexEnv = { FLEXSHIP_BASE_URL: 'http://127.0.0.1:8555', FLEXSHIP_USERNAME: FLEX_USER, FLEXSHIP_PASSWORD: FLEX_PASS }
+  const shopEnv = { SHOPIFY_STORE_DOMAIN: 'localhost:8443', SHOPIFY_ADMIN_TOKEN: 'mock-token-not-real', NODE_EXTRA_CA_CERTS: bundle }
+  const a = await startApp(3000, { ...flexEnv, ...shopEnv })
+  const cookies = {
+    admin: await cookiesFor('tracker-admin@example.test'),
+    ops: await cookiesFor('tracker-ops@example.test'),
+    store: await cookiesFor('tracker-store@example.test'),
+  }
+  const browser = await chromium.launch()
+  try {
+    await accessChecks(cookies)
+    await adminFlow(browser, cookies, { width: 1280, height: 900 }, false)
+    await adminFlow(browser, cookies, { width: 390, height: 844 }, true)
+    await opsFlow(browser, cookies, { width: 1280, height: 900 })
+    await opsFlow(browser, cookies, { width: 390, height: 844 })
+    await failureFlow(browser, cookies)
+    await apiChecks(cookies, a.log)
+    const b = await startApp(3001, { ...shopEnv, NEXT_PUBLIC_APP_URL: 'http://localhost:3001' })
+    await notConnectedFlow(browser, cookies)
+    b.app.stop()
+  } finally {
+    await browser.close()
+    for (const p of procs) { try { p.stop ? p.stop() : p.kill() } catch {} }
+  }
+  const failed = results.filter((r) => !r.pass)
+  const lines = [
+    `Order tracker E2E — ${started.toISOString()} — ${results.length - failed.length}/${results.length} passed`,
+    ...results.map((r) => `${r.pass ? 'PASS' : 'FAIL'} | ${r.scope} | ${r.name}${r.detail ? ` | ${r.detail}` : ''}`),
+  ]
+  writeFileSync(path.join(here, 'last-run.txt'), lines.join('\n') + '\n')
+  writeFileSync(path.join(outDir, 'results.json'), JSON.stringify(results, null, 2))
+  console.log(lines[0])
+  process.exit(failed.length ? 1 : 0)
+}
+
+main().catch((e) => { console.error(e); for (const p of procs) { try { p.stop ? p.stop() : p.kill() } catch {} } process.exit(1) })

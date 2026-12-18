@@ -604,10 +604,149 @@ message again. Admins only (super admin or ops manager).
   button is `refresh`. The source column allows all three values. The migration
   changes the CHECK constraint to allow `hourly`.
 
+## Order tracker (Shopify web orders → Flexship → J&T → customer)
+
+Step 1 of the customer service work. It tracks every **paid** Shopify order with
+`sourceName = 'web'`, from checkout to delivery, and alerts the **team** when an
+order is late or stuck. Nothing goes to customers or to Flexship yet. Customer
+emails and WhatsApp to Flexship are later steps.
+
+- **Read-only, always.** It only reads Shopify (Admin GraphQL `orders`) and the
+  Flexship portal. It never creates, changes or cancels anything in either, and
+  never touches Office (HQ) stock. In Flexship it only signs in, searches, opens
+  pages, exports and signs out. It reads at most a few requests a second and
+  only orders that are not finished.
+- **Which orders:** paid web orders only. Unpaid, refunded, cancelled and
+  non-web (POS, drafts) orders are skipped. The first run backfills the last 30
+  days. After that each run reads orders updated since the last cursor
+  (`settings.order_tracker_shopify_cursor`). Shopify test orders are tracked but
+  never open cases or count in the numbers.
+- **Screens** (super_admin + ops_manager, phone-first):
+  - `/admin/orders`:
+    - the last-14-day numbers
+    - **Needs action** (open cases, oldest first; an overdue promised update shows red)
+    - all orders with filters (stage, late only, region, paid from/to) and search
+      by order no, phone or email
+    - **Refresh now**, **Targets**, and **Test Flexship connection** (super_admin only)
+  - `/admin/orders/<order no>`: the order page, with:
+    - the team line and "What the customer would be told"
+    - the timeline and the cases (acknowledge, resolve with a note, add a note)
+    - links to Shopify, the Flexship parcel page, J&T and WhatsApp. The WhatsApp
+      link is a plain `wa.me` link with no message, and nothing is sent.
+    - **Check-in done** once the order is delivered
+- **Tables** (migration `supabase/migrations/20261218_order_tracker.sql`):
+  - `order_tracking`: one row per order, holding its stage, due time, region,
+    Flexship and J&T facts, and the customer contact.
+  - `order_tracking_events`: the timeline, unique on
+    `(order_tracking_id, source, kind, at)` so re-runs never duplicate.
+  - `cases`: numbered `C-0001` via `lib/sequence-code.ts`.
+    - Types: `refused_by_flexship`, `insufficient_stock`, `fulfilled_not_shipped`,
+      `not_shipped`, `not_picked_up`, `stuck`, `problem_scan`, `late_delivery`,
+      `escalation`.
+    - Status: `open`, `acknowledged`, `resolved` or `auto_resolved`.
+    - Source: `tracker` or `customer`.
+    - Fields kept for the CS AI: `promised_update_at`, `customer_words`,
+      `ai_tried`, `compensation`.
+    - A unique index allows only one open case per order per type.
+  - `case_events`: `opened`, `note`, `status_change`, `alert_sent`,
+    `auto_resolved`.
+  - `order_tracker_runs`: one row per sync, refresh, Flexship test or email,
+    with a summary and any error (secrets redacted).
+  - `order_tracker_settings_log`: who changed which target, and from what to what.
+- **Privacy:** these tables hold customer names, phones, emails and addresses.
+  RLS is on with no policies, and `REVOKE ALL FROM PUBLIC, anon, authenticated`
+  then `GRANT … TO service_role`. Only the server reads them, behind the
+  admin/ops checks.
+- **Stages:** `placed_paid → in_flexship → label → picked_up → in_transit →
+  out_for_delivery → delivered → check_in_due → done`, plus `refused` and
+  `cancelled`. The rules are in `lib/orders/stages.ts` (pure, no clock).
+- **Targets** live in `settings` and can be edited (and are logged) in the
+  Targets panel:
+
+  | Key | Default | Meaning |
+  |---|---|---|
+  | `order_label_hours` | 24 | Label within 24 h of payment. Sundays are skipped; Saturday counts. |
+  | `order_pickup_hours` | 24 | J&T pickup within 24 h of the label. |
+  | `order_scan_gap_hours` | 48 | A new scan at least every 48 h in transit. |
+  | `order_delivery_days_peninsula` | 4 | Delivered within 4 days of payment (Peninsula). |
+  | `order_delivery_days_east` | 10 | Delivered within 10 days (Sabah, Sarawak, Labuan). |
+  | `order_checkin_days` | 3 | Check-in due 3 days after delivery. |
+  | `dispatch_batches` | `14:00,18:00` | J&T collection times (MYT), never on Sunday. |
+  | `order_tracker_emails` | (empty) | Who gets the daily digest and weekly report. |
+
+- **Cases.**
+  - Cases open and auto-resolve on their own when the problem clears.
+  - No case opens until Flexship has been read once, so nothing looks late
+    while Flexship is not connected.
+  - A case a person resolved is not reopened while the same problem lasts. A
+    new problem scan is the exception.
+- **Alerts and reports** (`lib/notify/`): every send writes an `alert_sent`
+  case event.
+  - Instant in-app alert (notification type `order_case`, to super_admin and
+    ops_manager) for `refused_by_flexship`, `insufficient_stock`,
+    `fulfilled_not_shipped` and `problem_scan`.
+  - Daily digest at 09:00 MYT, and the weekly report on Monday at 09:00 MYT,
+    emailed to `order_tracker_emails`. If that setting is empty the run is
+    logged as failed with "no recipients".
+- **For the CS AI (later steps):**
+  - `getOrderStatus` in `lib/orders/status.ts` looks an order up by order no,
+    phone or email. It returns the stage, the dates, the open cases, and a
+    `customer_line` that never mentions the warehouse, Flexship, the courier,
+    the system or staff. A test checks that wording.
+  - Admin-only API: `GET /api/orders/status?order=…` (or `?phone=…`, `?email=…`).
+  - The `cases` table is the shared log of anything that needs a person.
+- **Flexship sign-in.**
+  - The username and password come only from the Vercel env vars
+    `FLEXSHIP_USERNAME` and `FLEXSHIP_PASSWORD`. They are never stored, logged or
+    returned, and the session cookie is kept in memory for one run only.
+  - Without them everything still runs on Shopify alone, and the page shows
+    "Flexship not connected".
+  - If the sign-in page shows a captcha or a second step, the run stops and the
+    page says so. Nothing is clicked.
+  - Optional overrides, normally unset: `FLEXSHIP_BASE_URL` (tests only),
+    `FLEXSHIP_LOGIN_PATH`, `FLEXSHIP_LOGOUT_PATH`, `FLEXSHIP_ORDER_LIST_PATH`,
+    `FLEXSHIP_ERROR_LOG_PATH`.
+  - All page parsing is in `lib/flexship/parse.ts`, with fixtures in
+    `lib/flexship/fixtures/`.
+  - If a page looks different from what the parser expects, the run keeps the
+    last good data, logs the error, and shows
+    "Flexship read failed at <time>: <reason>" on the tracker page. Nothing is
+    guessed.
+- **Schedules** (pg_cron, applied by the migration):
+  - The jobs use the same single-use `cron_tokens` + pg_net pattern as the
+    hourly Shopify sync.
+  - The routes also accept `Authorization: Bearer $CRON_SECRET`.
+  - Each run works in batches inside Vercel's 60 s limit.
+
+  | Job | Schedule (UTC) | Route |
+  |---|---|---|
+  | `xcms-order-tracker-sync` | `*/30 * * * *` | `/api/cron/order-tracker-sync` |
+  | `xcms-order-tracker-daily` | `0 1 * * *` (09:00 MYT) | `/api/cron/order-tracker-report?kind=daily` |
+  | `xcms-order-tracker-weekly` | `0 1 * * 1` (Mon 09:00 MYT) | `/api/cron/order-tracker-report?kind=weekly` |
+
+  To pause a job: `select cron.unschedule('xcms-order-tracker-sync');` (or the
+  daily or weekly job). Refresh now keeps working. To resume, re-run that job's
+  `cron.schedule(...)` line from the migration. To check runs: open
+  `/admin/orders`, which shows the last sync and the last Flexship read, or query
+  `order_tracker_runs` (newest first) in the Supabase SQL editor.
+- **Tests** (local test data only; never real customers, staff or passwords):
+  - `npx tsx scripts/test-order-tracker.ts`: pure rules (stages, Sundays,
+    regions, cases, parser fixtures, customer-line wording, redaction).
+  - `scripts/mobile/with-local-env.sh npx tsx scripts/test-order-tracker-db.ts`:
+    the full sync against a local Postgres, with a fake Shopify and Flexship. It
+    refuses to run unless the URL is local.
+  - `node scripts/e2e/order-tracker/run.mjs <outDir>`: Playwright at 1280 px and
+    390 px against `next build && next start`, with mock Shopify (HTTPS, read
+    only) and a mock Flexship portal. Set up the local stack first with
+    `scripts/e2e/order-tracker/local-stack.sh`. It writes
+    `scripts/e2e/order-tracker/last-run.txt`.
+
 ## Automation inventory (GitHub Actions + webhooks)
 
 - Vercel cron `/api/cron/event-history-import` — daily 04:30 MYT (20:30 UTC): read-only Shopify import for event history (see Event history).
 
+- Supabase pg_cron `xcms-order-tracker-sync` — every 30 min, reads Shopify web orders and Flexship (read-only) and opens or closes order cases (see Order tracker). Lives in the database.
+- Supabase pg_cron `xcms-order-tracker-daily` / `xcms-order-tracker-weekly` — 09:00 MYT daily digest and Monday weekly report emailed to `order_tracker_emails` (see Order tracker).
 - Supabase pg_cron `xcms-shopify-sync-hourly` — hourly Shopify inventory sync (see "Hourly Shopify inventory sync"). Lives in the database, not GitHub.
 - `monthly-invoices.yml` — 1st + 2nd of month, generates commission invoices.
 - `monthly-report.yml` — 1st of month 09:30 MYT, emails last month's report
