@@ -43,6 +43,30 @@ export async function notifyCaseInApp(
   return true
 }
 
+/**
+ * An in-app alert to admin and ops that is not about one case (e.g. "Flexship chase ready").
+ * reference_type names what it points at ('flexship_chase', 'case').
+ */
+export async function notifyTeamInApp(
+  db: SupabaseClient,
+  n: { title: string; message: string; reference_id: string | null; reference_type: string },
+): Promise<boolean> {
+  const { error } = await db.from('notifications').insert(
+    ALERT_ROLES.map((role) => ({
+      recipient_role: role,
+      recipient_store_id: null,
+      type: 'order_case',
+      title: n.title,
+      message: n.message,
+      reference_id: n.reference_id,
+      reference_type: n.reference_type,
+      is_read: false,
+    })),
+  )
+  if (error) console.error('[notify] in-app notification failed:', error.message)
+  return !error
+}
+
 /** Email to the order_tracker_emails list. Records alert_sent on each case it is about. */
 export async function emailTeam(
   db: SupabaseClient,

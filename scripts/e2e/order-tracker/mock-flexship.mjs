@@ -38,8 +38,11 @@ const cookieOf = (req) => (String(req.headers.cookie ?? '').match(/FLEXSID=([a-z
 
 function orderList(ref) {
   if (mode === 'changed') return fx('order-list-changed.html')
+  // The live portal lists the seller SKUs on each row; the shared fixture has none, so add one
+  // to #27804 (Insufficient Stock) here: the case and "Stuck on stock" must name it.
+  const withSku = (h) => h.replace('<td class="text-left">Test Buyer D</td>', '<td class="text-left">Test Buyer D<div class="small">Seller SKU: KB-8B x 1</div></td>')
   const html = fx('order-list.html')
-  if (!ref) return html
+  if (!ref) return withSku(html)
   const rows = html.match(/<tr data-ref="[^"]*">[\s\S]*?<\/tr>/g) ?? []
   // Like the real portal: the reference no is stored WITH the "#", so "27801" finds nothing.
   const keep = rows.filter((r) => r.includes(`data-ref="${ref}"`))
@@ -61,7 +64,7 @@ function orderList(ref) {
       out = out.replace(r, moved)
     }
   }
-  return out
+  return withSku(out)
 }
 
 const TRACKING_DEFAULT = { '630000000003': 'tracking.html' }

@@ -660,7 +660,14 @@ emails and WhatsApp to Flexship are later steps.
 - **Stages:** `placed_paid → in_flexship → label → picked_up → in_transit →
   out_for_delivery → delivered → check_in_due → done`, plus `refused` and
   `cancelled`. The rules are in `lib/orders/stages.ts` (pure, no clock).
-- **Check-in only for recent deliveries** (since 18 Dec 2026). An order delivered
+- **Check-ins are OFF by default** (since 18 Dec 2026, `order_checkin_enabled` =
+  `false`). The tracker follows the parcel (Shopify → Flexship → courier →
+  delivered); customer check-ins belong to the later CS build. Off: a delivered
+  order is `done`, with no check-in stage, case or line ("Delivered on <date>.").
+  The check-in targets sit behind the "Check-in (for the CS build, off)" toggle in
+  Targets. On: exactly the behaviour below. All check-in code and tests are kept
+  (the tests run with the switch on).
+- **Check-in only for recent deliveries** (since 18 Dec 2026, when check-ins are on). An order delivered
   more than `order_checkin_window_days` (7) ago and never checked in goes straight
   to `done`: no check-in, no case, no alert, and any open case on it auto-resolves.
   An old delivery read for the first time (e.g. delivered 17–27 Nov, first read in
@@ -681,21 +688,122 @@ emails and WhatsApp to Flexship are later steps.
   | `order_checkin_window_days` | 7 | A check-in is only due for an order delivered within the last 7 days (1–30). No settings row is needed: the default applies. |
   | `dispatch_batches` | `14:00,18:00` | J&T collection times (MYT), never on Sunday. |
   | `order_tracker_emails` | (empty) | Who gets the daily digest and weekly report. |
+  | `order_checkin_enabled` | `false` | Customer check-ins (for the CS build). Toggle in Targets. |
+  | `order_chase_whatsapp` | `+60 11-3255 9998` | Flexship's WhatsApp number for chases. Editable in Targets. |
+
+  Not on the Targets panel (settings table only, see "Flexship chase" below):
+  `order_chase_enabled` (`true`), `order_chase_send` (`false`, test mode),
+  `order_chase_hours` (`09:00-19:00`), `order_chase_after_hours` (`24`).
 
 - **Cases.**
   - Cases open and auto-resolve on their own when the problem clears.
   - No case opens until Flexship has been read once, so nothing looks late
     while Flexship is not connected.
+  - `not_picked_up`, `stuck` and `late_delivery` also wait until the order's
+    courier page has been read at least once (a scan was read, or the marker
+    event "Courier page read (no scans yet)", source courier). On 18 Dec 2026
+    the first live run opened 51 cases on November orders whose courier pages
+    had not been read yet.
+  - **Every open case says where it is stuck and who to chase**, at the end of
+    its summary (no new columns): "· Stuck at: <stuck_at> since <date, time>
+    (stuck 1 d 6 h) · Chase: Flexship | Courier | Office". stuck_at is one of
+    `Shopify → Flexship`, `Flexship (not packed)`, `Flexship (packed, not
+    handed to courier)`, `Courier (not picked up)`, `Courier (in transit, no
+    scan)`, `Courier (problem scan)`, `Office (sent by hand)`, plus
+    `Flexship → Shopify (tracking not updated)` for the case below. Open cases'
+    summaries are refreshed every run (`caseStuckAt` in `lib/orders/stages.ts`).
+  - `tracking_not_in_shopify`: Flexship has a tracking number (or says Complete
+    Distribution / Stock Out / Delivered) but Shopify has no fulfillment 6 h
+    after the label (after payment when there is no label time). Flexship's
+    Shopify update failed and the customer got no shipping email. Chase
+    Flexship. Seen 17 Dec 2026: #28029, #28031. Instant alert.
+  - `flexship_link_down` (one case for the whole shop, on the oldest missing
+    order): paid web orders older than 3 working hours (Mon–Sat) are not in
+    Flexship AND no Shopify order has newly appeared in Flexship (its
+    'imported' event time) for 3 working hours. One team alert "Flexship has
+    stopped pulling Shopify orders since <time>; N orders missing: #…", again at
+    most every 6 h while it lasts, and a "recovered" alert when it closes. Only
+    checked on runs with a clean Flexship read. Seen 17 Dec 2026 from ~13:15.
+  - Insufficient Stock by SKU: the Seller SKU lines of the Delivery Order row go
+    into the `insufficient_stock` summary ("KB-8B ×1") and Orders shows "Stuck on
+    stock: KB-5B 4 orders, KB-8B 4, …" with the oldest order date per SKU. They
+    are kept on the 'insufficient_stock' event's `raw_label`; the Delivery Order
+    ID is kept on the 'imported' event (`lib/orders/facts.ts`). **The live row
+    layout for Seller SKU is UNVERIFIED** (no snapshot of a row with SKUs yet):
+    `skusFromText` in `lib/flexship/parse.ts` reads an optional "Seller SKU" /
+    "SKU" / "Items" column or "Seller SKU: <code> x <qty>" text, and gives
+    nothing (never a guess) when it finds neither. Check it on the first live
+    Insufficient Stock order and tune it.
   - A case a person resolved is not reopened while the same problem lasts. A
     new problem scan is the exception.
 - **Alerts and reports** (`lib/notify/`): every send writes an `alert_sent`
   case event.
   - Instant in-app alert (notification type `order_case`, to super_admin and
     ops_manager) for `refused_by_flexship`, `insufficient_stock`,
-    `fulfilled_not_shipped` and `problem_scan`.
+    `fulfilled_not_shipped`, `problem_scan` and `tracking_not_in_shopify`
+    (and the link-down alerts above).
+  - The daily digest starts with "Flexship not resolving" (chased, followed up
+    and still stuck 24 h after the first chase), with each order's chase
+    history.
   - Daily digest at 09:00 MYT, and the weekly report on Monday at 09:00 MYT,
     emailed to `order_tracker_emails`. If that setting is empty the run is
     logged as failed with "no recipients".
+- **Flexship chase** (`lib/orders/chase.ts`; runs inside the 30-min sync, no
+  cron of its own; per Wayne 14 Dec 2026: the system messages Flexship itself,
+  no middle person).
+  - **Who:** orders with an open case whose chase is Flexship (not in Flexship /
+    link down, refused, not packed, Insufficient Stock, packed but not handed
+    over, tracking not in Shopify), placed more than `order_chase_after_hours`
+    (24) ago. Sent by hand (Office) orders are never chased with Flexship.
+  - **When:** each order as soon as it is due, checked every sync, in working
+    hours only (Mon–Sat, `order_chase_hours` 09:00–19:00 MYT). Every order due
+    in the same sync goes into ONE message. Orders due outside working hours
+    wait and go together in the first sync of the next working day.
+  - **Message:** plain English, a short friendly opener, orders grouped by
+    stuck_at, oldest first, one ask per group ("Not packed yet — can you check
+    why?", "Shopify not updated — please re-push tracking", "Not in Flexship —
+    please pull these from Shopify", "Packed but not handed to the courier —
+    when will they be picked up?"). Each line: Shopify order no, Delivery Order
+    ID, tracking no, Flexship status, SKUs, since + how long. Split into
+    numbered parts "(1/2)" past 3,800 characters.
+  - **Never twice for the same stuck_at.** Exceptions: the one follow-up, and a
+    once-a-day "Still waiting on: … · chased N times" section in the day's first
+    message for orders chased on an earlier day and still stuck.
+  - **Test mode (default):** `order_chase_send` = `false`: NOTHING is sent. Each
+    message is saved as a draft, shown in Orders → "Chase Flexship" with Copy
+    message and Open in WhatsApp (a wa.me link with the text filled in; a person
+    presses send), and the team gets an in-app alert "Flexship chase ready (N
+    orders)". `order_chase_enabled` = `false` makes no messages at all.
+  - **Sending:** only when `order_chase_send` = `true` (only Vaernand switches it
+    on, in the settings table:
+    `update settings set value = 'true' where key = 'order_chase_send';`, via an
+    approved migration or the Supabase dashboard, never psql). Uses the WhatsApp
+    Cloud API (`sendText` in `lib/wa/client.ts`) and logs the message in
+    `wa_messages`. If WhatsApp is not connected or a send fails, the message is
+    kept as a draft (status `failed`) and the team is alerted; it is never
+    retried in a loop. **Meta only delivers free text inside the 24 h window**
+    (Flexship messaged that number in the last 24 h). A business-initiated
+    message outside it needs an approved template; until one exists, sends
+    outside the window fail and stay drafts.
+  - **Follow-up (Wayne):** sending on, and no reply from Flexship's number
+    (inbound `wa_messages` with that conversation_key, read from
+    `/api/wa/webhook`) within 2 working hours of a chase: ONE follow-up
+    "Following up on these — any update?" listing the orders still stuck. In
+    test mode the draft shows "follow-up due at <time>". A reply sets
+    `replied_at` on the sent chases before it.
+  - **Still stuck → team:** an order chased AND followed up (or replied to, or
+    never actually sent) and still stuck 24 h after its first chase is raised
+    to the team as "Flexship not resolving": an in-app alert and the top of the
+    9 am digest, with its chase history. Same in test mode.
+  - **History:** every message part is a row in `order_flexship_chases`
+    (created_at, kind chase|follow_up|reminder, status draft|sent|failed,
+    sent_to, message, order_names, error, replied_at; RLS on, service role
+    only). Each order's part in it is an `alert_sent` case event: `Flexship
+    chase [<stuck_at>] <status> · <chase id>`, `Flexship follow-up …`, `Flexship
+    reminder …`, `Flexship not resolving [<stuck_at>] raised to team`. An order
+    drops out as soon as its case is resolved.
+  - Migration: `supabase/migrations/20261224_order_flexship_chase.sql` (case
+    types, the table, settings insert-if-missing).
 - **For the CS AI (later steps):**
   - `getOrderStatus` in `lib/orders/status.ts` looks an order up by order no,
     phone or email. It returns the stage, the dates, the open cases, and a

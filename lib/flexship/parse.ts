@@ -161,7 +161,11 @@ export interface FlexshipOrderRow {
   stockOutDate: string | null  // ISO (not on the Delivery Order page: null)
   deliveredDate: string | null // ISO (not on the Delivery Order page: null)
   marketplace: string | null
+  /** Seller SKU lines on the Delivery Order row ("KB-8B" ×1), [] when the row shows none. */
+  skus?: SkuLine[]
 }
+
+export interface SkuLine { sku: string; qty: number }
 
 export interface DeliveryOrderRow {
   deliveryOrderId: string | null
@@ -169,6 +173,8 @@ export interface DeliveryOrderRow {
   shippingNote: string
   deliveryMethod: string | null
   dateAdded: string | null
+  /** Seller SKU lines read from the row (a "Seller SKU"/"SKU" column, or "Seller SKU: X" text). */
+  skus?: SkuLine[]
   /** The row's raw HTML (to match the exact "#<no>" when several rows come back). Never stored. */
   html: string
 }
@@ -193,6 +199,7 @@ export const DELIVERY_ORDER_COLUMNS = {
     dateAdded: ['dateadded'],
     deliveryMethod: ['deliverymethod'],
     shippingDeadline: ['shippingdeadline'],
+    sellerSku: ['sellersku', 'sellerskus', 'sku', 'skus', 'items', 'item', 'products', 'product'],
   },
 } as const
 const COLUMN_LABEL: Record<string, string> = {
@@ -249,6 +256,42 @@ export function trackingFromShippingNote(text: string): string | null {
 }
 
 /**
+ * Seller SKU lines in a cell or row text. UNVERIFIED against the live portal (no snapshot of a
+ * row with SKUs yet), so this is tolerant: "Seller SKU: KB-8B x 1", "KB-8B ×2", "KB-8B (Qty: 2)",
+ * "KB-8B * 2", or a bare SKU code (qty 1). SKU codes look like our Xocks codes: letters, a dash,
+ * then letters/digits ("KB-8B", "KB-12B", "XS-RED-M"). Returns [] when nothing matches.
+ */
+export function skusFromText(text: string): SkuLine[] {
+  const t = text.replace(/\s+/g, ' ').trim()
+  if (!t) return []
+  const out = new Map<string, number>()
+  const CODE = '([A-Z][A-Z0-9]{0,5}(?:-[A-Z0-9]{1,8}){1,3})'
+  const QTY = '(?:\\s*\\(?\\s*(?:[xX×*]|[Qq][Tt][Yy]\\s*:?)\\s*(\\d{1,3})\\)?)?'
+  const labelled = new RegExp(`seller\\s*sku\\s*:?\\s*${CODE}${QTY}`, 'gi')
+  const bare = new RegExp(`(?<![A-Za-z0-9-])${CODE}${QTY}(?![A-Za-z0-9-])`, 'g')
+  const add = (code: string, q: string | undefined) => {
+    const sku = code.toUpperCase()
+    out.set(sku, (out.get(sku) ?? 0) + (q ? Number(q) : 1))
+  }
+  let any = false
+  for (const m of t.matchAll(labelled)) { add(m[1], m[2]); any = true }
+  if (!any) for (const m of t.matchAll(bare)) add(m[1], m[2])
+  return [...out].map(([sku, qty]) => ({ sku, qty }))
+}
+
+/** "KB-8B ×1, KB-12B ×2" */
+export function fmtSkus(skus: SkuLine[]): string {
+  return skus.map((s) => `${s.sku} ×${s.qty}`).join(', ')
+}
+
+/** Back from fmtSkus. */
+export function parseSkuText(text: string | null | undefined): SkuLine[] {
+  const out: SkuLine[] = []
+  for (const m of String(text ?? '').matchAll(/([A-Z0-9][A-Z0-9-]*)\s*×\s*(\d+)/g)) out.push({ sku: m[1], qty: Number(m[2]) })
+  return out
+}
+
+/**
  * The Delivery Order table. Fails (never guesses) when the page is the sign-in form, or when a
  * needed column (Delivery Order ID, Shipping Note, Order Status) is missing.
  */
@@ -296,6 +339,7 @@ export function parseOrderList(html: string): Parsed<OrderListResult> {
       shippingNote: cell(r.cells, 'shippingNote'),
       deliveryMethod: cell(r.cells, 'deliveryMethod') || null,
       dateAdded: isoOrNull(cell(r.cells, 'dateAdded')),
+      skus: col.sellerSku !== undefined ? skusFromText(cell(r.cells, 'sellerSku')) : /seller\s*sku/i.test(textOf(r.html)) ? skusFromText(textOf(r.html)) : [],
       html: r.html,
     })
   }
@@ -338,6 +382,7 @@ export function pickOrderRow(rows: DeliveryOrderRow[], orderNo: string): Parsed<
       stockOutDate: null,
       deliveredDate: null,
       marketplace: null,
+      skus: pick.skus ?? [],
     },
   }
 }

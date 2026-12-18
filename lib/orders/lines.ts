@@ -65,6 +65,7 @@ function teamLineBody(o: LineFacts, stage: Stage, now: Date, t: Targets): string
     case 'check_in_due':
       return `Delivered on ${fmtDay(o.delivered_at!)}. Check-in is due now.`
     case 'done':
+      if (!t.checkinEnabled) return `Delivered on ${fmtDay(o.delivered_at!)}.`
       if (checkinSkipped(o, now, t)) return `Delivered on ${fmtDay(o.delivered_at!)}. No check-in (delivered more than ${t.checkinWindowDays} days ago).`
       return `Delivered on ${fmtDay(o.delivered_at!)}, check-in done.`
     case 'cancelled':

@@ -10,8 +10,9 @@ import { toast } from 'sonner'
 import { AlertTriangle, CheckCircle2, Loader2, PlugZap, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { FiltersToggle, MobileCard, MobileCardList, Modal, ResponsiveTable, StickyActionBar } from '@/components/shared/mobile'
-import { fmtDayTime, fmtDuration } from '@/lib/orders/time'
+import { fmtDay, fmtDayTime, fmtDuration } from '@/lib/orders/time'
 import { STAGES, STAGE_LABELS, type Targets } from '@/lib/orders/types'
+import { FlexshipChase } from './flexship-chase'
 
 interface Metrics {
   orders: number
@@ -70,6 +71,9 @@ interface Data {
   }
   last_sync: { at: string | null; ok: boolean | null } | null
   targets: Targets
+  stuck_on_stock: { sku: string; orders: number; qty: number; oldest: string | null }[]
+  chase_whatsapp: string
+  chase_send: boolean
   emails: string
   targets_log: { key: string; old_value: string | null; new_value: string | null; changed_by_name: string | null; changed_at: string }[]
 }
@@ -144,20 +148,21 @@ export function CaseActionDialog({ caseNo, action, onClose, onDone, caseId }: {
 
 // ── Targets dialog ─────────────────────────────────────────────────────────────────────────────
 
-const TARGET_FIELDS: { key: Exclude<keyof Targets, 'dispatchBatches'>; label: string; unit: string }[] = [
+const TARGET_FIELDS: { key: Exclude<keyof Targets, 'dispatchBatches' | 'checkinEnabled'>; label: string; unit: string; checkin?: boolean }[] = [
   { key: 'labelHours', label: 'Label made within', unit: 'hours of payment (Sundays skipped)' },
   { key: 'pickupHours', label: 'J&T pickup within', unit: 'hours of the label' },
   { key: 'scanGapHours', label: 'New J&T scan every', unit: 'hours in transit' },
   { key: 'deliveryDaysPeninsula', label: 'Delivered within (Peninsula)', unit: 'days of payment' },
   { key: 'deliveryDaysEast', label: 'Delivered within (Sabah, Sarawak, Labuan)', unit: 'days of payment' },
-  { key: 'checkinDays', label: 'Check-in due', unit: 'days after delivery' },
-  { key: 'checkinWindowDays', label: 'Check-in only if delivered within', unit: 'days (older deliveries skip the check-in)' },
+  { key: 'checkinDays', label: 'Check-in due', unit: 'days after delivery', checkin: true },
+  { key: 'checkinWindowDays', label: 'Check-in only if delivered within', unit: 'days (older deliveries skip the check-in)', checkin: true },
 ]
 
 const KEY_LABELS: Record<string, string> = {
   order_label_hours: 'Label hours', order_pickup_hours: 'Pickup hours', order_scan_gap_hours: 'Scan gap hours',
   order_delivery_days_peninsula: 'Delivery days (Peninsula)', order_delivery_days_east: 'Delivery days (East)',
   order_checkin_days: 'Check-in days', order_checkin_window_days: 'Check-in window days', dispatch_batches: 'Dispatch batches', order_tracker_emails: 'Team emails',
+  order_checkin_enabled: 'Check-in (CS build)', order_chase_whatsapp: 'Flexship WhatsApp',
 }
 
 function TargetsDialog({ data, onClose, onSaved }: { data: Data; onClose: () => void; onSaved: () => void }) {
@@ -165,11 +170,13 @@ function TargetsDialog({ data, onClose, onSaved }: { data: Data; onClose: () => 
     ...Object.fromEntries(TARGET_FIELDS.map((f) => [f.key, String(data.targets[f.key])])),
     dispatchBatches: data.targets.dispatchBatches.join(', '),
     emails: data.emails,
+    chaseWhatsapp: data.chase_whatsapp,
   }))
+  const [checkin, setCheckin] = useState(data.targets.checkinEnabled)
   const [saving, setSaving] = useState(false)
   async function save() {
     setSaving(true)
-    const payload: Record<string, unknown> = { dispatchBatches: form.dispatchBatches, emails: form.emails }
+    const payload: Record<string, unknown> = { dispatchBatches: form.dispatchBatches, emails: form.emails, chaseWhatsapp: form.chaseWhatsapp, checkinEnabled: checkin }
     for (const f of TARGET_FIELDS) payload[f.key] = Number(form[f.key])
     const res = await fetch('/api/admin/orders/targets', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
     const body = await res.json().catch(() => ({}))
@@ -179,14 +186,14 @@ function TargetsDialog({ data, onClose, onSaved }: { data: Data; onClose: () => 
     onSaved()
   }
   return (
-    <Modal label="Targets" className="max-w-lg p-5" onBackdrop={onClose}>
+    <Modal label="Targets" className="max-w-lg p-5 max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain" onBackdrop={onClose}>
       <div className="flex items-start justify-between gap-3 mb-1">
         <h2 className="text-lg font-bold text-[#0A0A0A]">Targets</h2>
         <button type="button" aria-label="Close" onClick={onClose} className="p-2 -m-2 text-gray-400 hover:text-gray-700"><X size={18} /></button>
       </div>
       <p className="text-sm text-gray-500 mb-4">Used for due times, late flags and cases. Every change is logged.</p>
       <div className="space-y-3">
-        {TARGET_FIELDS.map((f) => (
+        {TARGET_FIELDS.filter((f) => !f.checkin).map((f) => (
           <div key={f.key}>
             <label htmlFor={`t-${f.key}`} className="block text-sm font-medium text-gray-700">{f.label}</label>
             <div className="flex items-center gap-2 mt-1">
@@ -195,6 +202,26 @@ function TargetsDialog({ data, onClose, onSaved }: { data: Data; onClose: () => 
             </div>
           </div>
         ))}
+        <div className="rounded-lg border border-gray-200 p-3">
+          <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
+            <input type="checkbox" checked={checkin} onChange={(e) => setCheckin(e.target.checked)} data-testid="t-checkin-enabled" />
+            Check-in (for the CS build, {checkin ? 'on' : 'off'})
+          </label>
+          <p className="text-xs text-gray-500 mt-1">Off: a delivered order is done, with no check-in stage, case or line.</p>
+          {checkin && TARGET_FIELDS.filter((f) => f.checkin).map((f) => (
+            <div key={f.key} className="mt-3">
+              <label htmlFor={`t-${f.key}`} className="block text-sm font-medium text-gray-700">{f.label}</label>
+              <div className="flex items-center gap-2 mt-1">
+                <input id={`t-${f.key}`} type="number" inputMode="numeric" min={1} value={form[f.key]} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} className={cn(input, 'w-24 shrink-0')} />
+                <span className="text-sm text-gray-500">{f.unit}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+        <div>
+          <label htmlFor="t-chase-wa" className="block text-sm font-medium text-gray-700">Flexship WhatsApp number (for chases)</label>
+          <input id="t-chase-wa" value={form.chaseWhatsapp} onChange={(e) => setForm({ ...form, chaseWhatsapp: e.target.value })} className={cn(input, 'mt-1')} placeholder="+60 11-3255 9998" inputMode="tel" />
+        </div>
         <div>
           <label htmlFor="t-batches" className="block text-sm font-medium text-gray-700">J&T collection times (MYT, never Sunday)</label>
           <input id="t-batches" value={form.dispatchBatches} onChange={(e) => setForm({ ...form, dispatchBatches: e.target.value })} className={cn(input, 'mt-1')} placeholder="14:00, 18:00" />
@@ -388,6 +415,14 @@ export function OrdersDashboard() {
       {/* Needs action */}
       <section aria-label="Needs action" className="space-y-2">
         <h2 className="text-lg font-bold text-[#0A0A0A]">Needs action {data && <span className="text-gray-400 font-normal">({data.needs_action.length})</span>}</h2>
+        {!!data?.stuck_on_stock?.length && (
+          <p className="text-sm bg-amber-50 border border-amber-200 text-amber-900 rounded-lg px-3 py-2" data-testid="stuck-on-stock">
+            <span className="font-semibold">Stuck on stock:</span>{' '}
+            {data.stuck_on_stock.map((r, i) => (
+              <span key={r.sku}>{i > 0 && ', '}{r.sku} {r.orders}{i === 0 ? ` order${r.orders === 1 ? '' : 's'}` : ''}{r.oldest && <span className="text-amber-700"> (oldest {fmtDay(r.oldest)})</span>}</span>
+            ))}
+          </p>
+        )}
         {loading ? (
           <div className="bg-white rounded-xl shadow-sm p-4 animate-pulse h-16" />
         ) : !data?.needs_action.length ? (
@@ -428,6 +463,9 @@ export function OrdersDashboard() {
           </ul>
         )}
       </section>
+
+      {/* Chase Flexship */}
+      <FlexshipChase reloadKey={data?.last_sync?.at ?? ''} />
 
       {/* All orders */}
       <section aria-label="All orders" className="space-y-3">

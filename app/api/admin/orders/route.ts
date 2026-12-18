@@ -6,9 +6,9 @@
 import { json, requireOrdersAdmin } from '@/lib/orders/admin'
 import { flexshipConfigured } from '@/lib/flexship/config'
 import { normalizePhone } from '@/lib/gang/phone'
-import { loadMetrics, loadOpenCases } from '@/lib/orders/reports'
+import { loadMetrics, loadOpenCases, loadStuckOnStock } from '@/lib/orders/reports'
 import { computeStage, dueForStage } from '@/lib/orders/stages'
-import { EMAILS_KEY, loadTargets, parseEmails } from '@/lib/orders/targets'
+import { EMAILS_KEY, loadChaseSettings, loadTargets, parseEmails } from '@/lib/orders/targets'
 import { mytDateTextToIso } from '@/lib/orders/time'
 import { BEFORE_DELIVERY, CASE_TYPE_LABELS, STAGES, STAGE_LABELS } from '@/lib/orders/types'
 import type { OrderRow, Stage } from '@/lib/orders/types'
@@ -74,7 +74,9 @@ export async function GET(request: Request) {
 
   // ── Numbers, Needs action ──
   const fourteen = new Date(now.getTime() - 14 * 86400_000)
-  const [metrics, needs] = await Promise.all([loadMetrics(db, fourteen, now, now, t), loadOpenCases(db, now, t)])
+  const [metrics, needs, stuckOnStock, chase] = await Promise.all([
+    loadMetrics(db, fourteen, now, now, t), loadOpenCases(db, now, t), loadStuckOnStock(db), loadChaseSettings(db),
+  ])
 
   // ── Runs: last sync, last Flexship read, last test ──
   const { data: runs } = await db.from('order_tracker_runs').select('kind, started_at, finished_at, ok, flexship_connected, flexship_ok, flexship_error, summary')
@@ -105,6 +107,9 @@ export async function GET(request: Request) {
     },
     last_sync: lastSync ? { at: lastSync.finished_at, ok: lastSync.ok, summary: lastSync.summary } : null,
     targets: t,
+    stuck_on_stock: stuckOnStock,
+    chase_whatsapp: chase.whatsapp,
+    chase_send: chase.send,
     emails: parseEmails((emailsRow as { value?: string } | null)?.value).join(', '),
     targets_log: log ?? [],
   })

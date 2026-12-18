@@ -1,7 +1,7 @@
 // Pure rules: stage, due times and which cases should be open for one order.
 // No database, no clock: `now` is passed in, so every rule is pinned by scripts/test-order-tracker.ts.
 import { addHoursSkippingSundays, endOfMytDayPlus, fmtDay, fmtDayTime, fmtDuration } from './time'
-import type { OrderRow, Region, Stage, Targets, TrackerCaseType } from './types'
+import type { CaseType, ChaseWho, OrderRow, Region, Stage, StuckAt, Targets, TrackerCaseType } from './types'
 
 // ── Region ──────────────────────────────────────────────────────────────────────────────────
 
@@ -69,6 +69,8 @@ export function courierFor(trackingNo: string | null | undefined): string | null
 export function computeStage(o: StageFacts, now: Date, t: Targets): Stage {
   if (o.shopify_cancelled) return 'cancelled'
   if (o.delivered_at) {
+    // Check-ins off (the default since 18 Dec 2026): delivered = done.
+    if (!t.checkinEnabled) return 'done'
     if (o.checked_in_at) return 'done'
     if (checkinSkipped(o, now, t)) return 'done'
     return now.getTime() >= checkinDue(o, t)!.getTime() ? 'check_in_due' : 'delivered'
@@ -116,7 +118,7 @@ export function deliveryDue(o: StageFacts, t: Targets): Date | null {
  * straight to done: no check-in, no case, no alert.
  */
 export function checkinSkipped(o: Pick<StageFacts, 'delivered_at' | 'checked_in_at'>, now: Date, t: Targets): boolean {
-  if (!o.delivered_at || o.checked_in_at) return false
+  if (!t.checkinEnabled || !o.delivered_at || o.checked_in_at) return false
   return now.getTime() - ms(o.delivered_at) > t.checkinWindowDays * 86400_000
 }
 
@@ -160,6 +162,36 @@ export interface ExpectedCase {
   lateMs: number
 }
 
+/** Hours after the label (or payment) before "shipped but not in Shopify" opens. */
+export const TRACKING_NOT_IN_SHOPIFY_HOURS = 6
+/** Flexship statuses that mean it has shipped the parcel (or at least finished it). */
+const FLEXSHIP_SHIPPED_STATUSES = ['Complete Distribution', 'Stock Out', 'Delivered']
+
+/**
+ * Facts for the case rules beyond the order row. courier_read: the courier (J&T / GDEX) tracking
+ * page has been read at least once for this order. Missing = known from the row alone (a scan
+ * was read).
+ */
+export type CaseFacts = StageFacts & { order_name?: string; courier_read?: boolean; /** "KB-8B ×1" from the Delivery Order row */ skus?: string | null }
+
+export function courierRead(o: CaseFacts): boolean {
+  return o.courier_read ?? !!(o.last_scan_at || o.picked_up_at)
+}
+
+/**
+ * Shipped but not in Shopify: Flexship has a tracking number (or says Complete Distribution,
+ * Stock Out or Delivered) but Shopify has no fulfillment 6 h after the label (or after payment
+ * when Flexship gave no number). Flexship's push to Shopify failed, so the customer got no
+ * shipping email. Never for orders sent by hand.
+ */
+export function trackingNotInShopifyDue(o: StageFacts): Date | null {
+  if (o.shopify_fulfilled_at || o.shopify_tracking_no || o.shopify_cancelled || o.delivered_at || sentByHand(o)) return null
+  const flexshipTracking = !!o.tracking_no
+  if (!flexshipTracking && !FLEXSHIP_SHIPPED_STATUSES.includes(o.flexship_status ?? '')) return null
+  const from = o.label_at ?? paidOf(o)
+  return from ? new Date(ms(from) + TRACKING_NOT_IN_SHOPIFY_HOURS * 3600_000) : null
+}
+
 /**
  * The tracker cases that should be open for this order right now. Every other open tracker case
  * on the order is auto-resolved by the caller. Rules (handbook "Order tracker"):
@@ -173,10 +205,14 @@ export interface ExpectedCase {
  *   stuck                in transit, no new scan for the scan-gap target (48 h)
  *   problem_scan         the latest J&T scan is a problem scan (cleared by a later normal scan)
  *   late_delivery        not delivered by the delivery target
+ *   tracking_not_in_shopify Flexship shipped it, Shopify has no fulfillment 6 h on
  * No case is opened before Flexship has been read for the order at least once (otherwise every
  * order would look late while Flexship is not connected), nor for cancelled or test orders.
+ * not_picked_up, stuck and late_delivery also wait until the courier page has been read at least
+ * once (18 Dec 2026: the first live run opened 51 cases on November orders whose courier pages
+ * had not been read yet, so they looked "not picked up" and "late").
  */
-export function expectedCases(o: StageFacts & { order_name?: string }, now: Date, t: Targets): ExpectedCase[] {
+export function expectedCases(o: CaseFacts, now: Date, t: Targets): ExpectedCase[] {
   if (o.shopify_cancelled || o.is_test || !o.flexship_read_at) return []
   const stage = computeStage(o, now, t)
   if (stage === 'cancelled' || stage === 'done') return []
@@ -187,12 +223,13 @@ export function expectedCases(o: StageFacts & { order_name?: string }, now: Date
   const delivered = !!o.delivered_at
   const lDue = labelDue(o, t)
   const byHand = sentByHand(o)
+  const cRead = courierRead(o)
 
   if (stage === 'refused') {
     out.push({ type: 'refused_by_flexship', summary: `Flexship refused the order: ${o.flexship_refused_reason}`, lateMs: 0 })
   }
   if (o.flexship_stock_issue && !byHand && !hasLabel && !delivered) {
-    out.push({ type: 'insufficient_stock', summary: 'Flexship says insufficient stock', lateMs: 0 })
+    out.push({ type: 'insufficient_stock', summary: `Flexship says insufficient stock${o.skus ? `: ${o.skus}` : ''}`, lateMs: 0 })
   }
   const flexshipShipped = flexshipRank(o.flexship_status) >= flexshipRank('Stock Out')
   if (o.shopify_fulfilled_at && !byHand && !o.picked_up_at && !flexshipShipped && !delivered && late(lDue) > 0) {
@@ -202,19 +239,105 @@ export function expectedCases(o: StageFacts & { order_name?: string }, now: Date
     out.push({ type: 'not_shipped', summary: `No label yet; due ${fmtDayTime(lDue!)} (${fmtDuration(late(lDue))} late)`, lateMs: late(lDue) })
   }
   const pDue = pickupDue(o, t)
-  if (hasLabel && !o.picked_up_at && !delivered && late(pDue) > 0) {
+  if (hasLabel && cRead && !o.picked_up_at && !delivered && late(pDue) > 0) {
     out.push({ type: 'not_picked_up', summary: `Label made, no J&T pickup; due ${fmtDayTime(pDue!)} (${fmtDuration(late(pDue))} late)`, lateMs: late(pDue) })
   }
   const sDue = scanDue(o, t)
-  if (o.picked_up_at && !delivered && late(sDue) > 0) {
+  if (o.picked_up_at && cRead && !delivered && late(sDue) > 0) {
     out.push({ type: 'stuck', summary: `No J&T scan since ${fmtDayTime(o.last_scan_at ?? o.picked_up_at)} (${fmtDuration(late(sDue))} over the ${t.scanGapHours} h target)`, lateMs: late(sDue) })
   }
   if (o.problem_scan_at && !delivered) {
     out.push({ type: 'problem_scan', summary: `J&T problem scan on ${fmtDayTime(o.problem_scan_at)}`, lateMs: 0 })
   }
   const dDue = deliveryDue(o, t)
-  if (!delivered && late(dDue) > 0) {
+  if (!delivered && cRead && late(dDue) > 0) {
     out.push({ type: 'late_delivery', summary: `Not delivered; due by ${fmtDay(dDue!)} (${o.region === 'east' ? 'East Malaysia' : 'Peninsula'})`, lateMs: late(dDue) })
   }
+  const tDue = trackingNotInShopifyDue(o)
+  if (tDue && late(tDue) > 0) {
+    const what = o.tracking_no ? `tracking ${o.tracking_no}` : `status ${o.flexship_status}`
+    out.push({ type: 'tracking_not_in_shopify', summary: `Flexship shipped it (${what}) but Shopify has no fulfillment after ${TRACKING_NOT_IN_SHOPIFY_HOURS} h: the customer got no shipping email`, lateMs: late(tDue) })
+  }
   return out
+}
+
+// ── Where it is stuck, and who to chase ─────────────────────────────────────────────────────
+
+export interface StuckInfo {
+  stuckAt: StuckAt
+  chase: ChaseWho
+  /** When the parcel entered that stage (ISO), or null when not known. */
+  since: string | null
+}
+
+export function chaseFor(stuckAt: StuckAt): ChaseWho {
+  if (stuckAt.startsWith('Courier')) return 'Courier'
+  if (stuckAt.startsWith('Office')) return 'Office'
+  return 'Flexship'
+}
+
+/**
+ * Where this order's parcel is stuck right now (null once delivered or cancelled). importedAt:
+ * when the order first appeared in Flexship (its 'imported' event), if known.
+ *   Office (sent by hand)        sent by hand, not picked up by the courier yet
+ *   Courier (problem scan)       the latest courier scan is a problem scan
+ *   Courier (in transit, no scan) picked up, not delivered
+ *   Courier (not picked up)      label made and Flexship says Stock Out / Delivered (handed over)
+ *   Flexship (packed, not handed to courier) label made (or Picking Completed and on), not Stock Out
+ *   Flexship (not packed)        in Flexship, not picked yet (Pending, In Process, Insufficient Stock…)
+ *   Shopify → Flexship           not in Flexship (or refused by it)
+ */
+export function orderStuckAt(o: StageFacts, facts: { importedAt?: string | null } = {}): StuckInfo | null {
+  if (o.shopify_cancelled || o.delivered_at) return null
+  const mk = (stuckAt: StuckAt, since: string | null | undefined): StuckInfo => ({ stuckAt, chase: chaseFor(stuckAt), since: since ?? null })
+  const paid = paidOf(o)
+  if (sentByHand(o) && !o.picked_up_at) return mk('Office (sent by hand)', o.label_at ?? o.shopify_fulfilled_at ?? paid)
+  if (o.problem_scan_at) return mk('Courier (problem scan)', o.problem_scan_at)
+  if (o.picked_up_at) return mk('Courier (in transit, no scan)', o.last_scan_at ?? o.picked_up_at)
+  const hasLabel = !!(o.label_at || o.tracking_no)
+  if (hasLabel) {
+    const handedOver = !o.flexship_status || flexshipRank(o.flexship_status) >= flexshipRank('Stock Out')
+    return mk(handedOver ? 'Courier (not picked up)' : 'Flexship (packed, not handed to courier)', o.label_at ?? paid)
+  }
+  if (!o.flexship_status) return mk('Shopify → Flexship', paid)
+  if (flexshipStartedPicking(o.flexship_status)) return mk('Flexship (packed, not handed to courier)', facts.importedAt ?? paid)
+  return mk('Flexship (not packed)', facts.importedAt ?? paid)
+}
+
+/** Where a case's parcel is stuck: the order's stage, except for the cases about one hand-over. */
+export function caseStuckAt(type: CaseType, o: StageFacts, facts: { importedAt?: string | null } = {}): StuckInfo | null {
+  if (type === 'tracking_not_in_shopify') {
+    return { stuckAt: 'Flexship → Shopify (tracking not updated)', chase: 'Flexship', since: o.label_at ?? paidOf(o) ?? null }
+  }
+  if (type === 'flexship_link_down' || type === 'refused_by_flexship') {
+    return { stuckAt: 'Shopify → Flexship', chase: 'Flexship', since: paidOf(o) ?? null }
+  }
+  if (type === 'insufficient_stock') {
+    return { stuckAt: 'Flexship (not packed)', chase: 'Flexship', since: facts.importedAt ?? paidOf(o) ?? null }
+  }
+  return orderStuckAt(o, facts)
+}
+
+/** "1 d 6 h", "5 h", "40 min". */
+export function fmtStuck(msDur: number): string {
+  const mins = Math.max(0, Math.floor(msDur / 60_000))
+  if (mins < 60) return `${mins} min`
+  const hours = Math.floor(mins / 60)
+  if (hours < 24) return `${hours} h`
+  const d = Math.floor(hours / 24)
+  const h = hours % 24
+  return `${d} d${h ? ` ${h} h` : ''}`
+}
+
+/** The text added to a case summary: where, since when and how long, and who to chase. */
+export function stuckText(info: StuckInfo | null, now: Date): string {
+  if (!info) return ''
+  const since = info.since ? ` since ${fmtDayTime(info.since)} (stuck ${fmtStuck(now.getTime() - ms(info.since))})` : ''
+  return `Stuck at: ${info.stuckAt}${since} · Chase: ${info.chase}`
+}
+
+/** A case summary with its stuck line: "<what> · Stuck at: … since … (stuck 1 d 6 h) · Chase: …". */
+export function caseSummary(base: string, info: StuckInfo | null, now: Date): string {
+  const extra = stuckText(info, now)
+  return extra ? `${base} · ${extra}` : base
 }

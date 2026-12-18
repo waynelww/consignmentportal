@@ -78,6 +78,34 @@ export async function sendTemplate(
   }
 }
 
+// Sends a free-text message. Meta only delivers free text inside the 24 h customer-service
+// window (the contact messaged us in the last 24 h); outside it the API refuses and a
+// pre-approved template is needed. The caller keeps the text on failure.
+export async function sendText(to: string, text: string): Promise<SendResult> {
+  const { status, json } = await graphFetch(
+    `/${process.env.WHATSAPP_PHONE_NUMBER_ID}/messages`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        to,
+        type: 'text',
+        text: { preview_url: false, body: text },
+      }),
+    },
+  )
+  const data = json as { messages?: { id: string }[]; error?: GraphError } | null
+  if (status >= 200 && status < 300 && data?.messages?.[0]?.id) {
+    return { ok: true, waMessageId: data.messages[0].id }
+  }
+  return {
+    ok: false,
+    errorCode: String(data?.error?.code ?? status),
+    errorMessage:
+      data?.error?.error_data?.details || data?.error?.message || `HTTP ${status}`,
+  }
+}
+
 export interface WaTemplate {
   name: string
   language: string

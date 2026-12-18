@@ -63,6 +63,8 @@ const KIND_LABELS: Record<string, string> = {
   departed: 'Departed', arrived: 'Arrived', out_for_delivery: 'Out for delivery', delivered: 'Delivered', problem: 'Problem scan',
   cancelled: 'Cancelled / refunded',
 }
+/** Same text as lib/orders/facts.ts COURIER_READ_MARKER (kept here: a client file). */
+const COURIER_READ_MARKER = 'Courier page read (no scans yet)'
 const SOURCE_LABELS: Record<string, string> = { shopify: 'Shopify', flexship: 'Flexship', courier: 'J&T' }
 const btn = 'inline-flex items-center justify-center gap-2 min-h-10 px-3 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50'
 const btnDark = `${btn} bg-[#0A0A0A] text-[#FFD700] hover:bg-black`
@@ -211,8 +213,13 @@ export function OrderDetail({ orderName }: { orderName: string }) {
             <li key={i} className="flex gap-3 text-sm">
               <span className="text-gray-400 whitespace-nowrap w-28 shrink-0">{fmtDayTime(e.at)}</span>
               <span className="min-w-0 break-words">
+                {e.source === 'courier' && e.raw_label === COURIER_READ_MARKER ? (
+                  // Not a scan: the courier page was read and had none yet.
+                  <span className="text-gray-500" data-testid="courier-read-marker">{e.raw_label} · {s.courier === 'GDEX' ? 'GDEX' : 'J&T'}</span>
+                ) : (<>
                 <span className={cn('font-medium', e.kind === 'problem' || e.kind === 'refused' || e.kind === 'insufficient_stock' ? 'text-red-700' : 'text-gray-900')}>{KIND_LABELS[e.kind] ?? e.kind}</span>
                 <span className="text-gray-500"> · {e.source === 'courier' && s.courier === 'GDEX' ? 'GDEX' : SOURCE_LABELS[e.source] ?? e.source}{e.place ? ` · ${e.place}` : ''}{e.raw_label && e.source !== 'courier' ? ` · ${e.raw_label}` : ''}</span>
+                </>)}
               </span>
             </li>
           ))}

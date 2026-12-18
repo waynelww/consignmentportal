@@ -12,7 +12,8 @@ import { join } from 'node:path'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { parseErrorLog, parseOrderList, parseTracking, pickOrderRow, type FlexshipOrderRow, type Parsed } from '../lib/flexship/parse'
 import { FlexshipOutOfTime, type FlexshipReader } from '../lib/flexship/client'
-import { runOrderTracker } from '../lib/orders/sync'
+import { COURIER_READ_MARKER, runOrderTracker } from '../lib/orders/sync'
+import { loadChaseData, loadChaseView, loadNotResolving } from '../lib/orders/chase'
 import { getOrderStatus } from '../lib/orders/status'
 import { runReport } from '../lib/orders/reports'
 import type { ShopifyOrderNode, ShopifyOrdersPage } from '../lib/orders/shopify'
@@ -133,6 +134,11 @@ async function count(table: string, filter?: (q: ReturnType<SupabaseClient['from
   if (error) throw new Error(`${table}: ${error.message}`)
   return c ?? 0
 }
+/** Notifications, leaving out the link-down alerts (a separate check that re-alerts every 6 h). */
+async function notesNotLink() {
+  const { count: c } = await db.from('notifications').select('id', { count: 'exact', head: true }).not('title', 'like', 'Flexship stopped pulling%').not('title', 'like', 'Flexship link recovered%')
+  return c ?? 0
+}
 async function orderBy(name: string) {
   const { data } = await db.from('order_tracking').select('*').eq('order_name', name).single()
   return data as Record<string, unknown>
@@ -151,6 +157,16 @@ async function main() {
   await db.from('notifications').delete().eq('type', 'order_case')
   await db.from('settings').delete().eq('key', 'order_tracker_shopify_cursor')
   await db.from('settings').upsert({ key: 'order_tracker_emails', value: 'ops@example.test' }, { onConflict: 'key' })
+  // The check-in steps below run with the switch ON (the default is off since the Flexship chase
+  // build); the check-in-off and chase steps at the end set their own settings.
+  await db.from('settings').upsert({ key: 'order_checkin_enabled', value: 'true' }, { onConflict: 'key' })
+  await db.from('settings').upsert([
+    { key: 'order_chase_enabled', value: 'false' }, { key: 'order_chase_send', value: 'false' }, // chase on in its own steps
+    { key: 'order_chase_whatsapp', value: '+60 11-3255 9998' }, { key: 'order_chase_hours', value: '09:00-19:00' }, { key: 'order_chase_after_hours', value: '24' },
+  ], { onConflict: 'key' })
+  { const { error } = await db.from('order_flexship_chases').delete().not('id', 'is', null); if (error) throw new Error(`clean order_flexship_chases: ${error.message}`) }
+  await db.from('notifications').delete().eq('reference_type', 'flexship_chase')
+  await db.from('wa_messages').delete().eq('conversation_key', '601132559998')
   resetShopify()
 
   await step('first run: only paid web orders tracked, unpaid/refunded/cancelled/non-web skipped', async () => {
@@ -290,7 +306,11 @@ async function main() {
     // Flexship back: the overdue order gets its case.
     const ok = await run('refresh', '2026-12-16T06:00:00Z')
     assert.equal(ok.flexship.ok, true, ok.flexship.error)
-    assert.deepEqual(await openCaseTypes('#27811'), ['not_shipped'])
+    // #27811 has been missing from Flexship for days and nothing new came in for 3 h: the link-down
+    // case also opens, on the oldest missing order (refused orders do not count as missing).
+    assert.deepEqual(await openCaseTypes('#27811'), ['flexship_link_down', 'not_shipped'])
+    assert.equal(ok.link?.down, true)
+    assert.equal(ok.link?.missing, 1)
   })
 
   await step('an order not in Flexship (no-results page) never stops the run: the others are read', async () => {
@@ -567,7 +587,7 @@ async function main() {
     // An open case left on the order (e.g. from before this rule) must close by itself.
     const { error } = await db.from('cases').insert({ case_no: 'C-9813', order_tracking_id: o.id, order_name: '#27813', type: 'late_delivery', status: 'open', source: 'tracker', summary: 'left open' })
     assert.equal(error, null)
-    const notesBefore = await count('notifications')
+    const notesBefore = await notesNotLink()
     const s = await run('refresh', '2026-12-22T08:00:00Z') // D + 8 days
     const after = await orderBy('#27813')
     assert.equal(after.stage, 'done')
@@ -577,7 +597,7 @@ async function main() {
     const { data: c } = await db.from('cases').select('status, resolved_by').eq('case_no', 'C-9813').single()
     assert.deepEqual(c, { status: 'auto_resolved', resolved_by: 'system' })
     assert.equal(await caseCount('#27813'), 1, 'no new case')
-    assert.equal(await count('notifications'), notesBefore, 'no alert')
+    assert.equal(await notesNotLink(), notesBefore, 'no alert')
     assert.ok(s.recompute.stageChanges >= 1)
     const st = await getOrderStatus({ orderName: '27813' }, { db, now: new Date('2026-12-22T08:00:00Z') })
     assert.equal(st.orders[0].stage, 'done')
@@ -586,17 +606,257 @@ async function main() {
 
   await step('check-in: an old delivery read for the first time goes straight to done, never check_in_due', async () => {
     fresh(27815, '2027-01-04T23:00:00Z')
-    const notesBefore = await count('notifications')
+    const notesBefore = await notesNotLink()
     await run('refresh', '2027-01-05T00:00:00Z') // D + 21 days, first read
     const o = await orderBy('#27815')
     assert.equal(o.delivered_at, '2026-12-14T07:22:45+00:00')
     assert.equal(o.stage, 'done')
     assert.equal(o.checked_in_at, null)
     assert.equal(await caseCount('#27815'), 0, 'no case')
-    assert.equal(await count('notifications'), notesBefore, 'no alert')
+    assert.equal(await notesNotLink(), notesBefore, 'no alert')
     const { count: due } = await db.from('order_tracking').select('id', { count: 'exact', head: true }).eq('stage', 'check_in_due').lt('delivered_at', '2026-12-29T00:00:00Z')
     assert.equal(due, 0, 'nothing delivered more than 7 days before the run is left in check-in due')
     for (const n of ['27813', '27815']) { delete asRef[n]; delete overrides[n] }
+  })
+
+  // ── Check-in switched off (the default since the Flexship chase build) ───────────────────
+  await step('check-in off: a recent delivery is done at once, no check-in stage or case; on again: delivered', async () => {
+    await db.from('settings').upsert({ key: 'order_checkin_enabled', value: 'false' }, { onConflict: 'key' })
+    // #27813 delivered yesterday; not due for a Flexship read (so the read does not change it).
+    const recent = { delivered_at: '2027-01-04T07:00:00Z', stage: 'delivered', checked_in_at: null, flexship_read_at: '2027-01-05T00:50:00Z' }
+    await db.from('order_tracking').update(recent).eq('order_name', '#27813')
+    await run('refresh', '2027-01-05T01:00:00Z')
+    let o = await orderBy('#27813')
+    assert.equal(o.stage, 'done')
+    assert.equal(o.due_at, null)
+    assert.deepEqual(await openCaseTypes('#27813'), [])
+    const st = await getOrderStatus({ orderName: '27813' }, { db, now: new Date('2027-01-05T01:00:00Z') })
+    assert.equal(st.orders[0].team_line, 'Delivered on 4 Jan.')
+    // Switched on: today's behaviour (delivered, check-in due after 3 days).
+    await db.from('settings').upsert({ key: 'order_checkin_enabled', value: 'true' }, { onConflict: 'key' })
+    await db.from('order_tracking').update(recent).eq('order_name', '#27813')
+    await run('refresh', '2027-01-05T01:00:00Z')
+    o = await orderBy('#27813')
+    assert.equal(o.stage, 'delivered')
+    await db.from('settings').upsert({ key: 'order_checkin_enabled', value: 'false' }, { onConflict: 'key' })
+    await run('refresh', '2027-01-05T01:01:00Z')
+    assert.equal((await orderBy('#27813')).stage, 'done')
+  })
+
+  // ── No false courier cases ───────────────────────────────────────────────────────────────
+  await step('courier cases wait for the first courier read (the 18 Dec flood), then open', async () => {
+    // Labelled 20 Dec, Shopify fulfilled; J&T has no scans yet.
+    shopifyOrders.push(node(27817, { updatedAt: '2027-01-05T01:30:00Z', displayFulfillmentStatus: 'FULFILLED', fulfillments: [{ createdAt: '2026-12-20T01:00:00Z', status: 'SUCCESS', trackingInfo: [] }] }))
+    asRef['27817'] = '27803'
+    overrides['27817'] = { trackingNo: '630000000017', stockOutDate: '2026-12-20T00:00:00.000Z', deliveredDate: null }
+    trackingHtml['630000000017'] = fx('tracking-none.html')
+    await run('refresh', '2027-01-05T01:35:00Z')
+    const o = await orderBy('#27817')
+    assert.equal(o.tracking_no, '630000000017')
+    const marker = async () => (await db.from('order_tracking_events').select('raw_label, source').eq('order_tracking_id', o.id).eq('raw_label', COURIER_READ_MARKER)).data ?? []
+    assert.equal((await marker()).length, 1, 'the empty J&T page was read: marker saved')
+    assert.deepEqual(await openCaseTypes('#27817'), ['late_delivery', 'not_picked_up'], 'read, no scans: real cases')
+    // The same order before any courier read: take the marker away, close its cases, keep it from
+    // being read again → recompute opens nothing.
+    await db.from('order_tracking_events').delete().eq('order_tracking_id', o.id).eq('source', 'courier')
+    const { data: cs } = await db.from('cases').select('id').eq('order_name', '#27817')
+    const ids = ((cs ?? []) as { id: string }[]).map((c) => c.id)
+    await db.from('case_events').delete().in('case_id', ids)
+    await db.from('cases').delete().in('id', ids)
+    await db.from('order_tracking').update({ flexship_read_at: '2027-01-05T01:59:00Z' }).eq('id', o.id)
+    await run('refresh', '2027-01-05T02:00:00Z')
+    assert.deepEqual(await openCaseTypes('#27817'), [], 'never read by the courier page: no courier case')
+    // Read again: the marker comes back, the cases open.
+    await db.from('order_tracking').update({ flexship_read_at: '2026-12-01T00:00:00Z' }).eq('id', o.id)
+    await run('refresh', '2027-01-05T02:05:00Z')
+    assert.equal((await marker()).length, 1)
+    assert.deepEqual(await openCaseTypes('#27817'), ['late_delivery', 'not_picked_up'])
+    // Every open case says where it is stuck, since when, and who to chase.
+    const { data: open } = await db.from('cases').select('order_name, type, summary').in('status', ['open', 'acknowledged']).eq('source', 'tracker')
+    const rows = (open ?? []) as { order_name: string; type: string; summary: string }[]
+    assert.ok(rows.length >= 3)
+    for (const c of rows) assert.match(c.summary, / · Stuck at: .+ · Chase: (Flexship|Courier|Office)$/, `${c.order_name} ${c.type}: ${c.summary}`)
+    const np = rows.find((c) => c.order_name === '#27817' && c.type === 'not_picked_up')!
+    assert.match(np.summary, /Stuck at: Courier \(not picked up\) since 20 Dec, 8am \(stuck 16 d 2 h\) · Chase: Courier$/)
+  })
+
+  // ── Flexship link down ───────────────────────────────────────────────────────────────────
+  await step('Flexship link down: one alert per 6 h, then a recovery alert', async () => {
+    const { data: lc } = await db.from('cases').select('id, order_name, summary, status').eq('type', 'flexship_link_down')
+    const link = ((lc ?? []) as { id: string; order_name: string; summary: string; status: string }[])
+    assert.equal(link.length, 1, 'one link-down case, ever open at once')
+    assert.equal(link[0].order_name, '#27811', 'on the oldest missing order')
+    assert.match(link[0].summary, /^Flexship has stopped pulling Shopify orders since .+; 1 order missing: #27811 · Stuck at: Shopify → Flexship .+ · Chase: Flexship$/)
+    const alerts = () => count('case_events', (q) => (q as never as { eq: (a: string, b: string) => { eq: (a: string, b: string) => unknown } }).eq('case_id', link[0].id).eq('kind', 'alert_sent'))
+    const a0 = await alerts()
+    await run('refresh', '2027-01-05T02:10:00Z')
+    await run('refresh', '2027-01-05T03:00:00Z')
+    assert.equal(await alerts(), a0, 'no new alert inside 6 h')
+    // Flexship pulls #27811 now: the case closes with a recovery alert.
+    asRef['27811'] = '27801'
+    const notes = await count('notifications')
+    const s = await run('refresh', '2027-01-05T03:30:00Z')
+    assert.equal(s.link?.down, false)
+    assert.equal(s.link?.recovered, true)
+    const { data: after } = await db.from('cases').select('status, resolved_by').eq('id', link[0].id).single()
+    assert.deepEqual(after, { status: 'auto_resolved', resolved_by: 'system' })
+    const { data: rec } = await db.from('notifications').select('title').eq('title', 'Flexship link recovered')
+    assert.equal((rec ?? []).length, 2, 'admin + ops')
+    assert.ok((await count('notifications')) >= notes + 2)
+    assert.equal((await orderBy('#27811')).flexship_status, 'Pending')
+  })
+
+  // ── Chase Flexship ───────────────────────────────────────────────────────────────────────
+  const waCalls: { to: string; text: string }[] = []
+  let waAnswer: { ok: boolean; waMessageId?: string; errorMessage?: string } = { ok: true, waMessageId: 'wamid.test' }
+  const sendWa = async (to: string, text: string) => { waCalls.push({ to, text }); return waAnswer }
+  const chaseRows = async () => ((await db.from('order_flexship_chases').select('*').order('created_at')).data ?? []) as { id: string; kind: string; status: string; sent_to: string; message: string; order_names: string[]; error: string | null; created_at: string }[]
+  const chaseNotes = async (like: string) => ((await db.from('notifications').select('title').like('title', like)).data ?? []).length
+  const flexshipWa = async () => count('wa_messages', (q) => (q as never as { eq: (a: string, b: string) => unknown }).eq('conversation_key', '601132559998'))
+  const paidAt = (n: number, iso: string) => node(n, { createdAt: iso, processedAt: iso, updatedAt: iso, transactions: [{ kind: 'SALE', status: 'SUCCESS', processedAt: iso }] })
+
+  await step('chase (TEST MODE, send=false): every due order in ONE draft, nothing sent', async () => {
+    await db.from('settings').upsert({ key: 'order_chase_enabled', value: 'true' }, { onConflict: 'key' })
+    const s = await run('sync', '2027-01-05T02:00:00Z', { sendWa }) // Tue 10:00 MYT
+    const due = (await loadChaseData(db)).items
+    assert.ok(due.length >= 2, `due: ${due.map((i) => i.orderName).join()}`)
+    assert.ok(due.every((i) => !['Courier', 'Office'].some((w) => i.stuckAt.startsWith(w))), 'only Flexship stuck points')
+    assert.ok(!due.some((i) => i.orderName === '#27817'), 'a courier case is not chased with Flexship')
+    assert.equal(s.chase?.send, false)
+    assert.equal(s.chase?.chased, due.length)
+    const rows = await chaseRows()
+    assert.equal(rows.length, 1, 'ONE message')
+    assert.equal(rows[0].kind, 'chase')
+    assert.equal(rows[0].status, 'draft')
+    assert.equal(rows[0].sent_to, '+60 11-3255 9998')
+    assert.deepEqual([...rows[0].order_names].sort(), due.map((i) => i.orderName).sort())
+    for (const i of due) assert.ok(rows[0].message.includes(`${i.orderName} · `), i.orderName)
+    assert.match(rows[0].message, /^Hi Flexship team, hope all is well!/)
+    assert.equal(waCalls.length, 0, 'send=false: WhatsApp never called')
+    assert.equal(await flexshipWa(), 0, 'no WhatsApp message logged')
+    assert.equal(await chaseNotes(`Flexship chase ready (${due.length} orders)`), 2, 'in-app alert to admin + ops')
+    // History on each order's case.
+    const { data: ev } = await db.from('case_events').select('case_id, body').like('body', 'Flexship chase [%')
+    assert.equal((ev ?? []).length, due.length)
+    for (const e of (ev ?? []) as { body: string }[]) assert.match(e.body, new RegExp(`^Flexship chase \\[.+\\] draft · ${rows[0].id}$`))
+    // The view: grouped, with the draft, the copy text and the wa.me link.
+    const v = await loadChaseView(db, new Date('2027-01-05T02:00:00Z'))
+    assert.equal(v.settings.send, false)
+    assert.equal(v.drafts[0].message, rows[0].message)
+    assert.match(v.drafts[0].waLink, /^https:\/\/wa\.me\/601132559998\?text=Hi%20Flexship/)
+    assert.ok(v.groups.flatMap((g) => g.orders).every((o) => o.state === 'chased'))
+  })
+
+  await step('chase: never twice for the same stuck point (next syncs the same day)', async () => {
+    for (const t of ['2027-01-05T02:30:00Z', '2027-01-05T05:00:00Z', '2027-01-05T10:30:00Z']) {
+      const s = await run('sync', t, { sendWa })
+      assert.equal(s.chase?.chased, 0, t)
+      assert.equal(s.chase?.reminded, 0, t)
+    }
+    assert.equal((await chaseRows()).length, 1)
+    assert.equal(waCalls.length, 0)
+  })
+
+  await step('chase: an order due at 22:00 waits, then goes in the 09:00 message with "Still waiting on"', async () => {
+    // Paid Mon 4 Jan 22:00 MYT, not in Flexship: due Tue 22:00 MYT.
+    shopifyOrders.push(paidAt(27820, '2027-01-04T14:00:00Z'))
+    const s22 = await run('sync', '2027-01-05T14:30:00Z', { sendWa }) // Tue 22:30 MYT
+    assert.ok((await openCaseTypes('#27820')).length >= 1, 'its case is open')
+    assert.equal(s22.chase?.inHours, false)
+    assert.equal(s22.chase?.chased, 0)
+    assert.ok((s22.chase?.waiting ?? 0) >= 1)
+    assert.equal((await chaseRows()).length, 1, 'nothing at 22:30')
+    const s08 = await run('sync', '2027-01-06T00:30:00Z', { sendWa }) // Wed 08:30
+    assert.equal(s08.chase?.chased, 0)
+    const s09 = await run('sync', '2027-01-06T01:00:00Z', { sendWa }) // Wed 09:00
+    assert.equal(s09.chase?.chased, 1)
+    assert.ok((s09.chase?.reminded ?? 0) >= 2, 'yesterday\'s orders: still waiting')
+    const rows = await chaseRows()
+    assert.equal(rows.length, 2, 'ONE new message')
+    assert.ok(rows[1].order_names.includes('#27820'))
+    assert.match(rows[1].message, /\*Still waiting on:\*/)
+    assert.match(rows[1].message, /chased 1 time/)
+    assert.ok(rows[1].message.indexOf('#27820') < rows[1].message.indexOf('Still waiting on'), 'new order in the groups, above the reminders')
+    assert.equal(waCalls.length, 0)
+  })
+
+  await step('chase: still stuck 24 h after the first chase → raised to the team (test mode too), once', async () => {
+    const s = await run('sync', '2027-01-06T02:00:00Z', { sendWa }) // first chase was Tue 02:00Z
+    const first = (await chaseRows())[0].order_names
+    assert.equal(s.chase?.raised, first.length)
+    assert.equal(await chaseNotes(`Flexship not resolving (${first.length} orders)`), 2)
+    const { data: ev } = await db.from('case_events').select('body').like('body', 'Flexship not resolving [%')
+    assert.equal((ev ?? []).length, first.length)
+    const s2 = await run('sync', '2027-01-06T02:30:00Z', { sendWa })
+    assert.equal(s2.chase?.raised, 0, 'once')
+    const nr = await loadNotResolving(db)
+    assert.deepEqual(nr.map((x) => x.orderName).sort(), [...first].sort(), 'for the 9 am digest')
+    assert.ok(nr.every((x) => x.times >= 2), 'chase + reminder')
+    const v = await loadChaseView(db, new Date('2027-01-06T02:30:00Z'))
+    assert.ok(v.groups.flatMap((g) => g.orders).some((o) => o.state === 'raised to team'))
+    assert.equal(waCalls.length, 0)
+  })
+
+  await step('chase SENDING (send=true): sent on WhatsApp, one follow-up after 2 working hours', async () => {
+    await db.from('settings').upsert({ key: 'order_chase_send', value: 'true' }, { onConflict: 'key' })
+    shopifyOrders.push(paidAt(27821, '2027-01-05T03:00:00Z')) // due Wed 11:00 MYT
+    const s = await run('sync', '2027-01-06T03:05:00Z', { sendWa }) // 11:05 MYT: its case is open (late)
+    assert.equal(s.chase?.chased, 1)
+    assert.equal(waCalls.length, 1, 'one WhatsApp')
+    assert.equal(waCalls[0].to, '601132559998')
+    assert.match(waCalls[0].text, /#27821 · /)
+    const last = (await chaseRows()).at(-1)!
+    assert.equal(last.status, 'sent')
+    assert.equal(await flexshipWa(), 1, 'logged in wa_messages')
+    // 2 working hours: not at 13:04, once at 13:05, never again.
+    assert.equal((await run('sync', '2027-01-06T05:04:00Z', { sendWa })).chase?.followedUp, 0)
+    assert.equal((await run('sync', '2027-01-06T05:05:00Z', { sendWa })).chase?.followedUp, 1)
+    assert.equal(waCalls.length, 2)
+    assert.match(waCalls[1].text, /^Hi again! Following up on these — any update\?/)
+    assert.match(waCalls[1].text, /#27821/)
+    assert.equal((await chaseRows()).at(-1)!.kind, 'follow_up')
+    assert.equal((await run('sync', '2027-01-06T06:00:00Z', { sendWa })).chase?.followedUp, 0, 'ONE follow-up')
+    assert.equal(waCalls.length, 2)
+  })
+
+  await step('chase: a reply from Flexship\'s number stops the follow-up', async () => {
+    shopifyOrders.push(paidAt(27822, '2027-01-05T06:30:00Z')) // due Wed 14:30 MYT
+    await run('sync', '2027-01-06T06:35:00Z', { sendWa })
+    assert.equal(waCalls.length, 3)
+    await db.from('wa_messages').insert({ phone: '601132559998', direction: 'inbound', conversation_key: '601132559998', message_type: 'text', body: 'Checking now', status: 'received', created_at: '2027-01-06T07:00:00Z' })
+    const s = await run('sync', '2027-01-06T08:30:00Z', { sendWa }) // 16:30 MYT, 2 h on
+    assert.equal(s.chase?.followedUp, 0)
+    assert.equal(waCalls.length, 3)
+    const sent = (await chaseRows()).filter((r) => r.status === 'sent' && r.created_at < '2027-01-06T07:00:00Z')
+    const { data: replied } = await db.from('order_flexship_chases').select('replied_at').in('id', sent.map((r) => r.id))
+    assert.ok(((replied ?? []) as { replied_at: string | null }[]).every((r) => r.replied_at), 'replied_at set')
+  })
+
+  await step('chase: a failed send keeps the draft, alerts the team, and is never retried in a loop', async () => {
+    waAnswer = { ok: false, errorMessage: 'Re-engagement message: outside the 24 h window' }
+    shopifyOrders.push(paidAt(27823, '2027-01-05T09:00:00Z')) // due Wed 17:00 MYT
+    const s = await run('sync', '2027-01-06T09:05:00Z', { sendWa })
+    assert.equal(s.chase?.failed, 1)
+    assert.equal(waCalls.length, 4)
+    const last = (await chaseRows()).at(-1)!
+    assert.equal(last.status, 'failed')
+    assert.match(last.error ?? '', /24 h window/)
+    assert.match(last.message, /#27823/, 'the text is kept to send by hand')
+    assert.equal(await chaseNotes('Flexship chase NOT sent (1 order)'), 2)
+    for (const t of ['2027-01-06T09:30:00Z', '2027-01-06T10:00:00Z']) await run('sync', t, { sendWa })
+    assert.equal(waCalls.length, 4, 'not retried')
+    const v = await loadChaseView(db, new Date('2027-01-06T10:00:00Z'))
+    assert.ok(v.drafts.some((d) => d.status === 'failed' && d.message.includes('#27823')), 'shown with Copy / Open in WhatsApp')
+    // Back to the defaults for anything after.
+    waAnswer = { ok: true, waMessageId: 'wamid.test' }
+    await db.from('settings').upsert([{ key: 'order_chase_send', value: 'false' }, { key: 'order_chase_enabled', value: 'false' }], { onConflict: 'key' })
+  })
+
+  await step('order_flexship_chases: service role only (RLS)', async () => {
+    const { data, error } = await anon.from('order_flexship_chases').select('id')
+    assert.ok(error || (data ?? []).length === 0, 'anon reads nothing')
+    const { error: insErr } = await anon.from('order_flexship_chases').insert({ kind: 'chase', status: 'draft', sent_to: 'x', message: 'x', order_names: [] })
+    assert.ok(insErr, 'anon cannot write')
   })
 
   console.log(`order tracker database tests: ${passed} passed`)
