@@ -10,6 +10,7 @@ export const TARGET_KEYS = {
   deliveryDaysPeninsula: 'order_delivery_days_peninsula',
   deliveryDaysEast: 'order_delivery_days_east',
   checkinDays: 'order_checkin_days',
+  checkinWindowDays: 'order_checkin_window_days',
   dispatchBatches: 'dispatch_batches',
 } as const
 
@@ -22,6 +23,7 @@ export const DEFAULT_TARGETS: Targets = {
   deliveryDaysPeninsula: 4,
   deliveryDaysEast: 10,
   checkinDays: 3,
+  checkinWindowDays: 7,
   dispatchBatches: ['14:00', '18:00'],
 }
 
@@ -33,6 +35,17 @@ export const TARGET_BOUNDS: Record<Exclude<keyof Targets, 'dispatchBatches'>, [n
   deliveryDaysPeninsula: [1, 60],
   deliveryDaysEast: [1, 60],
   checkinDays: [1, 60],
+  checkinWindowDays: [1, 30],
+}
+
+/**
+ * The value a target key has when there is no settings row (its default), as stored text. A save
+ * compares against this, so an untouched target with no row is not written or logged as a change.
+ */
+export function defaultSettingValue(key: string): string | null {
+  if (key === TARGET_KEYS.dispatchBatches) return DEFAULT_TARGETS.dispatchBatches.join(',')
+  const k = (Object.keys(TARGET_BOUNDS) as (keyof typeof TARGET_BOUNDS)[]).find((x) => TARGET_KEYS[x] === key)
+  return k ? String(DEFAULT_TARGETS[k]) : null
 }
 
 export function targetsFromSettings(rows: { key: string; value: string | null }[]): Targets {
@@ -50,6 +63,7 @@ export function targetsFromSettings(rows: { key: string; value: string | null }[
     deliveryDaysPeninsula: num('deliveryDaysPeninsula'),
     deliveryDaysEast: num('deliveryDaysEast'),
     checkinDays: num('checkinDays'),
+    checkinWindowDays: num('checkinWindowDays'),
     dispatchBatches: batches.length ? batches : DEFAULT_TARGETS.dispatchBatches,
   }
 }

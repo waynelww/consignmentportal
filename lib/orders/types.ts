@@ -144,6 +144,8 @@ export interface Targets {
   deliveryDaysPeninsula: number
   deliveryDaysEast: number
   checkinDays: number
+  /** A check-in is only due for an order delivered within this many days; older deliveries go straight to done. */
+  checkinWindowDays: number
   /** "HH:MM" MYT, sorted. */
   dispatchBatches: string[]
 }

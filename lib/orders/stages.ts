@@ -70,6 +70,7 @@ export function computeStage(o: StageFacts, now: Date, t: Targets): Stage {
   if (o.shopify_cancelled) return 'cancelled'
   if (o.delivered_at) {
     if (o.checked_in_at) return 'done'
+    if (checkinSkipped(o, now, t)) return 'done'
     return now.getTime() >= checkinDue(o, t)!.getTime() ? 'check_in_due' : 'delivered'
   }
   if (o.out_for_delivery_at) return 'out_for_delivery'
@@ -107,6 +108,16 @@ export function deliveryDue(o: StageFacts, t: Targets): Date | null {
   const paid = paidOf(o)
   if (!paid) return null
   return endOfMytDayPlus(paid, o.region === 'east' ? t.deliveryDaysEast : t.deliveryDaysPeninsula)
+}
+
+/**
+ * Check-in skipped: delivered more than checkinWindowDays ago and never checked in. A check-in on
+ * an old delivery makes no sense (e.g. a delivery first read weeks later), so the order goes
+ * straight to done: no check-in, no case, no alert.
+ */
+export function checkinSkipped(o: Pick<StageFacts, 'delivered_at' | 'checked_in_at'>, now: Date, t: Targets): boolean {
+  if (!o.delivered_at || o.checked_in_at) return false
+  return now.getTime() - ms(o.delivered_at) > t.checkinWindowDays * 86400_000
 }
 
 export function checkinDue(o: StageFacts, t: Targets): Date | null {

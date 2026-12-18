@@ -151,12 +151,13 @@ const TARGET_FIELDS: { key: Exclude<keyof Targets, 'dispatchBatches'>; label: st
   { key: 'deliveryDaysPeninsula', label: 'Delivered within (Peninsula)', unit: 'days of payment' },
   { key: 'deliveryDaysEast', label: 'Delivered within (Sabah, Sarawak, Labuan)', unit: 'days of payment' },
   { key: 'checkinDays', label: 'Check-in due', unit: 'days after delivery' },
+  { key: 'checkinWindowDays', label: 'Check-in only if delivered within', unit: 'days (older deliveries skip the check-in)' },
 ]
 
 const KEY_LABELS: Record<string, string> = {
   order_label_hours: 'Label hours', order_pickup_hours: 'Pickup hours', order_scan_gap_hours: 'Scan gap hours',
   order_delivery_days_peninsula: 'Delivery days (Peninsula)', order_delivery_days_east: 'Delivery days (East)',
-  order_checkin_days: 'Check-in days', dispatch_batches: 'Dispatch batches', order_tracker_emails: 'Team emails',
+  order_checkin_days: 'Check-in days', order_checkin_window_days: 'Check-in window days', dispatch_batches: 'Dispatch batches', order_tracker_emails: 'Team emails',
 }
 
 function TargetsDialog({ data, onClose, onSaved }: { data: Data; onClose: () => void; onSaved: () => void }) {

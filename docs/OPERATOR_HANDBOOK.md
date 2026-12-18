@@ -660,6 +660,13 @@ emails and WhatsApp to Flexship are later steps.
 - **Stages:** `placed_paid → in_flexship → label → picked_up → in_transit →
   out_for_delivery → delivered → check_in_due → done`, plus `refused` and
   `cancelled`. The rules are in `lib/orders/stages.ts` (pure, no clock).
+- **Check-in only for recent deliveries** (since 18 Dec 2026). An order delivered
+  more than `order_checkin_window_days` (7) ago and never checked in goes straight
+  to `done`: no check-in, no case, no alert, and any open case on it auto-resolves.
+  An old delivery read for the first time (e.g. delivered 17–27 Nov, first read in
+  Dec) never shows as `check_in_due`. The team line says "Delivered on <date>. No
+  check-in (delivered more than 7 days ago)." An order still waiting for its
+  check-in when the window ends also moves to `done` the same way.
 - **Targets** live in `settings` and can be edited (and are logged) in the
   Targets panel:
 
@@ -671,6 +678,7 @@ emails and WhatsApp to Flexship are later steps.
   | `order_delivery_days_peninsula` | 4 | Delivered within 4 days of payment (Peninsula). |
   | `order_delivery_days_east` | 10 | Delivered within 10 days (Sabah, Sarawak, Labuan). |
   | `order_checkin_days` | 3 | Check-in due 3 days after delivery. |
+  | `order_checkin_window_days` | 7 | A check-in is only due for an order delivered within the last 7 days (1–30). No settings row is needed: the default applies. |
   | `dispatch_batches` | `14:00,18:00` | J&T collection times (MYT), never on Sunday. |
   | `order_tracker_emails` | (empty) | Who gets the daily digest and weekly report. |
 
