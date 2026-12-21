@@ -799,15 +799,40 @@ emails and WhatsApp to Flexship are later steps.
     hours only (Mon–Sat, `order_chase_hours` 09:00–19:00 MYT). Every order due
     in the same sync goes into ONE message. Orders due outside working hours
     wait and go together in the first sync of the next working day.
-  - **Message:** plain English, a short friendly opener, orders grouped by
-    stuck_at, oldest first, one ask per group ("Not packed yet — can you check
-    why?", "Shopify not updated — please re-push tracking", "Not in Flexship —
-    please pull these from Shopify", "Packed but not handed to the courier —
-    when will they be picked up?"). Each line: Shopify order no, Delivery Order
-    ID, tracking no, Flexship status, SKUs, since + how long. Split into
-    numbered parts "(1/2)" past 3,800 characters.
+  - **Message (Aisyah's group format, 21 Dec 2026):** the words live in
+    `lib/orders/flexship-message.ts` (pure; the order page uses it too). It opens
+    with the 3 tags `FLEXSHIP_TAGS` ("@Roy (Fulfilment Centre) @~R'z
+    @~ateneykin98"; plain text, WhatsApp won't make them real tags) + "hi, " +
+    the first group's ask. Orders grouped by stuck_at, oldest first, one ask per
+    group (each later group's ask on its own line):
+    - Shopify → Flexship: "these orders didn't come into Flexship, can help
+      create them today?"
+    - Not packed: "these are still not packed, can check and arrange to ship
+      today?"
+    - Insufficient Stock (not packed with `flexship_stock_issue` or status
+      Insufficient Stock; its own group right after "not packed"; same stuck_at
+      for the history): "these show insufficient stock, can check the stock and
+      arrange to ship today?"
+    - Packed, not handed over: "these are packed but not picked up yet, can
+      make sure they go out in the next pickup?"
+    - Tracking not updated: "these are shipped but Shopify still shows no
+      tracking, can re-push the tracking?"
+
+    One block per order, a blank line between blocks:
+    `*#28119* (Shopify)` / `What's needed: ship today` / `SKU: KB-8B ×1, C26 ×2`
+    (Flexship's Seller SKUs if read, else Shopify's; no line if neither) /
+    `DO: <id> · Tracking: <no, if any> · Status: <Flexship status> · Stuck since
+    <day, time>`. Orders NOT in Flexship (no Delivery Order and no Flexship
+    status) also get `Name:`, `Phone:` and `Address:` (one line) before the DO
+    line, read live from Shopify when the message is built (`fetchShopifyShipTo`
+    in `lib/orders/shopify.ts`, read-only, never stored; "–" if the read fails,
+    which is logged as `summary.chase.shipToError` and never stops the chase).
+    Ends "Thank you! 🙏". Split into numbered parts "(1/2)" past 3,800
+    characters; a block is never cut in two. Drafts saved before 21 Dec keep
+    their old text.
   - **Never twice for the same stuck_at.** Exceptions: the one follow-up, and a
-    once-a-day "Still waiting on: … · chased N times" section in the day's first
+    once-a-day "Still waiting on these, any update?" section (same blocks, the
+    DO line ending "· Chased N times") in the day's first
     message for orders chased on an earlier day and still stuck.
   - **Test mode (default):** `order_chase_send` = `false`: NOTHING is sent. Each
     message is saved as a draft, shown in Orders → "Chase Flexship" with Copy
@@ -828,7 +853,7 @@ emails and WhatsApp to Flexship are later steps.
   - **Follow-up (Wayne):** sending on, and no reply from Flexship's number
     (inbound `wa_messages` with that conversation_key, read from
     `/api/wa/webhook`) within 2 working hours of a chase: ONE follow-up
-    "Following up on these — any update?" listing the orders still stuck. In
+    tags + "hi, any update on these?" + the same order blocks for the orders still stuck. In
     test mode the draft shows "follow-up due at <time>". A reply sets
     `replied_at` on the sent chases before it.
   - **Still stuck → team:** an order chased AND followed up (or replied to, or
@@ -873,6 +898,27 @@ emails and WhatsApp to Flexship are later steps.
   - **Not logged.** `order_tracking_events` only allows source
     `shopify|flexship|courier` and has no `note` kind, so opening WhatsApp is not
     recorded (no migration was added for it).
+- **Message Flexship** (order page, under Message customer, 21 Dec 2026). The
+  order API adds `flexship` from `loadFlexshipCard` in `lib/orders/chase.ts`.
+  - Shown when the order is stuck at Flexship: an open Flexship-chase case, or
+    the order's own stuck point is a Flexship one, even before the 24 h chase
+    time. Hidden for delivered / check-in due / done / cancelled orders, orders
+    sent by hand, and orders Shopify shows fulfilled with no Delivery Order.
+  - An editable preview of this ONE order's message, `flexshipOrderMessage()`
+    (tags + ask + the same block as the chase + "Thank you! 🙏"). Name / Phone /
+    Address are read live from Shopify (read-only) for orders not in Flexship; if
+    that read fails the card says so and shows "–".
+  - **Copy message** (for the Flexship group: paste it there) and **Open in
+    WhatsApp** (wa.me to `order_chase_whatsapp` with the edited text, new tab).
+    Nothing is sent from XCMS, nothing is written (no chase row, no case event),
+    and the automatic chase is unchanged (`order_chase_send` as it is).
+  - A small grey line under the buttons, `chaseStatusLine()` from the existing
+    chase history of this order's stuck point (case_events "Flexship chase /
+    reminder" rows; superseded messages never count): "Already chased N
+    time(s), last <day time>" once chased (drafts count, as in the Chase
+    Flexship view), else "Chase due <day time>" = placed + `order_chase_after_hours`
+    moved into chase hours (Mon–Sat, `order_chase_hours`), or the next chase
+    time when that is already past. Read only, no migration, nothing logged.
 - **For the CS AI (later steps):**
   - `getOrderStatus` in `lib/orders/status.ts` looks an order up by order no,
     phone or email. It returns the stage, the dates, the open cases, and a

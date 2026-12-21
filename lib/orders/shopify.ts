@@ -2,6 +2,7 @@
 // watermark); nothing is ever written to Shopify.
 import { shopifyGraphQL } from '@/lib/shopify/gang-perk'
 import { normalizePhone } from '@/lib/gang/phone'
+import { fmtShipAddress, fmtShipPhone, type ShipTo } from './flexship-message'
 import { regionForState } from './stages'
 import type { EventKind, Region } from './types'
 
@@ -193,4 +194,52 @@ export const fetchShopifySkus: FetchShopifySkus = async (ids) => {
   const data = await shopifyGraphQL<{ nodes: ({ id: string; lineItems?: { edges: { node: ShopifyLineItem }[] } } | null)[] }>(ORDER_SKUS_QUERY, { ids })
   for (const n of data.nodes ?? []) if (n?.id) out.set(n.id, fmtShopifySkus(n.lineItems?.edges.map((e) => e.node)))
   return out
+}
+
+/**
+ * Ship-to details for orders not in Flexship (by Shopify gid), read live for the Flexship chase
+ * and the order page's "Message Flexship" card. READ-ONLY; nothing is stored.
+ */
+export type FetchShipTo = (ids: string[]) => Promise<Map<string, ShipTo>>
+
+const ORDER_SHIP_TO_QUERY = `
+  query OrderTrackerShipTo($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on Order {
+        id phone
+        customer { displayName phone }
+        shippingAddress { name phone address1 address2 zip city province country }
+      }
+    }
+  }
+`
+
+interface ShipToNode {
+  id: string
+  phone: string | null
+  customer: { displayName: string | null; phone: string | null } | null
+  shippingAddress: { name: string | null; phone: string | null; address1: string | null; address2: string | null; zip: string | null; city: string | null; province: string | null; country: string | null } | null
+}
+
+/** Shopify's order node → the three lines Flexship needs. */
+export function shipToFromNode(n: ShipToNode): ShipTo {
+  const a = n.shippingAddress
+  return {
+    name: a?.name?.trim() || n.customer?.displayName?.trim() || null,
+    phone: fmtShipPhone(a?.phone || n.phone || n.customer?.phone),
+    address: fmtShipAddress(a),
+  }
+}
+
+export const fetchShopifyShipTo: FetchShipTo = async (ids) => {
+  const out = new Map<string, ShipTo>()
+  for (let i = 0; i < ids.length; i += 50) {
+    const data = await shopifyGraphQL<{ nodes: (ShipToNode | null)[] }>(ORDER_SHIP_TO_QUERY, { ids: ids.slice(i, i + 50) }, { signal: AbortSignal.timeout(10_000) })
+    for (const n of data.nodes ?? []) if (n?.id) out.set(n.id, shipToFromNode(n))
+  }
+  return out
+}
+
+export function shopifyConfigured(): boolean {
+  return !!(process.env.SHOPIFY_STORE_DOMAIN && process.env.SHOPIFY_ADMIN_TOKEN)
 }

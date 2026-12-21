@@ -1,0 +1,196 @@
+// The words of a Flexship chase, in Aisyah's group format (docs/OPERATOR_HANDBOOK.md, "Order
+// tracker" → "Flexship chase"). Pure: no database, no network, so the order page's "Message
+// Flexship" card (a client component) builds its text with the same code as the 30-min chase.
+//
+//   @Roy (Fulfilment Centre) @~R'z @~ateneykin98 hi, these are still not packed, can check and arrange to ship today?
+//
+//   *#28119* (Shopify)
+//   What's needed: ship today
+//   SKU: KB-8B ×1, C26 ×2
+//   DO: 123456 · Status: Pending · Stuck since 19 Dec, 2pm
+//
+//   Thank you! 🙏
+//
+// Orders not in Flexship (no Delivery Order) also carry Name, Phone and Address, read live from
+// Shopify when the message is built (Flexship needs them to create the order).
+import { normalizePhone } from '@/lib/gang/phone'
+import { isProductNotFound } from './stages'
+import { fmtDayTime } from './time'
+import type { StuckAt } from './types'
+
+/** The Flexship people tagged at the start of every message (plain text; WhatsApp does not turn them into real tags). */
+export const FLEXSHIP_TAGS = "@Roy (Fulfilment Centre) @~R'z @~ateneykin98"
+
+/** WhatsApp text limit is 4096; keep room for the "(1/2)" label. */
+export const MESSAGE_LIMIT = 3800
+
+export const CLOSER = 'Thank you! 🙏'
+
+/** Ship-to details for an order not in Flexship (read live from Shopify, never stored). */
+export interface ShipTo {
+  name: string | null
+  phone: string | null
+  /** One line: street, area, postcode city, state. */
+  address: string | null
+}
+
+export interface ChaseItem {
+  orderId: string
+  orderName: string
+  /** The case the history is written on. */
+  caseId: string
+  caseNo: string
+  stuckAt: StuckAt
+  since: string | null
+  placedAt: string
+  deliveryOrderId: string | null
+  trackingNo: string | null
+  flexshipStatus: string | null
+  refusedReason: string | null
+  skus: string | null
+  /** The order's Shopify SKUs (named when Flexship refused it with "Product not found"). */
+  shopifySkus?: string | null
+  /** Flexship says Insufficient Stock (flexship_stock_issue): asked about separately. */
+  stockIssue?: boolean
+  /** The Shopify order id, to read the ship-to for orders not in Flexship. */
+  shopifyOrderId?: string | null
+  /** Filled in just before the message is built, only for orders not in Flexship (needsShipTo). */
+  shipTo?: ShipTo | null
+}
+
+export interface FlexshipAsk {
+  stuckAt: StuckAt
+  /** The ask, after "hi, " (one per group). */
+  ask: string
+  /** "What's needed" in a few words. */
+  need: string
+}
+
+/** The Flexship stuck points, in the order the message lists them, with the ask for each. */
+export const FLEXSHIP_ASKS: FlexshipAsk[] = [
+  { stuckAt: 'Shopify → Flexship', ask: "these orders didn't come into Flexship, can help create them today?", need: 'create order' },
+  { stuckAt: 'Flexship (not packed)', ask: 'these are still not packed, can check and arrange to ship today?', need: 'ship today' },
+  { stuckAt: 'Flexship (packed, not handed to courier)', ask: 'these are packed but not picked up yet, can make sure they go out in the next pickup?', need: 'go out in the next pickup' },
+  { stuckAt: 'Flexship → Shopify (tracking not updated)', ask: 'these are shipped but Shopify still shows no tracking, can re-push the tracking?', need: 're-push tracking' },
+]
+
+/** Not packed because Flexship says Insufficient Stock: its own ask, right after "not packed". */
+export const STOCK_ASK: FlexshipAsk = {
+  stuckAt: 'Flexship (not packed)',
+  ask: 'these show insufficient stock, can check the stock and arrange to ship today?',
+  need: 'check stock, ship today',
+}
+
+const isStock = (i: ChaseItem) => i.stuckAt === 'Flexship (not packed)' && (!!i.stockIssue || i.flexshipStatus === 'Insufficient Stock')
+
+/** The message's sections, in order: each stuck point, with Insufficient Stock after "not packed". */
+const SECTIONS: { ask: FlexshipAsk; has: (i: ChaseItem) => boolean }[] = [
+  ...FLEXSHIP_ASKS.flatMap((a) => a.stuckAt === 'Flexship (not packed)'
+    ? [{ ask: a, has: (i: ChaseItem) => i.stuckAt === a.stuckAt && !isStock(i) }, { ask: STOCK_ASK, has: isStock }]
+    : [{ ask: a, has: (i: ChaseItem) => i.stuckAt === a.stuckAt }]),
+]
+
+/** The ask that fits this order. */
+export function askFor(item: ChaseItem): FlexshipAsk {
+  return SECTIONS.find((s) => s.has(item))?.ask ?? FLEXSHIP_ASKS[0]
+}
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+
+/** "+60123456789" for a Shopify phone, or the text as given. */
+export function fmtShipPhone(raw: string | null | undefined): string | null {
+  const t = (raw ?? '').trim()
+  if (!t) return null
+  const n = normalizePhone(t)
+  return n ? `+${n}` : t
+}
+
+/** One address line from Shopify's parts: "12 Jalan X, Taman Y, 43000 Kajang, Selangor". */
+export function fmtShipAddress(a: { address1?: string | null; address2?: string | null; zip?: string | null; city?: string | null; province?: string | null; country?: string | null } | null | undefined): string | null {
+  if (!a) return null
+  const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim()
+  const town = [clean(a.zip), clean(a.city)].filter(Boolean).join(' ')
+  const country = clean(a.country)
+  const parts = [clean(a.address1), clean(a.address2), town, clean(a.province), /^malaysia$/i.test(country) ? '' : country].filter(Boolean)
+  return parts.length ? parts.join(', ') : null
+}
+
+/** Not in Flexship at all (no Delivery Order and no Flexship status): Flexship needs the ship-to to create it. */
+export const needsShipTo = (i: Pick<ChaseItem, 'deliveryOrderId' | 'flexshipStatus'>): boolean => !i.deliveryOrderId && !i.flexshipStatus
+
+/** One order's block: header, what's needed, SKUs, (ship-to when not in Flexship), DO · status · since. */
+export function orderBlock(item: ChaseItem, extra?: string): string {
+  const lines = [`*${item.orderName}* (Shopify)`, `What's needed: ${askFor(item).need}`]
+  const notFound = !!item.refusedReason && isProductNotFound(item.refusedReason)
+  if (item.skus) lines.push(`SKU: ${item.skus}`)
+  else if (item.shopifySkus) lines.push(`SKU: ${item.shopifySkus}${notFound ? ' (not found in Flexship)' : ''}`)
+  if (needsShipTo(item)) {
+    const st = item.shipTo
+    lines.push(`Name: ${st?.name || '–'}`, `Phone: ${st?.phone || '–'}`, `Address: ${st?.address || '–'}`)
+  }
+  const status = item.flexshipStatus ?? (item.refusedReason ? `refused (${item.refusedReason})` : 'not in Flexship')
+  const last = [`DO: ${item.deliveryOrderId ?? 'none'}`]
+  if (item.trackingNo) last.push(`Tracking: ${item.trackingNo}`)
+  last.push(`Status: ${status}`)
+  if (item.since) last.push(`Stuck since ${fmtDayTime(item.since)}`)
+  if (extra) last.push(extra)
+  lines.push(last.join(' · '))
+  return lines.join('\n')
+}
+
+const opener = (rest: string) => `${FLEXSHIP_TAGS} hi, ${rest}`
+
+/**
+ * The chase message: new orders grouped by stuck_at (oldest first, as given), then "Still
+ * waiting on". Every block is one element, so a split never cuts an order in half.
+ */
+export function chaseMessage(newDue: ChaseItem[], reminders: { item: ChaseItem; times: number }[], _now?: Date): string[] {
+  const lines: string[] = []
+  for (const { ask, has } of SECTIONS) {
+    const group = newDue.filter(has)
+    if (!group.length) continue
+    if (lines.length) lines.push('', cap(ask.ask))
+    else lines.push(opener(ask.ask))
+    for (const i of group) lines.push('', orderBlock(i))
+  }
+  if (reminders.length) {
+    const ask = 'still waiting on these, any update?'
+    if (lines.length) lines.push('', cap(ask))
+    else lines.push(opener(ask))
+    for (const { item, times } of reminders) lines.push('', orderBlock(item, `Chased ${times} time${times === 1 ? '' : 's'}`))
+  }
+  lines.push('', CLOSER)
+  return splitMessage(lines)
+}
+
+/** The one follow-up, 2 working hours after a sent chase with no reply. */
+export function followUpMessage(items: ChaseItem[], _now?: Date): string[] {
+  const lines = [opener('any update on these?')]
+  for (const i of items) lines.push('', orderBlock(i))
+  lines.push('', CLOSER)
+  return splitMessage(lines)
+}
+
+/** ONE order's message, for the order page's "Message Flexship" card (sent by a person). */
+export function flexshipOrderMessage(item: ChaseItem): string {
+  return [opener(askFor(item).ask), '', orderBlock(item), '', CLOSER].join('\n')
+}
+
+/** Split at line breaks into parts under the limit, numbered "(1/2)" when more than one. */
+export function splitMessage(lines: string[], limit = MESSAGE_LIMIT): string[] {
+  const parts: string[] = []
+  let cur = ''
+  for (const line of lines) {
+    const l = line.length > limit ? line.slice(0, limit - 1) + '…' : line
+    if (cur && cur.length + 1 + l.length > limit) { parts.push(cur); cur = l }
+    else cur = cur ? `${cur}\n${l}` : l
+  }
+  if (cur.trim()) parts.push(cur)
+  return parts.length > 1 ? parts.map((p, i) => `(${i + 1}/${parts.length})\n${p.replace(/^\n+/, '')}`) : parts
+}
+
+/** wa.me link with the text filled in (a person presses send). */
+export function waMeLink(number: string, text: string): string {
+  const digits = normalizePhone(number) ?? number.replace(/\D/g, '')
+  return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`
+}

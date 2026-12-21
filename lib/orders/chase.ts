@@ -29,12 +29,18 @@ import { normalizePhone } from '@/lib/gang/phone'
 import { notifyTeamInApp } from '@/lib/notify'
 import { sendText, waConfigured } from '@/lib/wa/client'
 import { loadOrderFacts, NO_FACTS } from './facts'
-import { caseStuckAt, fmtStuck, isProductNotFound, sentByHand } from './stages'
+import { chaseMessage, FLEXSHIP_ASKS, followUpMessage, needsShipTo, waMeLink, type ChaseItem, type ShipTo } from './flexship-message'
+import { fetchShopifyShipTo, shopifyConfigured, type FetchShipTo } from './shopify'
+import { caseStuckAt, fmtStuck, isProductNotFound, orderStuckAt, sentByHand } from './stages'
 import { DEFAULT_CHASE, loadChaseSettings, type ChaseSettings } from './targets'
 import { fmtDayTime, mytDayStart, mytDow } from './time'
 import { OPEN_CASE_STATUSES, type CaseRow, type OrderRow, type StuckAt } from './types'
 
 type Db = SupabaseClient
+
+// The message words live in ./flexship-message (pure, also used by the order page).
+export { CLOSER, FLEXSHIP_ASKS, FLEXSHIP_TAGS, MESSAGE_LIMIT, STOCK_ASK, askFor, chaseMessage, flexshipOrderMessage, followUpMessage, needsShipTo, orderBlock, splitMessage, waMeLink } from './flexship-message'
+export type { ChaseItem, ShipTo } from './flexship-message'
 
 const HOUR = 3600_000
 const MYT_MS = 8 * HOUR
@@ -44,38 +50,10 @@ const DAY_MS = 24 * HOUR
 export const FOLLOW_UP_WORKING_HOURS = 2
 /** Hours after the first chase, still stuck → raised to the team. */
 export const RAISE_AFTER_HOURS = 24
-/** WhatsApp text limit is 4096; keep room for the "(1/2)" label. */
-export const MESSAGE_LIMIT = 3800
-
-/** The Flexship stuck points, in the order the message lists them, with the ask for each. */
-export const FLEXSHIP_ASKS: { stuckAt: StuckAt; ask: string }[] = [
-  { stuckAt: 'Shopify → Flexship', ask: 'Not in Flexship — please pull these from Shopify' },
-  { stuckAt: 'Flexship (not packed)', ask: 'Not packed yet — can you check why?' },
-  { stuckAt: 'Flexship (packed, not handed to courier)', ask: 'Packed but not handed to the courier — when will they be picked up?' },
-  { stuckAt: 'Flexship → Shopify (tracking not updated)', ask: 'Shopify not updated — please re-push tracking' },
-]
 const ASK_ORDER = FLEXSHIP_ASKS.map((a) => a.stuckAt)
 
 export type ChaseKind = 'chase' | 'follow_up' | 'reminder'
 export type ChaseStatus = 'draft' | 'sent' | 'failed'
-
-export interface ChaseItem {
-  orderId: string
-  orderName: string
-  /** The case the history is written on. */
-  caseId: string
-  caseNo: string
-  stuckAt: StuckAt
-  since: string | null
-  placedAt: string
-  deliveryOrderId: string | null
-  trackingNo: string | null
-  flexshipStatus: string | null
-  refusedReason: string | null
-  skus: string | null
-  /** The order's Shopify SKUs (named when Flexship refused it with "Product not found"). */
-  shopifySkus?: string | null
-}
 
 export interface ChaseHistory {
   firstChaseAt: string
@@ -106,6 +84,8 @@ export interface ChaseSummary {
   failed: number
   /** Unsent messages marked superseded this run. */
   superseded: number
+  /** The Shopify ship-to read failed: orders not in Flexship went out without Name/Phone/Address. */
+  shipToError?: string
   error?: string
 }
 
@@ -200,6 +180,18 @@ export function readHistory(events: { order_tracking_id: string; at: string; bod
   return out
 }
 
+/**
+ * The card's small grey line, from the chase history of this order's stuck point:
+ * "Already chased 2 times, last 21 Dec, 10am" once chased (chases + reminders, superseded ones
+ * never count), else "Chase due <day time>": placed + afterHours, moved into chase hours, and
+ * never before now (same as the Chase Flexship view's due time).
+ */
+export function chaseStatusLine(h: Pick<ChaseHistory, 'times' | 'lastChaseAt'> | undefined, placedAt: string, now: Date, s: Pick<ChaseSettings, 'hoursFrom' | 'hoursTo' | 'afterHours'>): string {
+  if (h && h.times > 0) return `Already chased ${h.times} time${h.times === 1 ? '' : 's'}, last ${fmtDayTime(h.lastChaseAt)}`
+  const due = new Date(placedAt).getTime() + s.afterHours * HOUR
+  return `Chase due ${fmtDayTime(nextChaseWindow(Math.max(due, now.getTime()), s))}`
+}
+
 // ── The plan (pure) ─────────────────────────────────────────────────────────────────────────
 
 export interface ChasePlan {
@@ -242,8 +234,9 @@ export function planChase(items: ChaseItem[], history: Map<string, Map<string, C
   return plan
 }
 
-// ── The message (pure) ──────────────────────────────────────────────────────────────────────
+// ── The view's one-line summary (pure) ──────────────────────────────────────────────────────
 
+/** One line per order for the "Chase Flexship" view (the message itself uses orderBlock). */
 export function orderLine(item: ChaseItem, now: Date): string {
   const parts = [item.orderName]
   parts.push(item.deliveryOrderId ? `DO ${item.deliveryOrderId}` : 'no Delivery Order')
@@ -255,53 +248,6 @@ export function orderLine(item: ChaseItem, now: Date): string {
   }
   if (item.since) parts.push(`since ${fmtDayTime(item.since)} (stuck ${fmtStuck(now.getTime() - new Date(item.since).getTime())})`)
   return parts.join(' · ')
-}
-
-const OPENER = 'Hi Flexship team, hope all is well! Could you please help us with these orders?'
-const FOLLOW_UP_OPENER = 'Hi again! Following up on these — any update?'
-const CLOSER = 'Thank you!'
-
-/** The chase message: new orders grouped by stuck_at (oldest first), then "Still waiting on". */
-export function chaseMessage(newDue: ChaseItem[], reminders: { item: ChaseItem; times: number }[], now: Date): string[] {
-  const lines: string[] = [OPENER]
-  for (const { stuckAt, ask } of FLEXSHIP_ASKS) {
-    const group = newDue.filter((i) => i.stuckAt === stuckAt)
-    if (!group.length) continue
-    lines.push('', `*${ask}*`)
-    group.forEach((i, n) => lines.push(`${n + 1}. ${orderLine(i, now)}`))
-  }
-  if (reminders.length) {
-    lines.push('', '*Still waiting on:*')
-    for (const { item, times } of reminders) lines.push(`• ${orderLine(item, now)} · chased ${times} time${times === 1 ? '' : 's'}`)
-  }
-  lines.push('', CLOSER)
-  return splitMessage(lines)
-}
-
-export function followUpMessage(items: ChaseItem[], now: Date): string[] {
-  const lines = [FOLLOW_UP_OPENER, '']
-  items.forEach((i, n) => lines.push(`${n + 1}. ${orderLine(i, now)}`))
-  lines.push('', CLOSER)
-  return splitMessage(lines)
-}
-
-/** Split at line breaks into parts under the limit, numbered "(1/2)" when more than one. */
-export function splitMessage(lines: string[], limit = MESSAGE_LIMIT): string[] {
-  const parts: string[] = []
-  let cur = ''
-  for (const line of lines) {
-    const l = line.length > limit ? line.slice(0, limit - 1) + '…' : line
-    if (cur && cur.length + 1 + l.length > limit) { parts.push(cur); cur = l }
-    else cur = cur ? `${cur}\n${l}` : l
-  }
-  if (cur.trim()) parts.push(cur)
-  return parts.length > 1 ? parts.map((p, i) => `(${i + 1}/${parts.length})\n${p.replace(/^\n+/, '')}`) : parts
-}
-
-/** wa.me link with the text filled in (a person presses send). */
-export function waMeLink(number: string, text: string): string {
-  const digits = normalizePhone(number) ?? number.replace(/\D/g, '')
-  return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`
 }
 
 // ── Loading (DB) ────────────────────────────────────────────────────────────────────────────
@@ -353,6 +299,8 @@ export async function loadChaseData(db: Db): Promise<ChaseData> {
       refusedReason: o.flexship_refused_reason,
       skus: f.skus,
       shopifySkus: f.shopifySkus,
+      stockIssue: !!o.flexship_stock_issue,
+      shopifyOrderId: o.shopify_order_id,
     }
     out.cases.push({ item, caseType: c.type, summary: c.summary ?? '' })
     // One line per order: the first stuck point in message order.
@@ -361,8 +309,12 @@ export async function loadChaseData(db: Db): Promise<ChaseData> {
   }
   out.items = [...best.values()]
 
-  // History: every case of these orders (a resolved-then-reopened case keeps its history).
-  const orderIds = out.items.map((i) => i.orderId)
+  out.history = await loadHistory(db, out.items.map((i) => i.orderId))
+  return out
+}
+
+/** Chase history of these orders: every case of theirs (a resolved-then-reopened case keeps its history). Read only. */
+async function loadHistory(db: Db, orderIds: string[]): Promise<Map<string, Map<string, ChaseHistory>>> {
   const caseOrder = new Map<string, string>()
   for (let i = 0; i < orderIds.length; i += 200) {
     const { data } = await db.from('cases').select('id, order_tracking_id').in('order_tracking_id', orderIds.slice(i, i + 200))
@@ -375,8 +327,7 @@ export async function loadChaseData(db: Db): Promise<ChaseData> {
     for (const e of (data ?? []) as { case_id: string; at: string; body: string | null }[]) events.push({ order_tracking_id: caseOrder.get(e.case_id)!, at: e.at, body: e.body })
   }
   const { data: sup } = await db.from('order_flexship_chases').select('id').like('error', `${SUPERSEDED}%`)
-  out.history = readHistory(events, new Set(((sup ?? []) as { id: string }[]).map((r) => r.id)))
-  return out
+  return readHistory(events, new Set(((sup ?? []) as { id: string }[]).map((r) => r.id)))
 }
 
 async function lastInbound(db: Db, number: string): Promise<string | null> {
@@ -394,6 +345,25 @@ export type SendWa = (to: string, text: string) => Promise<{ ok: boolean; waMess
 export interface ChaseDeps {
   /** Default: the WhatsApp Cloud API, when it is configured. */
   sendWa?: SendWa | null
+  /** Ship-to for orders not in Flexship (read-only). Default: Shopify, when it is configured. */
+  fetchShipTo?: FetchShipTo | null
+}
+
+/**
+ * Fill in Name / Phone / Address for the orders with no Delivery Order (Flexship needs them to
+ * create the order), read live from Shopify. Returns an error text when the read failed (the
+ * message then goes without them: never blocks the chase).
+ */
+export async function fillShipTo(items: ChaseItem[], fetchShipTo: FetchShipTo | null): Promise<string | null> {
+  const need = items.filter((i) => needsShipTo(i) && i.shopifyOrderId)
+  if (!need.length || !fetchShipTo) return null
+  try {
+    const got = await fetchShipTo([...new Set(need.map((i) => i.shopifyOrderId!))])
+    for (const i of need) i.shipTo = got.get(i.shopifyOrderId!) ?? null
+    return null
+  } catch (e) {
+    return (e instanceof Error ? e.message : String(e)).slice(0, 300)
+  }
 }
 
 /**
@@ -504,6 +474,12 @@ export async function runFlexshipChase(db: Db, now: Date, deps: ChaseDeps = {}):
   }
   const plan = planChase(data.items, data.history, now, s, inbound)
   sum.waiting = plan.waiting.length
+  const fetchShipTo = deps.fetchShipTo !== undefined ? deps.fetchShipTo : shopifyConfigured() ? fetchShopifyShipTo : null
+  const shipToError = await fillShipTo([...plan.newDue, ...plan.reminders.map((r) => r.item), ...plan.followUps], fetchShipTo)
+  if (shipToError) {
+    sum.shipToError = shipToError
+    console.error('[order-tracker] Shopify ship-to read failed:', shipToError)
+  }
 
   // 1. The chase (new orders + once-a-day "Still waiting on"): ONE message.
   if (plan.newDue.length || plan.reminders.length) {
@@ -588,7 +564,7 @@ export async function loadChaseView(db: Db, now: Date): Promise<ChaseView> {
   const s = await loadChaseSettings(db)
   const data = await loadChaseData(db)
   const hh = (n: number) => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`
-  const groups: ChaseView['groups'] = FLEXSHIP_ASKS.map(({ stuckAt, ask }) => ({ stuckAt, ask, orders: [] }))
+  const groups: ChaseView['groups'] = FLEXSHIP_ASKS.map(({ stuckAt, ask }) => ({ stuckAt, ask: ask.charAt(0).toUpperCase() + ask.slice(1), orders: [] }))
   const items = [...data.items].sort((a, b) => (a.since ?? a.placedAt).localeCompare(b.since ?? b.placedAt))
   for (const i of items) {
     const g = groups.find((x) => x.stuckAt === i.stuckAt)
@@ -628,4 +604,67 @@ export async function loadNotResolving(db: Db): Promise<{ orderName: string; cas
     out.push({ orderName: i.orderName, caseNo: i.caseNo, stuckAt: i.stuckAt, times: h.times, firstChaseAt: h.firstChaseAt, followedUp: !!h.followUpAt, raisedAt: h.raisedAt })
   }
   return out.sort((a, b) => a.firstChaseAt.localeCompare(b.firstChaseAt))
+}
+
+// ── The order page's "Message Flexship" card ────────────────────────────────────────────────
+
+export interface FlexshipCard {
+  /** The order's facts for flexshipOrderMessage() (built on the page, editable). */
+  item: ChaseItem
+  /** Flexship's WhatsApp number (order_chase_whatsapp). */
+  whatsapp: string
+  /** The Shopify ship-to read failed (only read for orders not in Flexship). */
+  shipToError: string | null
+  /** "Chase due …" or "Already chased N times, last …" (chaseStatusLine). */
+  chaseLine: string
+}
+
+const CARD_HIDDEN_STAGES = new Set(['delivered', 'check_in_due', 'done', 'cancelled'])
+
+/**
+ * This ONE order's Flexship message facts, when it is stuck at Flexship (an open Flexship case,
+ * or its stuck point is a Flexship one), even before the 24 h chase time. null for delivered /
+ * done / cancelled orders and orders sent by hand. Ship-to read live from Shopify (read-only)
+ * when Flexship has no Delivery Order. Never writes anything.
+ */
+export async function loadFlexshipCard(db: Db, orderName: string, deps: { fetchShipTo?: FetchShipTo | null; stage?: string; now?: Date } = {}): Promise<FlexshipCard | null> {
+  const { data: row } = await db.from('order_tracking').select('*').eq('order_name', orderName).maybeSingle()
+  const o = row as OrderRow | null
+  // deps.stage: the stage the order page shows (computed live); else the stored one.
+  if (!o || o.shopify_cancelled || o.delivered_at || CARD_HIDDEN_STAGES.has(deps.stage ?? o.stage) || sentByHand(o)) return null
+  const f = (await loadOrderFacts(db, [o.id])).get(o.id) ?? NO_FACTS
+  if (fulfilledOutsideFlexship(o, f.deliveryOrderId)) return null
+  const { data: caseRows } = await db.from('cases').select('*').eq('order_tracking_id', o.id).in('status', OPEN_CASE_STATUSES)
+  let best: { c: CaseRow | null; stuckAt: StuckAt; since: string | null } | null = null
+  for (const c of ((caseRows ?? []) as CaseRow[]).sort((a, b) => a.opened_at.localeCompare(b.opened_at))) {
+    const st = flexshipStuck(c, o, f.importedAt)
+    if (st && (!best || ASK_ORDER.indexOf(st.stuckAt) < ASK_ORDER.indexOf(best.stuckAt))) best = { c, ...st }
+  }
+  if (!best) {
+    const info = orderStuckAt(o, { importedAt: f.importedAt })
+    if (!info || info.chase !== 'Flexship') return null
+    best = { c: null, stuckAt: info.stuckAt, since: info.since }
+  }
+  const item: ChaseItem = {
+    orderId: o.id,
+    orderName: o.order_name,
+    caseId: best.c?.id ?? '',
+    caseNo: best.c?.case_no ?? '',
+    stuckAt: best.stuckAt,
+    since: best.since,
+    placedAt: o.placed_at ?? o.paid_at ?? best.c?.opened_at ?? new Date().toISOString(),
+    deliveryOrderId: f.deliveryOrderId,
+    trackingNo: o.tracking_no,
+    flexshipStatus: o.flexship_status,
+    refusedReason: o.flexship_refused_reason,
+    skus: f.skus,
+    shopifySkus: f.shopifySkus,
+    stockIssue: !!o.flexship_stock_issue,
+    shopifyOrderId: o.shopify_order_id,
+  }
+  const fetchShipTo = deps.fetchShipTo !== undefined ? deps.fetchShipTo : shopifyConfigured() ? fetchShopifyShipTo : null
+  const shipToError = needsShipTo(item) && !fetchShipTo ? 'Shopify is not connected here' : await fillShipTo([item], fetchShipTo)
+  const s = await loadChaseSettings(db)
+  const h = (await loadHistory(db, [o.id])).get(o.id)?.get(item.stuckAt)
+  return { item, whatsapp: s.whatsapp, shipToError, chaseLine: chaseStatusLine(h, item.placedAt, deps.now ?? new Date(), s) }
 }
