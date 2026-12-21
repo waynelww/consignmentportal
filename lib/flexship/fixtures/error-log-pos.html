@@ -2,12 +2,33 @@
 <html><body>
 <a href="/index.php?route=account/logout">Logout</a>
 <h1>Marketplace Order Error Log</h1>
-<!-- MADE-UP fixture in the shape of the filtered error log (filter_marketplace_order_id). -->
-<table class="table table-bordered">
-  <thead><tr><td>No.</td><td>Marketplace</td><td>Marketplace Order ID</td><td>Affected by SKU</td><td>Comments</td><td>Status</td><td>Date Added</td></tr></thead>
+<!-- Real layout: a POS sale entry ("Location ID not match orders", no Affected by SKU). Log id made up. -->
+<form method="post" enctype="multipart/form-data" id="form-error-log">
+<div class="table-responsive">
+<table class="table table-bordered table-hover">
+  <thead>
+    <tr>
+      <td class="text-left"><input type="checkbox" onclick="$('input[name*=\'selected\']').prop('checked', this.checked);" /> Error Log ID</td>
+      <td class="text-left">Marketplace Order ID</td>
+      <td class="text-left">Information</td>
+      <td class="text-left">Status</td>
+      <td class="text-right">Action</td>
+    </tr>
+  </thead>
   <tbody>
-    <tr><td>1</td><td>Shopify</td><td>7092302577972</td><td>KB-8B</td><td>Location ID not match orders</td><td><span class="label label-danger">Fail</span></td><td>20/12/2026 11:02:44</td></tr>
+    <tr>
+      <td class="text-left"><input type="checkbox" name="selected[]" value="175310" /> 175310</td>
+      <td class="text-left"><img src="image/catalog/marketplace/shopify.png" style="width:20px;" /> SHOPIFY <br> <span class="label label-danger">7092302577972</span></td>
+      <td class="text-left"><b><small>AGENT </small></b><br><span class="label label-default">Xocks Shopify</span></td>
+      <td class="text-left"><i class="fa fa-times" style="color:red;"></i> <i class="fa fa-question-circle" data-toggle="tooltip" title="Error"></i><br> Date Added <br><span class="label label-default">2026-12-20 11:02:44</span></td>
+      <td class="text-right"><a href="#" data-toggle="tooltip" title="Retry" class="btn btn-primary"><i class="fa fa-refresh"></i></a> <button type="button" data-toggle="tooltip" title="Delete" class="btn btn-danger"><i class="fa fa-trash-o"></i></button></td>
+    </tr>
+    <tr>
+      <td class="text-left" colspan="5"><b><small>Comments : </small></b>Location ID not match orders</td>
+    </tr>
   </tbody>
 </table>
-<div class="text-right">Showing 1 to 1 of 1 (1 Pages)</div>
+</div>
+</form>
+<div class="row"><div class="col-sm-6 text-left"></div><div class="col-sm-6 text-right">Showing 1 to 1 of 1 (1 Pages)</div></div>
 </body></html>

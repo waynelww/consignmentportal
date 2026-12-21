@@ -554,67 +554,119 @@ export function pageSnapshot(rawHtml: string, url: string): PageSnapshot {
  * One row of the Marketplace Order Error Log, read per order with
  * `&filter_marketplace_order_id=<Shopify numeric order id>`. The whole log's first pages are full
  * of POS sales ("Location ID not match orders"), so older web-order refusals were missed there
- * (#28083, refused 19 Dec 2026 for 7 Foodie SKUs).
+ * (#28083, refused 19 Dec 2026 for 7 food patch SKUs with spaces, e.g. PKAM HEONG CRAB).
  */
 export interface ErrorLogRow {
-  /** "Affected by SKU" (as Flexship writes it; may hold spaces, e.g. a Foodie SKU). */
+  /** "Affected by SKU" (as Flexship writes it; may hold spaces, e.g. PKAM HEONG CRAB). */
   sku: string | null
   /** Comments: what Flexship said ("Product not found in the product management"). */
   comment: string
   /** Date Added (ISO), or null. */
   at: string | null
-  /** The row's status when the page shows one ("Fail"); null when there is no status column. */
+  /** "Fail" (red fa-times icon), "Success" (fa-check icon, not counted), or null when there is no icon. */
   status: string | null
 }
 
 /** POS sales: Flexship logs them as "Location ID not match orders". Never a case, never link-down. */
 export const POS_LOCATION_RE = /location\s*id\s*not\s*match/i
 
-const ERROR_LOG_COLUMNS = {
-  comment: /comment|reason|error\s*message|remark|message/i,
+/**
+ * The real filtered page (checked 21 Dec 2026 on #28083, 7 entries). Header:
+ * Error Log ID | Marketplace Order ID | Information | Status | Action. Each entry is TWO <tr>:
+ *  - row 1 (5 cells): checkbox + log id | <img> SHOPIFY <span class="label …">7092302577972</span> |
+ *    "AGENT" Xocks Shopify, then <b><small>Affected by SKU</small></b><br><span class="label
+ *    label-primary">PKAM HEONG CRAB</span> (POS entries have no "Affected by SKU") |
+ *    <i class="fa fa-times" style="color:red"> (Fail) + "Date Added" <span>2026-12-19 14:17:19</span> | buttons
+ *  - row 2 (1 cell, colspan 5): <b><small>Comments : </small></b>Product not found in the product management
+ */
+const ERROR_LOG_HEADERS = {
+  info: /^information$/i,
 }
-const ERROR_LOG_OPTIONAL = {
-  sku: /affected.*sku|\bsku\b/i,
-  at: /date/i,
-  status: /^(log\s*)?status$/i,
-  orderId: /marketplace\s*order|order\s*(no|id|number)|reference/i,
+const ERROR_LOG_HEADERS_OPTIONAL = {
+  orderId: /marketplace\s*order/i,
+  status: /^status$/i,
+  logId: /error\s*log\s*id/i,
+}
+const COMMENTS_RE = /comments?\s*:/i
+const LABEL_RE = /<span\b[^>]*class\s*=\s*["'][^"']*\blabel\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i
+
+/** The label right after "Affected by SKU" in the Information cell (spaces kept), or null. */
+function affectedSku(infoHtml: string): string | null {
+  const i = infoHtml.search(/affected\s*by\s*sku/i)
+  if (i < 0) return null
+  const m = infoHtml.slice(i).match(LABEL_RE)
+  const sku = m ? textOf(m[1]) : ''
+  return sku && sku !== '-' ? sku.slice(0, 80) : null
+}
+
+/** Status icon: fa-times (red) = Fail; fa-check (green) = Success; no icon = null (counted). */
+function statusFromIcon(html: string): string | null {
+  if (/\bfa-(times|close|remove|ban)\b/i.test(html)) return 'Fail'
+  if (/\bfa-check(-circle|-square)?\b/i.test(html)) return 'Success'
+  return null
 }
 
 /**
- * The filtered error log for ONE Shopify order. Every row is read (Affected by SKU, Comments,
- * Date Added, Status). A row whose order-id cell holds another long number is dropped (the
- * filter should never return one). "No results" = no rows. A page that is the error log but has
- * no table with a Comments column is read as no rows with `noTable` set (counted in the run
- * summary, not an error: a wrong guess must not hold every case). Anything else is that order's
- * problem (perOrder).
+ * The filtered error log for ONE Shopify order (real layout above). Each entry row is paired with
+ * the "Comments :" row after it. An entry whose Marketplace Order ID is another order's is dropped
+ * (the filter should never return one). "No results" = no rows. A page that is the error log but
+ * has no table with an "Information" column is read as no rows with `noTable` set (counted in the
+ * run summary, not an error: a wrong guess must not hold every case). Anything else is that
+ * order's problem (perOrder).
  */
 export function parseOrderErrorLog(html: string, marketplaceOrderId: string): Parsed<{ rows: ErrorLogRow[]; columnsFound: string[]; noTable?: boolean }> {
-  const tables = extractTables(html)
-  const found = findTable(tables, ERROR_LOG_COLUMNS, ERROR_LOG_OPTIONAL)
-  const text = textOf(html)
-  if (!found) {
-    if (EMPTY_RE.test(text) || NO_ORDERS_RE.test(text)) return { ok: true, data: { rows: [], columnsFound: [] } }
-    if (/error\s*log/i.test(text)) return { ok: true, data: { rows: [], columnsFound: [], noTable: true } }
-    return { ok: false, reason: `error log: no table with a "Comments" column (saw ${headerList(tables)})`, perOrder: true }
-  }
-  const { table, col } = found
-  const rows: ErrorLogRow[] = []
-  for (const r of table.rows) {
-    if (r.length === 1 && EMPTY_RE.test(r[0])) continue
-    const comment = (r[col.comment!] ?? '').trim()
-    if (!comment) continue
-    if (col.orderId !== undefined) {
-      const ids = (r[col.orderId] ?? '').match(/\d{8,}/g)
-      if (ids && !ids.includes(marketplaceOrderId)) continue
+  const raw = extractRawTables(html)
+  let table: (typeof raw)[number] | undefined
+  const col: Partial<Record<keyof typeof ERROR_LOG_HEADERS | keyof typeof ERROR_LOG_HEADERS_OPTIONAL, number>> = {}
+  for (const t of raw) {
+    const idx = (re: RegExp) => t.headers.findIndex((h) => re.test(h.text))
+    const info = idx(ERROR_LOG_HEADERS.info)
+    if (info < 0) continue
+    table = t
+    col.info = info
+    for (const [k, re] of Object.entries(ERROR_LOG_HEADERS_OPTIONAL) as [keyof typeof ERROR_LOG_HEADERS_OPTIONAL, RegExp][]) {
+      const i = idx(re)
+      if (i >= 0) col[k] = i
     }
-    const sku = col.sku !== undefined ? (r[col.sku] ?? '').replace(/\s+/g, ' ').trim() || null : null
-    rows.push({
-      sku: sku && sku !== '-' ? sku.slice(0, 80) : null,
-      comment: comment.slice(0, 300),
-      at: col.at !== undefined ? isoOrNull(r[col.at]) : null,
-      status: col.status !== undefined ? (r[col.status] ?? '').trim() || null : null,
-    })
+    break
   }
+  const text = textOf(html)
+  if (!table) {
+    if (EMPTY_RE.test(text) || NO_ORDERS_RE.test(text)) return { ok: true, data: { rows: [], columnsFound: [] } }
+    const tables = extractTables(html)
+    if (/error\s*log/i.test(text)) return { ok: true, data: { rows: [], columnsFound: [], noTable: true } }
+    return { ok: false, reason: `error log: no table with an "Information" column (saw ${headerList(tables)})`, perOrder: true }
+  }
+  type Entry = { row: ErrorLogRow; orderIds: string[] | null }
+  const entries: Entry[] = []
+  let open: Entry | null = null
+  for (const r of table.rows) {
+    if (r.cells.length === 1) {
+      const t = r.cells[0].text
+      if (open && COMMENTS_RE.test(t)) {
+        open.row.comment = t.slice(t.search(COMMENTS_RE)).replace(COMMENTS_RE, '').trim().slice(0, 300)
+        open = null
+      }
+      continue // "No results!" or a row we do not know
+    }
+    if (r.cells.length <= col.info!) continue
+    const cell = (k: keyof typeof col) => (col[k] !== undefined ? r.cells[col[k]!] : undefined)
+    const statusCell = cell('status')
+    const date = statusCell?.text.match(/\d{4}-\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}\/\d{1,2}\/\d{4}\s+\d{1,2}:\d{2}(?::\d{2})?/)
+    open = {
+      row: {
+        sku: affectedSku(cell('info')!.html),
+        comment: '',
+        at: date ? isoOrNull(date[0].replace(/\s+/g, ' ')) : null,
+        status: statusCell ? statusFromIcon(statusCell.html) : null,
+      },
+      orderIds: cell('orderId')?.text.match(/\d{8,}/g) ?? null,
+    }
+    entries.push(open)
+  }
+  const rows = entries
+    .filter((e) => e.row.comment && (!e.orderIds || e.orderIds.includes(marketplaceOrderId)))
+    .map((e) => e.row)
   return { ok: true, data: { rows, columnsFound: Object.keys(col) } }
 }
 

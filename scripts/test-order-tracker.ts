@@ -205,9 +205,10 @@ test('structure snapshot: shape only, no customer text, numbers as N', () => {
   assert.equal(maskHref('mailto:someone@example.test'), 'mailto:*')
 })
 
-const FOODIE = ['FOODIE NASI LEMAK', 'FOODIE ROTI CANAI', 'FOODIE TEH TARIK', 'FOODIE SATAY', 'FOODIE CENDOL', 'FOODIE ROJAK', 'FOODIE KAYA TOAST']
+/** #28083's 7 refused SKUs (real error log, 21 Dec 2026). */
+const SKUS_28083 = ['PCLAYPOT CHICKEN RICE', 'PCHAR KEUY TEOW', 'PWAN TAN HOR', 'PKOLO MEE', 'PBANANA LEAF', 'PFISH HEAD CURRY', 'PKAM HEONG CRAB']
 
-test('error log, per order (#28083, 21 Dec): filtered by the Shopify numeric id, every row read', () => {
+test('error log, per order (#28083, 21 Dec): the REAL layout (two <tr> per entry), filtered by the Shopify numeric id', () => {
   assert.equal(shopifyNumericId('gid://shopify/Order/7092302577972'), '7092302577972')
   assert.equal(shopifyNumericId('#28083'), null)
   assert.equal(errorLogSearchPath('7092302577972'), '/index.php?route=account%2Fmarketplace_order_error_log&filter_marketplace_order_id=7092302577972')
@@ -215,16 +216,31 @@ test('error log, per order (#28083, 21 Dec): filtered by the Shopify numeric id,
   assert.ok(r.ok, r.ok ? '' : r.reason)
   if (!r.ok) return
   assert.equal(r.data.rows.length, 7)
-  assert.deepEqual(r.data.rows.map((x) => x.sku), FOODIE, 'Affected by SKU, spaces kept')
+  assert.deepEqual(r.data.rows.map((x) => x.sku), SKUS_28083, 'Affected by SKU, spaces kept')
   assert.ok(r.data.rows.every((x) => x.status === 'Fail' && /Product not found/.test(x.comment)))
-  assert.equal(r.data.rows[0].at, '2026-12-19T06:18:05.000Z', 'Date Added, day first, Malaysia time')
+  assert.equal(r.data.rows[0].at, '2026-12-19T06:17:19.000Z', 'Date Added in the Status cell, Malaysia time')
+  assert.deepEqual(r.data.columnsFound.sort(), ['info', 'logId', 'orderId', 'status'])
   const v = errorLogVerdict(r.data.rows)
-  assert.equal(v.reason, `Product not found: ${FOODIE.join(', ')}`)
-  assert.deepEqual(v.skus, FOODIE)
-  assert.equal(v.at, '2026-12-19T06:18:05.000Z', 'earliest row')
+  assert.equal(v.reason, `Product not found: ${SKUS_28083.join(', ')}`)
+  assert.deepEqual(v.skus, SKUS_28083)
+  assert.equal(v.at, '2026-12-19T06:17:19.000Z', 'earliest row')
   // A row of another order (should never come back from the filter) is dropped.
   const other = parseOrderErrorLog(fx('error-log-product-not-found.html'), '7000000000001')
   assert.ok(other.ok && other.data.rows.length === 0)
+  // Status icon: a check (green) = Success, not counted; no icon = counted, as before.
+  const html = fx('error-log-product-not-found.html')
+  const ok1 = html.replace('<i class="fa fa-times" style="color:red;"></i>', '<i class="fa fa-check" style="color:green;"></i>')
+  const r1 = parseOrderErrorLog(ok1, '7092302577972')
+  assert.ok(r1.ok && r1.data.rows.length === 7)
+  if (!r1.ok) return
+  assert.deepEqual(r1.data.rows.map((x) => x.status), ['Success', 'Fail', 'Fail', 'Fail', 'Fail', 'Fail', 'Fail'])
+  assert.equal(errorLogVerdict(r1.data.rows).reason, `Product not found: ${SKUS_28083.slice(1).join(', ')}`, 'the success row does not count')
+  const noIcon = parseOrderErrorLog(html.replaceAll('<i class="fa fa-times" style="color:red;"></i>', ''), '7092302577972')
+  assert.ok(noIcon.ok && noIcon.data.rows.every((x) => x.status === null))
+  if (noIcon.ok) assert.equal(errorLogVerdict(noIcon.data.rows).skus.length, 7, 'no icon: counted')
+  // An entry with no "Comments :" row after it is not read (nothing to go on).
+  const noComment = parseOrderErrorLog(html.replace(/<tr>\s*<td class="text-left" colspan="5"><b><small>Comments : <\/small><\/b>[^<]*<\/td>\s*<\/tr>/, ''), '7092302577972')
+  assert.ok(noComment.ok && noComment.data.rows.length === 6)
   // Only Fail rows count when the page shows a status.
   assert.equal(errorLogVerdict(r.data.rows.map((x) => ({ ...x, status: 'Success' }))).reason, null)
   assert.equal(errorLogVerdict(r.data.rows.map((x) => ({ ...x, status: null }))).skus.length, 7, 'no status column: every row')
@@ -236,6 +252,7 @@ test('error log: a POS "Location ID not match orders" row is ignored everywhere'
   const r = parseOrderErrorLog(fx('error-log-pos.html'), '7092302577972')
   assert.ok(r.ok && r.data.rows.length === 1)
   if (!r.ok) return
+  assert.deepEqual(r.data.rows[0], { sku: null, comment: 'Location ID not match orders', at: '2026-12-20T03:02:44.000Z', status: 'Fail' })
   const v = errorLogVerdict(r.data.rows)
   assert.deepEqual(v, { reason: null, at: null, skus: [], posIgnored: 1 })
   // Mixed with a real refusal: the POS row still does not count.
@@ -249,6 +266,9 @@ test('error log: a POS "Location ID not match orders" row is ignored everywhere'
   assert.ok(!wrong.ok && wrong.perOrder)
   const noTable = parseOrderErrorLog('<html><body><h1>Marketplace Order Error Log</h1></body></html>', '1')
   assert.ok(noTable.ok && noTable.data.noTable)
+  // PR #125's guessed layout (a "Comments" column) is not the real page: read as no table.
+  const guessed = parseOrderErrorLog('<html><body><h1>Marketplace Order Error Log</h1><table><tr><td>Comments</td></tr><tr><td>x</td></tr></table></body></html>', '1')
+  assert.ok(guessed.ok && guessed.data.noTable)
 })
 
 test('tracking pages: real J&T shape (nested tracking-item divs, newest first)', () => {
@@ -1442,16 +1462,16 @@ async function clientTests() {
 }
 
 test('SKU line: Shopify items when Flexship has none; refused SKUs marked (#28083: 11 items, 7 refused)', () => {
-  const shopify = [...FOODIE.map((x) => `${x} ×1`), 'KB-8B ×2', 'C26 ×1', 'H10 ×1', 'GX ×1'].join(', ')
-  const reason = `Product not found: ${FOODIE.join(', ')}`
-  assert.deepEqual(notFoundSkus(reason), FOODIE)
+  const shopify = [...SKUS_28083.map((x) => `${x} ×1`), 'KB-8B ×2', 'C26 ×1', 'H10 ×1', 'GX ×1'].join(', ')
+  const reason = `Product not found: ${SKUS_28083.join(', ')}`
+  assert.deepEqual(notFoundSkus(reason), SKUS_28083)
   assert.deepEqual(notFoundSkus('Product not found in the product management'), [])
   assert.equal(parseShopifySkus(shopify).length, 11)
   const line = skuLine({ skus: null, shopifySkus: shopify, refusedReason: reason })!
   const parts = line.split(', ')
   assert.equal(parts.length, 11, line)
   assert.equal(parts.filter((x) => x.endsWith(' (not found in Flexship)')).length, 7)
-  assert.equal(parts[0], 'FOODIE NASI LEMAK ×1 (not found in Flexship)')
+  assert.equal(parts[0], 'PCLAYPOT CHICKEN RICE ×1 (not found in Flexship)')
   assert.equal(parts[7], 'KB-8B ×2')
   // Not in Flexship, not refused: all Shopify items, nothing marked.
   assert.equal(skuLine({ skus: null, shopifySkus: 'KB-8B ×2, C26 ×1', refusedReason: null }), 'KB-8B ×2, C26 ×1')

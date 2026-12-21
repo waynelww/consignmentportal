@@ -2,18 +2,93 @@
 <html><body>
 <a href="/index.php?route=account/logout">Logout</a>
 <h1>Marketplace Order Error Log</h1>
-<!-- MADE-UP fixture in the shape of the filtered error log (filter_marketplace_order_id). -->
-<table class="table table-bordered">
-  <thead><tr><td>No.</td><td>Marketplace</td><td>Marketplace Order ID</td><td>Affected by SKU</td><td>Comments</td><td>Status</td><td>Date Added</td></tr></thead>
+<!-- Real layout (21 Dec 2026, #28083, filter_marketplace_order_id=7092302577972): 7 entries, two <tr> each. Log ids made up. -->
+<form method="post" enctype="multipart/form-data" id="form-error-log">
+<div class="table-responsive">
+<table class="table table-bordered table-hover">
+  <thead>
+    <tr>
+      <td class="text-left"><input type="checkbox" onclick="$('input[name*=\'selected\']').prop('checked', this.checked);" /> Error Log ID</td>
+      <td class="text-left">Marketplace Order ID</td>
+      <td class="text-left">Information</td>
+      <td class="text-left">Status</td>
+      <td class="text-right">Action</td>
+    </tr>
+  </thead>
   <tbody>
-    <tr><td>1</td><td>Shopify</td><td>7092302577972</td><td>FOODIE NASI LEMAK</td><td>Product not found in the product management</td><td><span class="label label-danger">Fail</span></td><td>19/12/2026 14:18:05</td></tr>
-    <tr><td>2</td><td>Shopify</td><td>7092302577972</td><td>FOODIE ROTI CANAI</td><td>Product not found in the product management</td><td><span class="label label-danger">Fail</span></td><td>19/12/2026 14:19:05</td></tr>
-    <tr><td>3</td><td>Shopify</td><td>7092302577972</td><td>FOODIE TEH TARIK</td><td>Product not found in the product management</td><td><span class="label label-danger">Fail</span></td><td>19/12/2026 14:20:05</td></tr>
-    <tr><td>4</td><td>Shopify</td><td>7092302577972</td><td>FOODIE SATAY</td><td>Product not found in the product management</td><td><span class="label label-danger">Fail</span></td><td>19/12/2026 14:21:05</td></tr>
-    <tr><td>5</td><td>Shopify</td><td>7092302577972</td><td>FOODIE CENDOL</td><td>Product not found in the product management</td><td><span class="label label-danger">Fail</span></td><td>19/12/2026 14:22:05</td></tr>
-    <tr><td>6</td><td>Shopify</td><td>7092302577972</td><td>FOODIE ROJAK</td><td>Product not found in the product management</td><td><span class="label label-danger">Fail</span></td><td>19/12/2026 14:23:05</td></tr>
-    <tr><td>7</td><td>Shopify</td><td>7092302577972</td><td>FOODIE KAYA TOAST</td><td>Product not found in the product management</td><td><span class="label label-danger">Fail</span></td><td>19/12/2026 14:24:05</td></tr>
+    <tr>
+      <td class="text-left"><input type="checkbox" name="selected[]" value="174221" /> 174221</td>
+      <td class="text-left"><img src="image/catalog/marketplace/shopify.png" style="width:20px;" /> SHOPIFY <br> <span class="label label-danger">7092302577972</span></td>
+      <td class="text-left"><b><small>AGENT </small></b><br><span class="label label-default">Xocks Shopify</span><br><b><small>Affected by SKU</small></b><br><span class="label label-primary">PCLAYPOT CHICKEN RICE</span></td>
+      <td class="text-left"><i class="fa fa-times" style="color:red;"></i> <i class="fa fa-question-circle" data-toggle="tooltip" title="Error"></i><br> Date Added <br><span class="label label-default">2026-12-19 14:17:19</span></td>
+      <td class="text-right"><a href="#" data-toggle="tooltip" title="Retry" class="btn btn-primary"><i class="fa fa-refresh"></i></a> <button type="button" data-toggle="tooltip" title="Delete" class="btn btn-danger"><i class="fa fa-trash-o"></i></button></td>
+    </tr>
+    <tr>
+      <td class="text-left" colspan="5"><b><small>Comments : </small></b>Product not found in the product management</td>
+    </tr>
+    <tr>
+      <td class="text-left"><input type="checkbox" name="selected[]" value="174222" /> 174222</td>
+      <td class="text-left"><img src="image/catalog/marketplace/shopify.png" style="width:20px;" /> SHOPIFY <br> <span class="label label-danger">7092302577972</span></td>
+      <td class="text-left"><b><small>AGENT </small></b><br><span class="label label-default">Xocks Shopify</span><br><b><small>Affected by SKU</small></b><br><span class="label label-primary">PCHAR KEUY TEOW</span></td>
+      <td class="text-left"><i class="fa fa-times" style="color:red;"></i> <i class="fa fa-question-circle" data-toggle="tooltip" title="Error"></i><br> Date Added <br><span class="label label-default">2026-12-19 14:17:19</span></td>
+      <td class="text-right"><a href="#" data-toggle="tooltip" title="Retry" class="btn btn-primary"><i class="fa fa-refresh"></i></a> <button type="button" data-toggle="tooltip" title="Delete" class="btn btn-danger"><i class="fa fa-trash-o"></i></button></td>
+    </tr>
+    <tr>
+      <td class="text-left" colspan="5"><b><small>Comments : </small></b>Product not found in the product management</td>
+    </tr>
+    <tr>
+      <td class="text-left"><input type="checkbox" name="selected[]" value="174223" /> 174223</td>
+      <td class="text-left"><img src="image/catalog/marketplace/shopify.png" style="width:20px;" /> SHOPIFY <br> <span class="label label-danger">7092302577972</span></td>
+      <td class="text-left"><b><small>AGENT </small></b><br><span class="label label-default">Xocks Shopify</span><br><b><small>Affected by SKU</small></b><br><span class="label label-primary">PWAN TAN HOR</span></td>
+      <td class="text-left"><i class="fa fa-times" style="color:red;"></i> <i class="fa fa-question-circle" data-toggle="tooltip" title="Error"></i><br> Date Added <br><span class="label label-default">2026-12-19 14:17:19</span></td>
+      <td class="text-right"><a href="#" data-toggle="tooltip" title="Retry" class="btn btn-primary"><i class="fa fa-refresh"></i></a> <button type="button" data-toggle="tooltip" title="Delete" class="btn btn-danger"><i class="fa fa-trash-o"></i></button></td>
+    </tr>
+    <tr>
+      <td class="text-left" colspan="5"><b><small>Comments : </small></b>Product not found in the product management</td>
+    </tr>
+    <tr>
+      <td class="text-left"><input type="checkbox" name="selected[]" value="174224" /> 174224</td>
+      <td class="text-left"><img src="image/catalog/marketplace/shopify.png" style="width:20px;" /> SHOPIFY <br> <span class="label label-danger">7092302577972</span></td>
+      <td class="text-left"><b><small>AGENT </small></b><br><span class="label label-default">Xocks Shopify</span><br><b><small>Affected by SKU</small></b><br><span class="label label-primary">PKOLO MEE</span></td>
+      <td class="text-left"><i class="fa fa-times" style="color:red;"></i> <i class="fa fa-question-circle" data-toggle="tooltip" title="Error"></i><br> Date Added <br><span class="label label-default">2026-12-19 14:17:19</span></td>
+      <td class="text-right"><a href="#" data-toggle="tooltip" title="Retry" class="btn btn-primary"><i class="fa fa-refresh"></i></a> <button type="button" data-toggle="tooltip" title="Delete" class="btn btn-danger"><i class="fa fa-trash-o"></i></button></td>
+    </tr>
+    <tr>
+      <td class="text-left" colspan="5"><b><small>Comments : </small></b>Product not found in the product management</td>
+    </tr>
+    <tr>
+      <td class="text-left"><input type="checkbox" name="selected[]" value="174225" /> 174225</td>
+      <td class="text-left"><img src="image/catalog/marketplace/shopify.png" style="width:20px;" /> SHOPIFY <br> <span class="label label-danger">7092302577972</span></td>
+      <td class="text-left"><b><small>AGENT </small></b><br><span class="label label-default">Xocks Shopify</span><br><b><small>Affected by SKU</small></b><br><span class="label label-primary">PBANANA LEAF</span></td>
+      <td class="text-left"><i class="fa fa-times" style="color:red;"></i> <i class="fa fa-question-circle" data-toggle="tooltip" title="Error"></i><br> Date Added <br><span class="label label-default">2026-12-19 14:17:19</span></td>
+      <td class="text-right"><a href="#" data-toggle="tooltip" title="Retry" class="btn btn-primary"><i class="fa fa-refresh"></i></a> <button type="button" data-toggle="tooltip" title="Delete" class="btn btn-danger"><i class="fa fa-trash-o"></i></button></td>
+    </tr>
+    <tr>
+      <td class="text-left" colspan="5"><b><small>Comments : </small></b>Product not found in the product management</td>
+    </tr>
+    <tr>
+      <td class="text-left"><input type="checkbox" name="selected[]" value="174226" /> 174226</td>
+      <td class="text-left"><img src="image/catalog/marketplace/shopify.png" style="width:20px;" /> SHOPIFY <br> <span class="label label-danger">7092302577972</span></td>
+      <td class="text-left"><b><small>AGENT </small></b><br><span class="label label-default">Xocks Shopify</span><br><b><small>Affected by SKU</small></b><br><span class="label label-primary">PFISH HEAD CURRY</span></td>
+      <td class="text-left"><i class="fa fa-times" style="color:red;"></i> <i class="fa fa-question-circle" data-toggle="tooltip" title="Error"></i><br> Date Added <br><span class="label label-default">2026-12-19 14:17:19</span></td>
+      <td class="text-right"><a href="#" data-toggle="tooltip" title="Retry" class="btn btn-primary"><i class="fa fa-refresh"></i></a> <button type="button" data-toggle="tooltip" title="Delete" class="btn btn-danger"><i class="fa fa-trash-o"></i></button></td>
+    </tr>
+    <tr>
+      <td class="text-left" colspan="5"><b><small>Comments : </small></b>Product not found in the product management</td>
+    </tr>
+    <tr>
+      <td class="text-left"><input type="checkbox" name="selected[]" value="174227" /> 174227</td>
+      <td class="text-left"><img src="image/catalog/marketplace/shopify.png" style="width:20px;" /> SHOPIFY <br> <span class="label label-danger">7092302577972</span></td>
+      <td class="text-left"><b><small>AGENT </small></b><br><span class="label label-default">Xocks Shopify</span><br><b><small>Affected by SKU</small></b><br><span class="label label-primary">PKAM HEONG CRAB</span></td>
+      <td class="text-left"><i class="fa fa-times" style="color:red;"></i> <i class="fa fa-question-circle" data-toggle="tooltip" title="Error"></i><br> Date Added <br><span class="label label-default">2026-12-19 14:17:19</span></td>
+      <td class="text-right"><a href="#" data-toggle="tooltip" title="Retry" class="btn btn-primary"><i class="fa fa-refresh"></i></a> <button type="button" data-toggle="tooltip" title="Delete" class="btn btn-danger"><i class="fa fa-trash-o"></i></button></td>
+    </tr>
+    <tr>
+      <td class="text-left" colspan="5"><b><small>Comments : </small></b>Product not found in the product management</td>
+    </tr>
   </tbody>
 </table>
-<div class="text-right">Showing 1 to 7 of 7 (1 Pages)</div>
+</div>
+</form>
+<div class="row"><div class="col-sm-6 text-left"></div><div class="col-sm-6 text-right">Showing 1 to 7 of 7 (1 Pages)</div></div>
 </body></html>

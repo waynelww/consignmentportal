@@ -595,7 +595,7 @@ async function adminFlow(browser, cookies, vp, phone) {
     })
 
     await check(S, 'refused #28083-like order (#27812): case lists the refused SKUs; Message Flexship SKU line lists all 11 items, 7 marked', async () => {
-      const FOODIE = ['FOODIE NASI LEMAK', 'FOODIE ROTI CANAI', 'FOODIE TEH TARIK', 'FOODIE SATAY', 'FOODIE CENDOL', 'FOODIE ROJAK', 'FOODIE KAYA TOAST']
+      const FOODIE = ['PCLAYPOT CHICKEN RICE', 'PCHAR KEUY TEOW', 'PWAN TAN HOR', 'PKOLO MEE', 'PBANANA LEAF', 'PFISH HEAD CURRY', 'PKAM HEONG CRAB']
       await page.goto('http://localhost:3000/admin/orders/27812')
       await tid(page, 'team-line').waitFor()
       ok(/Refused/i.test((await tid(page, 'order-head').textContent()) ?? ''), 'stage not refused')
@@ -611,7 +611,7 @@ async function adminFlow(browser, cookies, vp, phone) {
       ok(parts.filter((x) => x.endsWith(' (not found in Flexship)')).length === 7, line)
       ok(FOODIE.every((k) => parts.includes(`${k} ×1 (not found in Flexship)`)), line)
       ok(['KB-8B ×2', 'C26 ×1', 'H10 ×1', 'GX ×1'].every((k) => parts.includes(k)), line)
-      ok(/\nDO: none · Status: refused \(Product not found: FOODIE NASI LEMAK, .+\) · Stuck since .+\n\nThank you! 🙏$/.test(m), JSON.stringify(m))
+      ok(/\nDO: none · Status: refused \(Product not found: PCLAYPOT CHICKEN RICE, .+\) · Stuck since .+\n\nThank you! 🙏$/.test(m), JSON.stringify(m))
       for (const id of ['fx-copy', 'fx-open-wa']) {
         const b = await tid(page, id).boundingBox()
         ok(b && b.height >= 40, `${id} is ${b?.height}px tall`)

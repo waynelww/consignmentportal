@@ -747,7 +747,8 @@ emails and WhatsApp to Flexship are later steps.
     2026 also every other paid web order not in Flexship, so the Message
     Flexship SKU line has them).
   - **Error log, per order** (21 Dec 2026, #28083 / Shopify id 7092302577972,
-    refused 19 Dec for 7 Foodie SKUs with spaces, but shown as placed_paid with
+    refused 19 Dec for 7 patch SKUs with spaces (PCLAYPOT CHICKEN RICE … PKAM
+    HEONG CRAB), but shown as placed_paid with
     link-down case C-0069). The whole error log's first pages are full of POS
     sales ("Location ID not match orders"), so older refusals were never seen.
     Now, when an order's Delivery Order search finds nothing, the same read
@@ -755,9 +756,22 @@ emails and WhatsApp to Flexship are later steps.
     between request starts and the run time budget) opens the
     error log filtered to that order: `filter_marketplace_order_id=<Shopify
     numeric order id>` (`errorLogSearchPath` / `shopifyNumericId` in
-    `lib/flexship/config.ts`). Every row is read: "Affected by SKU", Comments,
-    Date Added, and Status if the page shows one (only "Fail" rows count)
-    (`parseOrderErrorLog` / `errorLogVerdict` in `lib/flexship/parse.ts`).
+    `lib/flexship/config.ts`). Every entry is read (`parseOrderErrorLog` /
+    `errorLogVerdict` in `lib/flexship/parse.ts`).
+    - **Real layout** (checked 21 Dec 2026 on #28083, 7 entries; PR #125 had
+      guessed a "Comments" column and so read every order as no rows; fixed
+      the same day). Header: Error Log ID | Marketplace Order ID | Information |
+      Status | Action. Each entry is TWO `<tr>`: row 1 has 5 cells (checkbox +
+      log id; shopify icon, SHOPIFY and the order id in a `label-danger` span;
+      Information: "AGENT" Xocks Shopify, then `<b><small>Affected by
+      SKU</small></b>` and the SKU in a `label-primary` span, spaces kept, absent
+      on POS entries; Status: an icon and "Date Added" with
+      `<span>2026-12-19 14:17:19</span>` (MYT); buttons); row 2 is ONE
+      `<td colspan="5">` "Comments : <text>". The parser pairs each entry with
+      the Comments row after it (no Comments row = not read) and drops an entry
+      whose order id is another order's.
+    - Status icon: `fa-times` (red) = Fail; `fa-check` (green) = Success, which
+      does not count; no icon = counted.
     - "Product not found…" rows → `flexship_refused_reason` "Product not found:
       <SKU, SKU, …>" (stage `refused`, a Flexship 'refused' event at the
       earliest row's date) → `refused_by_flexship` case naming the SKUs. Any
@@ -771,10 +785,11 @@ emails and WhatsApp to Flexship are later steps.
       (`summary.link.refusedNotLink`); if the link is still down a new case
       opens on the next oldest missing order. An order whose log has only POS
       rows is still missing.
-    - The real filtered page layout was not seen when this was built (the
-      parser finds columns by header text; a page with no table but "error log"
-      text = no rows, counted as `summary.flexship.errorLogNoTable`). Lookups
-      are counted as `summary.flexship.errorLogReads`.
+    - A page with no table with an "Information" header but "error log" text =
+      no rows, counted as `summary.flexship.errorLogNoTable` (if that count is
+      not 0, the layout changed again). The empty filtered page was not seen
+      live (assumed: the same header with "No results!"). Lookups are counted
+      as `summary.flexship.errorLogReads`.
   - Insufficient Stock by SKU: the Seller SKU lines of the Delivery Order row go
     into the `insufficient_stock` summary ("KB-8B ×1") and Orders shows "Stuck on
     stock: KB-5B 4 orders, KB-8B 4, …" with the oldest order date per SKU. They
