@@ -180,6 +180,18 @@ export function readHistory(events: { order_tracking_id: string; at: string; bod
   return out
 }
 
+/**
+ * The card's small grey line, from the chase history of this order's stuck point:
+ * "Already chased 2 times, last 21 Dec, 10am" once chased (chases + reminders, superseded ones
+ * never count), else "Chase due <day time>": placed + afterHours, moved into chase hours, and
+ * never before now (same as the Chase Flexship view's due time).
+ */
+export function chaseStatusLine(h: Pick<ChaseHistory, 'times' | 'lastChaseAt'> | undefined, placedAt: string, now: Date, s: Pick<ChaseSettings, 'hoursFrom' | 'hoursTo' | 'afterHours'>): string {
+  if (h && h.times > 0) return `Already chased ${h.times} time${h.times === 1 ? '' : 's'}, last ${fmtDayTime(h.lastChaseAt)}`
+  const due = new Date(placedAt).getTime() + s.afterHours * HOUR
+  return `Chase due ${fmtDayTime(nextChaseWindow(Math.max(due, now.getTime()), s))}`
+}
+
 // ── The plan (pure) ─────────────────────────────────────────────────────────────────────────
 
 export interface ChasePlan {
@@ -297,8 +309,12 @@ export async function loadChaseData(db: Db): Promise<ChaseData> {
   }
   out.items = [...best.values()]
 
-  // History: every case of these orders (a resolved-then-reopened case keeps its history).
-  const orderIds = out.items.map((i) => i.orderId)
+  out.history = await loadHistory(db, out.items.map((i) => i.orderId))
+  return out
+}
+
+/** Chase history of these orders: every case of theirs (a resolved-then-reopened case keeps its history). Read only. */
+async function loadHistory(db: Db, orderIds: string[]): Promise<Map<string, Map<string, ChaseHistory>>> {
   const caseOrder = new Map<string, string>()
   for (let i = 0; i < orderIds.length; i += 200) {
     const { data } = await db.from('cases').select('id, order_tracking_id').in('order_tracking_id', orderIds.slice(i, i + 200))
@@ -311,8 +327,7 @@ export async function loadChaseData(db: Db): Promise<ChaseData> {
     for (const e of (data ?? []) as { case_id: string; at: string; body: string | null }[]) events.push({ order_tracking_id: caseOrder.get(e.case_id)!, at: e.at, body: e.body })
   }
   const { data: sup } = await db.from('order_flexship_chases').select('id').like('error', `${SUPERSEDED}%`)
-  out.history = readHistory(events, new Set(((sup ?? []) as { id: string }[]).map((r) => r.id)))
-  return out
+  return readHistory(events, new Set(((sup ?? []) as { id: string }[]).map((r) => r.id)))
 }
 
 async function lastInbound(db: Db, number: string): Promise<string | null> {
@@ -600,6 +615,8 @@ export interface FlexshipCard {
   whatsapp: string
   /** The Shopify ship-to read failed (only read for orders not in Flexship). */
   shipToError: string | null
+  /** "Chase due …" or "Already chased N times, last …" (chaseStatusLine). */
+  chaseLine: string
 }
 
 const CARD_HIDDEN_STAGES = new Set(['delivered', 'check_in_due', 'done', 'cancelled'])
@@ -610,7 +627,7 @@ const CARD_HIDDEN_STAGES = new Set(['delivered', 'check_in_due', 'done', 'cancel
  * done / cancelled orders and orders sent by hand. Ship-to read live from Shopify (read-only)
  * when Flexship has no Delivery Order. Never writes anything.
  */
-export async function loadFlexshipCard(db: Db, orderName: string, deps: { fetchShipTo?: FetchShipTo | null; stage?: string } = {}): Promise<FlexshipCard | null> {
+export async function loadFlexshipCard(db: Db, orderName: string, deps: { fetchShipTo?: FetchShipTo | null; stage?: string; now?: Date } = {}): Promise<FlexshipCard | null> {
   const { data: row } = await db.from('order_tracking').select('*').eq('order_name', orderName).maybeSingle()
   const o = row as OrderRow | null
   // deps.stage: the stage the order page shows (computed live); else the stored one.
@@ -648,5 +665,6 @@ export async function loadFlexshipCard(db: Db, orderName: string, deps: { fetchS
   const fetchShipTo = deps.fetchShipTo !== undefined ? deps.fetchShipTo : shopifyConfigured() ? fetchShopifyShipTo : null
   const shipToError = needsShipTo(item) && !fetchShipTo ? 'Shopify is not connected here' : await fillShipTo([item], fetchShipTo)
   const s = await loadChaseSettings(db)
-  return { item, whatsapp: s.whatsapp, shipToError }
+  const h = (await loadHistory(db, [o.id])).get(o.id)?.get(item.stuckAt)
+  return { item, whatsapp: s.whatsapp, shipToError, chaseLine: chaseStatusLine(h, item.placedAt, deps.now ?? new Date(), s) }
 }

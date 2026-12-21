@@ -25,7 +25,7 @@ import { customerMessage, firstName, msgDay, SIGN_OFF, waMeMessageLink, type Mes
 import { INSTANT_ALERT_TYPES, STAGES, STUCK_AT, type OrderRow, type Stage } from '../lib/orders/types'
 import {
   FLEXSHIP_ASKS, FLEXSHIP_TAGS, FOLLOW_UP_WORKING_HOURS, MESSAGE_LIMIT, RAISE_AFTER_HOURS, STOCK_ASK, addChaseHours, askFor, chaseMessage, flexshipOrderMessage, orderBlock, orderLine, chaseState, followUpMessage,
-  chaseable, fulfilledOutsideFlexship, inChaseHours, isSuperseded, nextChaseWindow, planChase, readHistory, splitMessage, waMeLink, type ChaseItem,
+  chaseable, chaseStatusLine, fulfilledOutsideFlexship, inChaseHours, isSuperseded, nextChaseWindow, planChase, readHistory, splitMessage, waMeLink, type ChaseItem,
 } from '../lib/orders/chase'
 
 let passed = 0
@@ -1444,6 +1444,37 @@ test('Flexship message: insufficient stock, ship-to, one order (Aisyah format)',
   assert.deepEqual(shipToFromNode({ id: 'x', phone: null, customer: null, shippingAddress: null }), { name: null, phone: null, address: null })
   assert.equal(fmtShipAddress({ address1: '1 Orchard Rd', city: 'Singapore', zip: '238801', country: 'Singapore' }), '1 Orchard Rd, 238801 Singapore, Singapore')
   assert.equal(fmtShipPhone('  '), null)
+})
+
+test('Message Flexship card: the grey chase line (Chase due / Already chased)', () => {
+  const s = DEFAULT_CHASE // 09:00-19:00 MYT, Mon-Sat, chase after 24 h
+  // Not chaseable yet (under 24 h): placed + 24 h, in chase hours.
+  assert.equal(chaseStatusLine(undefined, '2026-12-21T02:00:00Z', new Date('2026-12-21T03:00:00Z'), s), 'Chase due 22 Dec, 10am')
+  // Placed Sat 2pm: + 24 h is Sunday, so Monday 9am.
+  assert.equal(chaseStatusLine(undefined, '2026-12-19T06:00:00Z', new Date('2026-12-19T07:00:00Z'), s), 'Chase due 21 Dec, 9am')
+  // Placed Fri 8pm: + 24 h is Sat 8pm (after hours), so Monday 9am.
+  assert.equal(chaseStatusLine(undefined, '2026-12-18T12:00:00Z', new Date('2026-12-18T13:00:00Z'), s), 'Chase due 21 Dec, 9am')
+  // Past 24 h, not chased yet: due now in hours, else the next window (never in the past).
+  assert.equal(chaseStatusLine(undefined, '2026-12-17T02:00:00Z', new Date('2026-12-21T03:00:00Z'), s), 'Chase due 21 Dec, 11am')
+  assert.equal(chaseStatusLine(undefined, '2026-12-17T02:00:00Z', new Date('2026-12-21T12:00:00Z'), s), 'Chase due 22 Dec, 9am')
+  // Chased: the count (chases + reminders) and the last one.
+  const id = 'o1', st = 'Flexship (not packed)'
+  const ev = (at: string, body: string) => ({ order_tracking_id: id, at, body })
+  const h1 = readHistory([ev('2026-12-21T02:00:00Z', `Flexship chase [${st}] draft · c1`)]).get(id)!.get(st)
+  assert.equal(chaseStatusLine(h1, '2026-12-17T02:00:00Z', new Date('2026-12-21T05:00:00Z'), s), 'Already chased 1 time, last 21 Dec, 10am')
+  const h3 = readHistory([
+    ev('2026-12-19T02:00:00Z', `Flexship chase [${st}] sent · c1`),
+    ev('2026-12-19T06:00:00Z', `Flexship follow-up [${st}] sent · c2`),
+    ev('2026-12-21T01:30:00Z', `Flexship reminder [${st}] sent · c3`),
+    ev('2026-12-21T06:00:00Z', `Flexship reminder [${st}] draft · c4`),
+  ]).get(id)!.get(st)
+  assert.equal(chaseStatusLine(h3, '2026-12-17T02:00:00Z', new Date('2026-12-21T07:00:00Z'), s), 'Already chased 3 times, last 21 Dec, 2pm')
+  // A superseded message never counts: back to "Chase due".
+  const hSup = readHistory([ev('2026-12-21T02:00:00Z', `Flexship chase [${st}] draft · c9`)], new Set(['c9'])).get(id)?.get(st)
+  assert.equal(chaseStatusLine(hSup, '2026-12-21T02:00:00Z', new Date('2026-12-21T03:00:00Z'), s), 'Chase due 22 Dec, 10am')
+  // Another stuck point's history is not this one's (the card reads only its own stuck_at).
+  const other = readHistory([ev('2026-12-21T02:00:00Z', `Flexship chase [Shopify → Flexship] draft · c5`)]).get(id)?.get(st)
+  assert.equal(other, undefined)
 })
 
 clientTests().then(() => console.log(`order tracker rules: ${passed} groups passed`), (e) => { console.error('FAIL Flexship client against the mock portal'); console.error(e); process.exit(1) })

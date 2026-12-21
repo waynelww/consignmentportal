@@ -65,7 +65,7 @@ interface Detail {
   checked_in_at: string | null
   cases: CaseItem[]
   /** Set when the order is stuck at Flexship (lib/orders/chase.ts loadFlexshipCard). */
-  flexship: { item: ChaseItem; whatsapp: string; shipToError: string | null } | null
+  flexship: { item: ChaseItem; whatsapp: string; shipToError: string | null; chaseLine: string } | null
 }
 
 const KIND_LABELS: Record<string, string> = {
@@ -213,6 +213,7 @@ function MessageFlexship({ card }: { card: NonNullable<Detail['flexship']> }) {
           <MessageCircle size={16} /> Open in WhatsApp
         </a>
       </div>
+      <p className="text-xs text-gray-500" data-testid="fx-chase-line">{card.chaseLine}</p>
       <p className="text-xs text-gray-500">For the Flexship group: copy and paste it there. Open in WhatsApp goes to Flexship&apos;s number ({card.whatsapp}). Nothing is sent from XCMS.</p>
     </section>
   )

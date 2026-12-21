@@ -912,6 +912,13 @@ emails and WhatsApp to Flexship are later steps.
     WhatsApp** (wa.me to `order_chase_whatsapp` with the edited text, new tab).
     Nothing is sent from XCMS, nothing is written (no chase row, no case event),
     and the automatic chase is unchanged (`order_chase_send` as it is).
+  - A small grey line under the buttons, `chaseStatusLine()` from the existing
+    chase history of this order's stuck point (case_events "Flexship chase /
+    reminder" rows; superseded messages never count): "Already chased N
+    time(s), last <day time>" once chased (drafts count, as in the Chase
+    Flexship view), else "Chase due <day time>" = placed + `order_chase_after_hours`
+    moved into chase hours (Mon–Sat, `order_chase_hours`), or the next chase
+    time when that is already past. Read only, no migration, nothing logged.
 - **For the CS AI (later steps):**
   - `getOrderStatus` in `lib/orders/status.ts` looks an order up by order no,
     phone or email. It returns the stage, the dates, the open cases, and a

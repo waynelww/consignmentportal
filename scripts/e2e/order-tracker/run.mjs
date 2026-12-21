@@ -53,6 +53,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // ── Local database helpers (service role, local only) ───────────────────────────────────────
 const svc = { apikey: SERVICE, Authorization: `Bearer ${SERVICE}`, 'content-type': 'application/json' }
+/** The card's grey line as the app's own chaseStatusLine() computes it (default chase settings, no history). */
+function expectedChaseLine(placedIso, nowIso) {
+  const code = `import { chaseStatusLine } from './lib/orders/chase'; import { DEFAULT_CHASE } from './lib/orders/targets'; process.stdout.write(chaseStatusLine(undefined, ${JSON.stringify(placedIso)}, new Date(${JSON.stringify(nowIso)}), DEFAULT_CHASE))`
+  return execFileSync('npx', ['tsx', '-e', code], { cwd: root, encoding: 'utf8' })
+}
+/** The app's fmtDayTime() (MYT "21 Dec, 2:30pm"). */
+function appDayTime(iso) {
+  return execFileSync('npx', ['tsx', '-e', `import { fmtDayTime } from './lib/orders/time'; process.stdout.write(fmtDayTime(${JSON.stringify(iso)}))`], { cwd: root, encoding: 'utf8' })
+}
+
 async function rest(p, init = {}) {
   const res = await fetch(`${SUPA}/rest/v1/${p}`, { ...init, headers: { ...svc, ...(init.headers ?? {}) } })
   if (!res.ok) throw new Error(`${p}: ${res.status} ${await res.text()}`)
@@ -559,6 +569,19 @@ async function adminFlow(browser, cookies, vp, phone) {
       const clip = await page.evaluate(() => navigator.clipboard.readText().catch(() => null))
       ok(clip === null || clip === edited, `clipboard ${JSON.stringify(clip)}`)
       ok(/Nothing is sent from XCMS/.test((await card.textContent()) ?? ''), 'note missing')
+      // The grey chase line under the buttons. #27805 was chased by this run's sync (a draft),
+      // so it must match its chase history rows exactly.
+      const line = tid(page, 'fx-chase-line')
+      const [o5] = await rest('order_tracking?select=id&order_name=eq.%2327805')
+      const hist = (await rest(`case_events?select=at,body,cases!inner(order_tracking_id)&cases.order_tracking_id=eq.${o5.id}&kind=eq.alert_sent&body=like.Flexship*&order=at.asc`))
+        .filter((e) => /^Flexship (chase|reminder) /.test(e.body))
+      const wantLine = hist.length ? `Already chased ${hist.length} time${hist.length === 1 ? '' : 's'}, last ${appDayTime(hist.at(-1).at)}` : null
+      const lineText = ((await line.textContent()) ?? '').trim()
+      ok(wantLine ? lineText === wantLine : /^Chase due \d{1,2} [A-Z][a-z]{2}, \d{1,2}(:\d\d)?(am|pm)$/.test(lineText), `chase line ${lineText} (want ${wantLine ?? 'Chase due …'})`)
+      const [btns, lb] = [await tid(page, 'fx-open-wa').boundingBox(), await line.boundingBox()]
+      ok(btns && lb && lb.y >= btns.y + btns.height, 'chase line not under the buttons')
+      const [lc, nc, ls] = await line.evaluate((el) => [getComputedStyle(el).color, getComputedStyle(el.nextElementSibling).color, parseFloat(getComputedStyle(el).fontSize)])
+      ok(lc === nc && ls <= 12, `chase line ${lc} ${ls}px, note ${nc} (small grey)`)
       for (const id of ['fx-copy', 'fx-open-wa']) {
         const b = await tid(page, id).boundingBox()
         ok(b && b.height >= 40, `${id} is ${b?.height}px tall`)
@@ -569,6 +592,42 @@ async function adminFlow(browser, cookies, vp, phone) {
       const log = await (await fetch('http://127.0.0.1:8444/log')).json()
       ok(!log.log.some((l) => l.mutation), 'a Shopify mutation was sent')
       if (phone) await noOverflow(page)
+    })
+
+    await check(S, 'Message Flexship: once chased, the grey line reads "Already chased N time(s), last <day time>" (from the history, read only)', async () => {
+      const [o] = await rest('order_tracking?select=id&order_name=eq.%2327805')
+      const cs = await rest(`cases?select=id&order_tracking_id=eq.${o.id}&order=opened_at.asc`)
+      await page.goto('http://localhost:3000/admin/orders/27805')
+      const stuckAt = ((await tid(page, 'fx-stuck-at').textContent()) ?? '').trim()
+      const n0 = Number((((await tid(page, 'fx-chase-line').textContent()) ?? '').match(/^Already chased (\d+) time/) ?? [, 0])[1])
+      // Two later rows (a day and two days from now), added one at a time.
+      const at1 = new Date(Math.ceil(Date.now() / 3600_000) * 3600_000 + 24 * 3600_000).toISOString()
+      const at2 = new Date(Date.parse(at1) + 24 * 3600_000 + 30 * 60_000).toISOString()
+      const row = (at, word, n) => ({ case_id: cs[0].id, at, actor: 'system', kind: 'alert_sent', body: `Flexship ${word} [${stuckAt}] draft · e2e-chase-${n}` })
+      const plural = (n) => `${n} time${n === 1 ? '' : 's'}`
+      // With no history yet, the first row is the chase; after a chase, they are reminders.
+      await rest('case_events', { method: 'POST', body: JSON.stringify([row(at1, n0 ? 'reminder' : 'chase', 1)]) })
+      try {
+        const before = await (await fetch('http://127.0.0.1:8444/log')).json()
+        await page.reload()
+        await tid(page, 'fx-chase-line').waitFor()
+        let t = (await tid(page, 'fx-chase-line').textContent()) ?? ''
+        ok(t === `Already chased ${plural(n0 + 1)}, last ${appDayTime(at1)}`, t)
+        await rest('case_events', { method: 'POST', body: JSON.stringify([row(at2, 'reminder', 2)]) })
+        await page.reload()
+        await tid(page, 'fx-chase-line').waitFor()
+        t = (await tid(page, 'fx-chase-line').textContent()) ?? ''
+        ok(t === `Already chased ${plural(n0 + 2)}, last ${appDayTime(at2)}`, t)
+        // Read only: the page adds no history row and writes nothing to Shopify.
+        const evs = await rest(`case_events?select=id&case_id=eq.${cs[0].id}&body=like.*e2e-chase-*`)
+        ok(evs.length === 2, `test rows ${evs.length}`)
+        const after = await (await fetch('http://127.0.0.1:8444/log')).json()
+        ok(!after.log.slice(before.log.length).some((l) => l.mutation), 'a Shopify mutation was sent')
+        if (phone) await noOverflow(page)
+        return t
+      } finally {
+        await rest(`case_events?body=like.*e2e-chase-*`, { method: 'DELETE' })
+      }
     })
 
     await check(S, 'order page: a "Product not found" refusal names the Shopify SKUs and what to do', async () => {
@@ -920,6 +979,14 @@ async function messageSweepFlow(browser, cookies, vp) {
           ok(fxText.startsWith("@Roy (Fulfilment Centre) @~R'z @~ateneykin98 hi, ") && fxText.includes('*#27990* (Shopify)') && fxText.endsWith('Thank you! 🙏'), JSON.stringify(fxText))
           // Name / Phone / Address only when not in Flexship at all.
           ok(fxText.includes('\nName: ') === (label !== 'in_flexship'), `ship-to at ${label}: ${JSON.stringify(fxText)}`)
+          // Never chased: "Chase due …" = placed + 24 h in chase hours (under 24 h), else the next chase time.
+          const t0 = new Date().toISOString()
+          const got = ((await tid(page, 'fx-chase-line').textContent()) ?? '').trim()
+          const placed = (facts.placed_at ?? blank.placed_at)
+          const want = [expectedChaseLine(placed, t0), expectedChaseLine(placed, new Date(Date.now() + 60_000).toISOString())]
+          ok(want.includes(got), `chase line at ${label}: ${got} (want ${want.join(' or ')})`)
+          if (label !== 'late (not shipped)') ok(want[0] === expectedChaseLine(placed, placed), `under 24 h the due time is placed + 24 h: ${want[0]}`)
+          fxText += `\n[grey line] ${got}`
         }
         const box = tid(page, 'msg-text')
         await box.waitFor()
