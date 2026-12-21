@@ -1,8 +1,9 @@
 'use client'
 
 // /admin/orders/[orderName] — one order: summary line, timeline, cases with history, links.
-// Links open Shopify / Flexship / J&T pages to look at. "Message customer" fills in a WhatsApp
-// message for a person to read, edit and send themselves (nothing is sent from XCMS).
+// Links open Shopify / Flexship / J&T pages to look at. "Message customer" and "Message Flexship"
+// fill in a WhatsApp message for a person to read, edit and send themselves (nothing is sent from
+// XCMS).
 
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
@@ -11,6 +12,7 @@ import { ArrowLeft, CheckCircle2, Copy, ExternalLink, Loader2, MessageCircle } f
 import { cn } from '@/lib/utils'
 import { fmtDay, fmtDayTime, fmtTime } from '@/lib/orders/time'
 import { customerMessage, waMeMessageLink, type MessageFacts, type MessageLang } from '@/lib/orders/customer-message'
+import { flexshipOrderMessage, waMeLink, type ChaseItem } from '@/lib/orders/flexship-message'
 import { CaseActionDialog, StagePill } from './orders-dashboard'
 
 interface Status {
@@ -62,6 +64,8 @@ interface Detail {
   shopify_link: string | null
   checked_in_at: string | null
   cases: CaseItem[]
+  /** Set when the order is stuck at Flexship (lib/orders/chase.ts loadFlexshipCard). */
+  flexship: { item: ChaseItem; whatsapp: string; shipToError: string | null } | null
 }
 
 const KIND_LABELS: Record<string, string> = {
@@ -172,6 +176,48 @@ function MessageCustomer({ status }: { status: MessageFacts }) {
   )
 }
 
+/**
+ * "Message Flexship": this ONE order's message in Aisyah's group format (tags, ask, the order's
+ * block, thank you), editable. For the Flexship WhatsApp group: copy and paste it there.
+ */
+function MessageFlexship({ card }: { card: NonNullable<Detail['flexship']> }) {
+  const [text, setText] = useState(() => flexshipOrderMessage(card.item))
+  const wa = waMeLink(card.whatsapp, text)
+  return (
+    <section aria-label="Message Flexship" className="rounded-lg border border-gray-200 p-3 space-y-2" data-testid="message-flexship">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-[#0A0A0A]">Message Flexship</h2>
+        <span className="text-xs text-gray-500" data-testid="fx-stuck-at">{card.item.stuckAt}</span>
+      </div>
+      {card.shipToError && (
+        <p className="text-xs text-amber-800" data-testid="fx-shipto-error">Could not read the address from Shopify ({card.shipToError}). Fill in Name, Phone and Address before sending.</p>
+      )}
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        rows={Math.min(14, Math.max(6, text.split('\n').length + 1))}
+        className="block w-full min-w-0 max-lg:min-h-[18rem] rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFD700]"
+        aria-label="Flexship message preview (editable)"
+        data-testid="fx-text"
+      />
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className={btnDark}
+          onClick={async () => { if (await copyText(text)) toast.success('Copied: paste it in the Flexship group'); else toast.error('Could not copy') }}
+          data-testid="fx-copy"
+        >
+          <Copy size={16} /> Copy message
+        </button>
+        <a href={wa} target="_blank" rel="noopener noreferrer" className={cn(btn, 'bg-green-600 text-white hover:bg-green-700')} data-testid="fx-open-wa">
+          <MessageCircle size={16} /> Open in WhatsApp
+        </a>
+      </div>
+      <p className="text-xs text-gray-500">For the Flexship group: copy and paste it there. Open in WhatsApp goes to Flexship&apos;s number ({card.whatsapp}). Nothing is sent from XCMS.</p>
+    </section>
+  )
+}
+
 export function OrderDetail({ orderName }: { orderName: string }) {
   const [data, setData] = useState<Detail | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -278,6 +324,7 @@ export function OrderDetail({ orderName }: { orderName: string }) {
         </div>
         {/* Remount (drop edits) when the facts behind the message change, e.g. after a reload. */}
         <MessageCustomer key={`${customerMessage(s, 'en')}|${customerMessage(s, 'bm')}`} status={s} />
+        {data.flexship && <MessageFlexship key={flexshipOrderMessage(data.flexship.item)} card={data.flexship} />}
         {(s.stage === 'delivered' || s.stage === 'check_in_due') && !data.checked_in_at && (
           <button type="button" onClick={checkIn} disabled={checking} className={btnDark} data-testid="check-in-done">
             {checking ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle2 size={16} />} Check-in done

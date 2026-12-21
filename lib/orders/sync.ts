@@ -11,7 +11,7 @@ import { FlexshipClient, isOutOfTime, type FlexshipReader } from '@/lib/flexship
 import { flexshipConcurrency, flexshipConfigured, redactSecrets } from '@/lib/flexship/config'
 import { fmtSkus, type FlexshipOrderRow, type Scan } from '@/lib/flexship/parse'
 import { notifyCaseInApp } from '@/lib/notify'
-import { BACKFILL_DAYS, SHOPIFY_CURSOR_KEY, SHOPIFY_SKUS_PREFIX, decideShopifyOrder, fetchShopifyPage, fetchShopifySkus, type FetchShopifyPage, type FetchShopifySkus } from './shopify'
+import { BACKFILL_DAYS, SHOPIFY_CURSOR_KEY, SHOPIFY_SKUS_PREFIX, decideShopifyOrder, fetchShopifyPage, fetchShopifySkus, shopifyConfigured, type FetchShipTo, type FetchShopifyPage, type FetchShopifySkus } from './shopify'
 import { caseStuckAt, caseSummary, computeStage, courierFor, dueForStage, expectedCases, flexshipRank, sentByHand } from './stages'
 import { loadTargets } from './targets'
 import { addHoursSkippingSundays, dispatchHoursBetween, fmtDayTime } from './time'
@@ -39,6 +39,8 @@ export interface SyncDeps {
   fetchShopifySkus?: FetchShopifySkus | null
   /** The WhatsApp send for the Flexship chase (tests). Default: the Cloud API when configured. */
   sendWa?: SendWa | null
+  /** Ship-to for chased orders not in Flexship (read-only). null = skip. Default: Shopify when configured. */
+  fetchShipTo?: FetchShipTo | null
 }
 
 export interface SyncSummary {
@@ -708,10 +710,6 @@ export async function backfillRefusedSkus(db: Db, fetchSkus: FetchShopifySkus): 
 
 // ── The run ─────────────────────────────────────────────────────────────────────────────────
 
-function shopifyConfigured() {
-  return !!(process.env.SHOPIFY_STORE_DOMAIN && process.env.SHOPIFY_ADMIN_TOKEN)
-}
-
 export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promise<SyncSummary> {
   const db = deps.db ?? createAdminClient()
   const clock = deps.now ?? (() => new Date())
@@ -782,7 +780,7 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
     // Chase Flexship (drafts in test mode). Every 30-min sync; DB only, quick.
     if (kind === 'sync') {
       try {
-        summary.chase = await runFlexshipChase(db, clock(), { sendWa: deps.sendWa })
+        summary.chase = await runFlexshipChase(db, clock(), { sendWa: deps.sendWa, fetchShipTo: deps.fetchShipTo })
       } catch (e) {
         summary.chase = { error: redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 300) } as ChaseSummary
         console.error('[order-tracker] Flexship chase failed:', summary.chase.error)

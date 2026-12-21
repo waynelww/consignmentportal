@@ -16,13 +16,15 @@ import { caseStuckAt, caseSummary, chaseFor, HAND_LABELS, handKind, isProductNot
 import { addHoursSkippingSundays, dispatchHoursBetween, nextBatch, parseBatches } from '../lib/orders/time'
 import { CUSTOMER_FORBIDDEN, customerLine, teamLine, type LineFacts } from '../lib/orders/lines'
 import { DEFAULT_CHASE, DEFAULT_TARGETS, TARGET_KEYS, chaseFromSettings, defaultSettingValue, parseChaseHours, targetsFromSettings, validateTargetEdit, parseEmails } from '../lib/orders/targets'
+import { shipToFromNode } from '../lib/orders/shopify'
+import { fmtShipAddress, fmtShipPhone } from '../lib/orders/flexship-message'
 import { decideShopifyOrder, fmtShopifySkus, shopifySkusFromLabel, SHOPIFY_SKUS_PREFIX, type ShopifyOrderNode } from '../lib/orders/shopify'
 import { applyFlexshipRow, applyScans, linkMissing } from '../lib/orders/sync'
 import { buildOrderStatus, normaliseOrderName } from '../lib/orders/status'
 import { customerMessage, firstName, msgDay, SIGN_OFF, waMeMessageLink, type MessageLang } from '../lib/orders/customer-message'
 import { INSTANT_ALERT_TYPES, STAGES, STUCK_AT, type OrderRow, type Stage } from '../lib/orders/types'
 import {
-  FLEXSHIP_ASKS, FOLLOW_UP_WORKING_HOURS, MESSAGE_LIMIT, RAISE_AFTER_HOURS, addChaseHours, chaseMessage, orderLine, chaseState, followUpMessage,
+  FLEXSHIP_ASKS, FLEXSHIP_TAGS, FOLLOW_UP_WORKING_HOURS, MESSAGE_LIMIT, RAISE_AFTER_HOURS, STOCK_ASK, addChaseHours, askFor, chaseMessage, flexshipOrderMessage, orderBlock, orderLine, chaseState, followUpMessage,
   chaseable, fulfilledOutsideFlexship, inChaseHours, isSuperseded, nextChaseWindow, planChase, readHistory, splitMessage, waMeLink, type ChaseItem,
 } from '../lib/orders/chase'
 
@@ -1002,15 +1004,19 @@ test('chase: 3 orders due → ONE message, grouped by stuck_at, oldest first', (
   const msg = chaseMessage(plan.newDue, plan.reminders, now)
   assert.equal(msg.length, 1, 'one message')
   const m = msg[0]
-  assert.ok(m.startsWith('Hi Flexship team, hope all is well!'), m)
-  assert.ok(m.trimEnd().endsWith('Thank you!'))
+  // Aisyah's group format: the 3 tags + "hi, " + the first group's ask.
+  assert.ok(m.startsWith(`${FLEXSHIP_TAGS} hi, these orders didn't come into Flexship, can help create them today?\n\n*#28003* (Shopify)`), m)
+  assert.equal(FLEXSHIP_TAGS, "@Roy (Fulfilment Centre) @~R'z @~ateneykin98")
+  assert.ok(m.endsWith('\n\nThank you! 🙏'), m)
   // Groups in the ask order, each with its ask.
-  const order1 = ['Not in Flexship', 'Not packed yet', 'Packed but not handed', 'Shopify not updated'].map((a) => m.indexOf(a))
+  const order1 = ["didn't come into Flexship", 'These are still not packed, can check and arrange to ship today?', 'These are packed but not picked up yet, can make sure they go out in the next pickup?', 'These are shipped but Shopify still shows no tracking, can re-push the tracking?'].map((a) => m.indexOf(a))
   assert.ok(order1.every((x, i) => x > 0 && (i === 0 || x > order1[i - 1])), JSON.stringify(order1))
-  // Per order: order no, DO, tracking, status, SKUs, since + how long.
-  assert.match(m, /#28001 · DO DO-1 · Pending · KB-8B ×1 · since 15 Dec, 1pm \(stuck 1 d 21 h\)/)
-  assert.match(m, /#28005 · DO DO-5 · tracking 630000000005 · Stock Out/)
-  assert.match(m, /#28003 · no Delivery Order · not in Flexship · since 14 Dec, 11am/)
+  // One block per order, a blank line between blocks.
+  assert.ok(m.includes("*#28001* (Shopify)\nWhat's needed: ship today\nSKU: KB-8B ×1\nDO: DO-1 · Status: Pending · Stuck since 15 Dec, 1pm\n"), m)
+  assert.ok(m.includes("*#28005* (Shopify)\nWhat's needed: re-push tracking\nSKU: KB-8B ×1\nDO: DO-5 · Tracking: 630000000005 · Status: Stock Out · Stuck since"), m)
+  // Not in Flexship: Name, Phone, Address (none read here: dashes).
+  assert.ok(m.includes("*#28003* (Shopify)\nWhat's needed: create order\nName: –\nPhone: –\nAddress: –\nDO: none · Status: not in Flexship · Stuck since 14 Dec, 11am"), m)
+  assert.ok(!/Name:/.test(m.slice(m.indexOf('*#28001*'))), 'orders in Flexship: no ship-to')
   // Oldest first inside a group.
   const two = planChase([ci(1, '2026-12-15T05:00:00Z'), ci(6, '2026-12-14T05:00:00Z')], new Map(), now, testMode, null)
   assert.deepEqual(two.newDue.map((i) => i.orderName), ['#28006', '#28001'])
@@ -1034,7 +1040,10 @@ test('chase: an order due at 22:00 goes in the 09:00 message', () => {
   const msg = chaseMessage(at09.newDue, at09.reminders, new Date('2026-12-18T01:00:00Z'))
   assert.equal(msg.length, 1)
   assert.match(msg[0], /#28007/)
-  assert.match(msg[0], /\*Still waiting on:\*\n• #28008 .* · chased 1 time$/m)
+  assert.ok(msg[0].includes('\n\nStill waiting on these, any update?\n\n*#28008* (Shopify)\n'), msg[0])
+  assert.match(msg[0], /^DO: DO-8 · Status: Pending · Stuck since .* · Chased 1 time$/m)
+  // Reminders only: the opener carries the ask.
+  assert.ok(chaseMessage([], at09.reminders, new Date('2026-12-18T01:00:00Z'))[0].startsWith(`${FLEXSHIP_TAGS} hi, still waiting on these, any update?\n\n*#28008*`))
   // Sunday: nothing; Monday 09:00 instead.
   assert.deepEqual(planChase([late], new Map(), new Date('2026-12-20T03:00:00Z'), testMode, null).newDue, [])
 })
@@ -1087,7 +1096,8 @@ test('chase: follow-up 2 working hours after a SENT chase with no reply; never i
   const draft = hist([['o1', '2026-12-17T02:00:00Z', 'Flexship chase [Flexship (not packed)] draft · x1']])
   assert.deepEqual(planChase([item], draft, new Date('2026-12-17T04:00:00Z'), testMode, null).followUps, [])
   assert.deepEqual(planChase([item], sent, new Date('2026-12-17T04:00:00Z'), testMode, null).followUps, [], 'send switched off again: no follow-up')
-  assert.equal(followUpMessage([item], new Date('2026-12-17T04:00:00Z'))[0].split('\n')[0], 'Hi again! Following up on these — any update?')
+  const fu = followUpMessage([item], new Date('2026-12-17T04:00:00Z'))[0]
+  assert.equal(fu, `${FLEXSHIP_TAGS} hi, any update on these?\n\n${orderBlock(item)}\n\nThank you! 🙏`)
 })
 
 test('chase: raised to the team 24 h after the first chase, once', () => {
@@ -1134,7 +1144,9 @@ test('chase message: long lists split into numbered parts', () => {
     assert.ok(p.startsWith(`(${i + 1}/${parts.length})\n`), p.slice(0, 20))
     assert.ok(p.length <= MESSAGE_LIMIT + 12, `part ${i + 1}: ${p.length}`)
   })
-  for (const i of many) assert.equal(parts.filter((p) => p.includes(`${i.orderName} ·`)).length, 1, `${i.orderName} once`)
+  for (const i of many) assert.equal(parts.filter((p) => p.includes(`*${i.orderName}*`)).length, 1, `${i.orderName} once`)
+  // A split never cuts a block: every part's blocks are whole.
+  for (const p of parts) for (const b of p.split('\n\n').filter((x) => x.startsWith('*#'))) assert.equal(b.trimEnd().split('\n').length, 4, b)
   assert.deepEqual(splitMessage(['a', 'b']), ['a\nb'], 'short: one part, no label')
 })
 
@@ -1230,7 +1242,8 @@ test('refused "Product not found": the case names the Shopify SKUs and what to d
   const line = orderLine(ci(1, '2026-12-14T02:00:00Z', 'Shopify → Flexship', { deliveryOrderId: null, flexshipStatus: null, refusedReason: reason, skus: null, shopifySkus: 'PKOLO MEE ×1' }), new Date(now))
   assert.match(line, /refused: Product not found in the product management · Shopify SKUs PKOLO MEE ×1 \(not found in Flexship\)/)
   const msg = chaseMessage([ci(1, '2026-12-14T02:00:00Z', 'Shopify → Flexship', { deliveryOrderId: null, flexshipStatus: null, refusedReason: reason, skus: null, shopifySkus: 'PKOLO MEE ×1' })], [], new Date(now)).join('\n')
-  assert.ok(msg.includes('PKOLO MEE ×1'), msg)
+  assert.ok(msg.includes('SKU: PKOLO MEE ×1 (not found in Flexship)'), msg)
+  assert.ok(msg.includes(`Status: refused (${reason})`), msg)
   // An order in Flexship: no Shopify SKU text.
   assert.ok(!orderLine(ci(2, '2026-12-14T02:00:00Z', 'Flexship (not packed)', { shopifySkus: 'X ×1' }), new Date(now)).includes('Shopify SKUs'))
   // Shopify line items → the stored label.
@@ -1387,5 +1400,50 @@ async function clientTests() {
     mock.kill()
   }
 }
+
+test('Flexship message: insufficient stock, ship-to, one order (Aisyah format)', () => {
+  const now = new Date('2026-12-21T02:00:00Z')
+  const stock = ci(1, '2026-12-19T06:00:00Z', 'Flexship (not packed)', { orderName: '#28119', deliveryOrderId: '5521', flexshipStatus: 'Insufficient Stock', stockIssue: true, skus: 'KB-8B ×1, C26 ×2' })
+  const packed = ci(2, '2026-12-19T05:00:00Z')
+  assert.equal(askFor(stock), STOCK_ASK)
+  assert.equal(askFor(packed).ask, 'these are still not packed, can check and arrange to ship today?')
+  // Status alone also counts as a stock issue.
+  assert.equal(askFor({ ...stock, stockIssue: false }), STOCK_ASK)
+  const m = chaseMessage([stock, packed], [], now)[0]
+  assert.ok(m.startsWith(`${FLEXSHIP_TAGS} hi, these are still not packed`), m)
+  assert.ok(m.indexOf('These show insufficient stock, can check the stock and arrange to ship today?') > m.indexOf('*#28002*'), 'stock right after not packed')
+  assert.ok(m.includes("*#28119* (Shopify)\nWhat's needed: check stock, ship today\nSKU: KB-8B ×1, C26 ×2\nDO: 5521 · Status: Insufficient Stock · Stuck since 19 Dec, 2pm"), m)
+  // Flexship's Seller SKUs if read, else Shopify's.
+  assert.match(orderBlock({ ...stock, skus: null, shopifySkus: 'KB8B ×1' }), /^SKU: KB8B ×1$/m)
+  assert.ok(!/^SKU:/m.test(orderBlock({ ...stock, skus: null, shopifySkus: null })), 'no SKU known: no line')
+  // Not in Flexship: Name, Phone, Address from Shopify.
+  const missing = ci(3, '2026-12-19T03:00:00Z', 'Shopify → Flexship', { deliveryOrderId: null, flexshipStatus: null, skus: null, shopifySkus: 'KB-5B ×2',
+    shipTo: { name: 'Aina Rahman', phone: '+60123456789', address: '12 Jalan Mawar, Taman Sri, 43000 Kajang, Selangor' } })
+  assert.equal(flexshipOrderMessage(missing), [
+    `${FLEXSHIP_TAGS} hi, these orders didn't come into Flexship, can help create them today?`,
+    '',
+    '*#28003* (Shopify)',
+    "What's needed: create order",
+    'SKU: KB-5B ×2',
+    'Name: Aina Rahman',
+    'Phone: +60123456789',
+    'Address: 12 Jalan Mawar, Taman Sri, 43000 Kajang, Selangor',
+    'DO: none · Status: not in Flexship · Stuck since 19 Dec, 11am',
+    '',
+    'Thank you! 🙏',
+  ].join('\n'))
+  // In Flexship but the DO not read yet: still no ship-to (it is in Flexship).
+  assert.ok(!flexshipOrderMessage({ ...packed, deliveryOrderId: null, shipTo: missing.shipTo }).includes('Name:'))
+  // In Flexship: the DO is enough (a ship-to, if any, is not shown).
+  assert.ok(!flexshipOrderMessage({ ...stock, shipTo: missing.shipTo }).includes('Name:'))
+  assert.ok(flexshipOrderMessage(packed).includes(`hi, these are still not packed`))
+  // Shopify → the three lines.
+  assert.deepEqual(shipToFromNode({ id: 'x', phone: null, customer: { displayName: 'Cust', phone: '012-345 6789' },
+    shippingAddress: { name: ' Aina ', phone: null, address1: '12 Jalan Mawar', address2: ' Taman  Sri ', zip: '43000', city: 'Kajang', province: 'Selangor', country: 'Malaysia' } }),
+  { name: 'Aina', phone: '+60123456789', address: '12 Jalan Mawar, Taman Sri, 43000 Kajang, Selangor' })
+  assert.deepEqual(shipToFromNode({ id: 'x', phone: null, customer: null, shippingAddress: null }), { name: null, phone: null, address: null })
+  assert.equal(fmtShipAddress({ address1: '1 Orchard Rd', city: 'Singapore', zip: '238801', country: 'Singapore' }), '1 Orchard Rd, 238801 Singapore, Singapore')
+  assert.equal(fmtShipPhone('  '), null)
+})
 
 clientTests().then(() => console.log(`order tracker rules: ${passed} groups passed`), (e) => { console.error('FAIL Flexship client against the mock portal'); console.error(e); process.exit(1) })

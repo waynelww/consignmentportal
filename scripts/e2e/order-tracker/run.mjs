@@ -529,6 +529,47 @@ async function adminFlow(browser, cookies, vp, phone) {
       await check(S, 'check-in already done: button hidden', async () => { ok(!(await tid(page, 'check-in-done').count()), 'button still shown') })
     }
     if (phone) await check(S, 'order page fits a 390px screen', () => noOverflow(page))
+    await check(S, 'Message Flexship: hidden for a delivered order', async () => {
+      ok(!(await tid(page, 'message-flexship').count()), 'Message Flexship shown on a delivered order')
+    })
+    await check(S, 'Message Flexship: not-in-Flexship order (tags, ask, block, ship-to from Shopify, edit, Copy, Open in WhatsApp)', async () => {
+      await page.goto('http://localhost:3000/admin/orders/27805')
+      await tid(page, 'team-line').waitFor()
+      const card = tid(page, 'message-flexship')
+      await card.waitFor()
+      // Under Message customer, same style.
+      const [mc, fx] = [await tid(page, 'message-customer').boundingBox(), await card.boundingBox()]
+      ok(mc && fx && fx.y > mc.y, `card order: customer ${mc?.y}, flexship ${fx?.y}`)
+      const box = tid(page, 'fx-text')
+      const m = await box.inputValue()
+      const j = JSON.stringify(m)
+      ok(m.startsWith("@Roy (Fulfilment Centre) @~R'z @~ateneykin98 hi, these orders didn't come into Flexship, can help create them today?\n\n*#27805* (Shopify)\n"), j)
+      ok(m.includes("What's needed: create order\n"), j)
+      ok(m.includes('SKU: PKOLO MEE ×1 (not found in Flexship)\n'), j)
+      ok(m.includes('Name: Test Buyer 27805\nPhone: +60120007805\nAddress: 05 Jalan Ujian, Taman Contoh, 43000 Kajang, Selangor\n'), j)
+      ok(/\nDO: none · Status: refused \(.+\) · Stuck since .+\n\nThank you! 🙏$/.test(m), j)
+      ok(!(await tid(page, 'fx-shipto-error').count()), 'ship-to error shown')
+      const edited = `${m}\n(E2E ${vp.width})`
+      await box.fill(edited)
+      const wa = await tid(page, 'fx-open-wa').getAttribute('href')
+      ok(wa === `https://wa.me/601132559998?text=${encodeURIComponent(edited)}`, `wa.me ${wa}`)
+      ok((await tid(page, 'fx-open-wa').getAttribute('target')) === '_blank', 'not a new tab')
+      await tid(page, 'fx-copy').click()
+      await toast(page, /Copied: paste it in the Flexship group/)
+      const clip = await page.evaluate(() => navigator.clipboard.readText().catch(() => null))
+      ok(clip === null || clip === edited, `clipboard ${JSON.stringify(clip)}`)
+      ok(/Nothing is sent from XCMS/.test((await card.textContent()) ?? ''), 'note missing')
+      for (const id of ['fx-copy', 'fx-open-wa']) {
+        const b = await tid(page, id).boundingBox()
+        ok(b && b.height >= 40, `${id} is ${b?.height}px tall`)
+      }
+      const fs = await box.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))
+      if (phone) ok(fs >= 16, `textarea font ${fs}px on a phone`)
+      // Nothing written to Shopify.
+      const log = await (await fetch('http://127.0.0.1:8444/log')).json()
+      ok(!log.log.some((l) => l.mutation), 'a Shopify mutation was sent')
+      if (phone) await noOverflow(page)
+    })
 
     await check(S, 'order page: a "Product not found" refusal names the Shopify SKUs and what to do', async () => {
       await page.goto('http://localhost:3000/admin/orders/27805')
@@ -864,9 +905,21 @@ async function messageSweepFlow(browser, cookies, vp) {
         const head = (await tid(page, 'order-head').textContent()) ?? ''
         if (label === 'cancelled') {
           ok(!(await tid(page, 'message-customer').count()), 'card shown for a cancelled order')
+          ok(!(await tid(page, 'message-flexship').count()), 'Message Flexship shown for a cancelled order')
           ok(!(await page.getByText('Open in WhatsApp').count()), 'Open in WhatsApp shown')
           out.push(`=== cancelled (${head})\n(no message, card hidden)\n`)
           return 'hidden'
+        }
+        // Message Flexship: only while stuck at Flexship (never delivered / done / sent by hand).
+        const fxWanted = ['placed_paid', 'in_flexship', 'refused', 'late (not shipped)'].includes(label)
+        const fxShown = (await tid(page, 'message-flexship').count()) > 0
+        ok(fxShown === fxWanted, `Message Flexship ${fxShown ? 'shown' : 'hidden'} at ${label}`)
+        let fxText = ''
+        if (fxShown) {
+          fxText = await tid(page, 'fx-text').inputValue()
+          ok(fxText.startsWith("@Roy (Fulfilment Centre) @~R'z @~ateneykin98 hi, ") && fxText.includes('*#27990* (Shopify)') && fxText.endsWith('Thank you! 🙏'), JSON.stringify(fxText))
+          // Name / Phone / Address only when not in Flexship at all.
+          ok(fxText.includes('\nName: ') === (label !== 'in_flexship'), `ship-to at ${label}: ${JSON.stringify(fxText)}`)
         }
         const box = tid(page, 'msg-text')
         await box.waitFor()
@@ -901,7 +954,7 @@ async function messageSweepFlow(browser, cookies, vp) {
         }
         if (vp.width < 500) await noOverflow(page)
         if (label === 'late (in transit)') await page.screenshot({ path: path.join(outDir, `message-card-${vp.width}.png`), fullPage: true })
-        out.push(`=== ${label} (${head.replace(/\s+/g, ' ').trim()})\n--EN\n${en}\n--BM\n${bm}\n`)
+        out.push(`=== ${label} (${head.replace(/\s+/g, ' ').trim()})\n--EN\n${en}\n--BM\n${bm}\n${fxText ? `--Flexship\n${fxText}\n` : ''}`)
         return head.replace('#27990', '').trim()
       })
     }

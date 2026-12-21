@@ -13,7 +13,8 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { parseErrorLog, parseOrderList, parseTracking, pickOrderRow, type FlexshipOrderRow, type Parsed } from '../lib/flexship/parse'
 import { FlexshipOutOfTime, type FlexshipReader } from '../lib/flexship/client'
 import { COURIER_READ_MARKER, runOrderTracker } from '../lib/orders/sync'
-import { loadChaseData, loadChaseView, loadNotResolving } from '../lib/orders/chase'
+import { flexshipOrderMessage, loadChaseData, loadChaseView, loadFlexshipCard, loadNotResolving } from '../lib/orders/chase'
+import type { FetchShipTo } from '../lib/orders/shopify'
 import { getOrderStatus } from '../lib/orders/status'
 import { loadStuckOnStock, runReport } from '../lib/orders/reports'
 import type { ShopifyOrderNode, ShopifyOrdersPage } from '../lib/orders/shopify'
@@ -123,9 +124,15 @@ let lastReader: FakeReader | null = null
 const reader = () => (lastReader = new FakeReader())
 
 const at = (iso: string) => () => new Date(iso)
+/** Fake Shopify ship-to (the live one is read-only GraphQL); records which orders were asked for. */
+const shipToAsked: string[] = []
+const fakeShipTo: FetchShipTo = async (ids) => {
+  shipToAsked.push(...ids)
+  return new Map(ids.map((id) => [id, { name: 'Test Buyer', phone: '+60123456789', address: '1 Jalan Ujian, 43000 Kajang, Selangor' }]))
+}
 const run = (kind: 'sync' | 'refresh', when: string, extra: Partial<Parameters<typeof runOrderTracker>[1]> = {}) =>
   // One order at a time unless a step asks for more (several steps check what happens in order).
-  runOrderTracker(kind, { db, now: at(when), fetchShopifyPage: fakeShopify, flexship: reader, budgetMs: 50_000, flexshipConcurrency: 1, ...extra })
+  runOrderTracker(kind, { db, now: at(when), fetchShopifyPage: fakeShopify, flexship: reader, budgetMs: 50_000, flexshipConcurrency: 1, fetchShipTo: fakeShipTo, ...extra })
 
 async function count(table: string, filter?: (q: ReturnType<SupabaseClient['from']>['select'] extends (...a: never[]) => infer R ? R : never) => unknown) {
   let q = db.from(table).select('*', { count: 'exact', head: true })
@@ -889,8 +896,22 @@ async function main() {
     assert.equal(rows[0].status, 'draft')
     assert.equal(rows[0].sent_to, '+60 11-3255 9998')
     assert.deepEqual([...rows[0].order_names].sort(), due.map((i) => i.orderName).sort())
-    for (const i of due) assert.ok(rows[0].message.includes(`${i.orderName} · `), i.orderName)
-    assert.match(rows[0].message, /^Hi Flexship team, hope all is well!/)
+    for (const i of due) assert.ok(rows[0].message.includes(`*${i.orderName}* (Shopify)`), i.orderName)
+    assert.match(rows[0].message, /^@Roy \(Fulfilment Centre\) @~R'z @~ateneykin98 hi, /)
+    assert.ok(rows[0].message.endsWith('Thank you! 🙏'), rows[0].message)
+    // Orders with no Delivery Order carry Name / Phone / Address (read from Shopify); the others don't.
+    const noDo = due.filter((i) => !i.deliveryOrderId && !i.flexshipStatus)
+    assert.equal(rows[0].message.split('Name: Test Buyer\nPhone: +60123456789\nAddress: 1 Jalan Ujian, 43000 Kajang, Selangor\nDO: none').length - 1, noDo.length, rows[0].message)
+    assert.deepEqual([...new Set(shipToAsked)].sort(), [...new Set(noDo.map((i) => i.shopifyOrderId!))].sort(), 'ship-to read only for orders not in Flexship')
+    // The order page's card: the same block, one order, read-only.
+    const one = due[0]
+    const card = await loadFlexshipCard(db, one.orderName, { fetchShipTo: fakeShipTo })
+    assert.ok(card, 'card shown for a chased order')
+    assert.equal(card!.item.stuckAt, one.stuckAt)
+    assert.equal(card!.whatsapp, '+60 11-3255 9998')
+    const cm = flexshipOrderMessage(card!.item)
+    assert.ok(cm.startsWith("@Roy (Fulfilment Centre) @~R'z @~ateneykin98 hi, ") && cm.includes(`*${one.orderName}* (Shopify)`) && cm.endsWith('Thank you! 🙏'), cm)
+    assert.equal((await chaseRows()).length, 1, 'the card writes nothing')
     assert.equal(waCalls.length, 0, 'send=false: WhatsApp never called')
     assert.equal(await flexshipWa(), 0, 'no WhatsApp message logged')
     assert.equal(await chaseNotes(`Flexship chase ready (${due.length} orders)`), 2, 'in-app alert to admin + ops')
@@ -902,7 +923,7 @@ async function main() {
     const v = await loadChaseView(db, new Date('2027-01-05T02:00:00Z'))
     assert.equal(v.settings.send, false)
     assert.equal(v.drafts[0].message, rows[0].message)
-    assert.match(v.drafts[0].waLink, /^https:\/\/wa\.me\/601132559998\?text=Hi%20Flexship/)
+    assert.match(v.drafts[0].waLink, /^https:\/\/wa\.me\/601132559998\?text=%40Roy%20\(Fulfilment%20Centre\)%20%40~R'z%20%40~ateneykin98%20hi%2C%20/)
     assert.ok(v.groups.flatMap((g) => g.orders).every((o) => o.state === 'chased'))
   })
 
@@ -933,8 +954,8 @@ async function main() {
     const rows = await chaseRows()
     assert.equal(rows.length, 2, 'ONE new message')
     assert.ok(rows[1].order_names.includes('#27820'))
-    assert.match(rows[1].message, /\*Still waiting on:\*/)
-    assert.match(rows[1].message, /chased 1 time/)
+    assert.match(rows[1].message, /\n\nStill waiting on these, any update\?\n\n\*#/)
+    assert.match(rows[1].message, /Chased 1 time/)
     assert.ok(rows[1].message.indexOf('#27820') < rows[1].message.indexOf('Still waiting on'), 'new order in the groups, above the reminders')
     assert.equal(waCalls.length, 0)
   })
@@ -963,7 +984,7 @@ async function main() {
     assert.equal(s.chase?.chased, 1)
     assert.equal(waCalls.length, 1, 'one WhatsApp')
     assert.equal(waCalls[0].to, '601132559998')
-    assert.match(waCalls[0].text, /#27821 · /)
+    assert.match(waCalls[0].text, /\*#27821\* \(Shopify\)/)
     const last = (await chaseRows()).at(-1)!
     assert.equal(last.status, 'sent')
     assert.equal(await flexshipWa(), 1, 'logged in wa_messages')
@@ -971,7 +992,7 @@ async function main() {
     assert.equal((await run('sync', '2027-01-06T05:04:00Z', { sendWa })).chase?.followedUp, 0)
     assert.equal((await run('sync', '2027-01-06T05:05:00Z', { sendWa })).chase?.followedUp, 1)
     assert.equal(waCalls.length, 2)
-    assert.match(waCalls[1].text, /^Hi again! Following up on these — any update\?/)
+    assert.match(waCalls[1].text, /^@Roy \(Fulfilment Centre\) @~R'z @~ateneykin98 hi, any update on these\?\n\n\*#/)
     assert.match(waCalls[1].text, /#27821/)
     assert.equal((await chaseRows()).at(-1)!.kind, 'follow_up')
     assert.equal((await run('sync', '2027-01-06T06:00:00Z', { sendWa })).chase?.followedUp, 0, 'ONE follow-up')
@@ -1025,6 +1046,8 @@ async function main() {
     const s2 = await run('sync', '2027-01-07T03:30:00Z', { sendWa }) // 11:30 MYT
     assert.equal(s2.chase?.superseded, 1)
     assert.equal((await orderBy('#27832')).stage, 'done')
+    assert.equal(await loadFlexshipCard(db, '#27832', { fetchShipTo: fakeShipTo }), null, 'no Message Flexship card once sent by hand / done')
+    assert.ok(await loadFlexshipCard(db, '#27833', { fetchShipTo: fakeShipTo }), 'still shown for the order still stuck')
     const { data: old } = await db.from('order_flexship_chases').select('status, error').eq('id', draft.id).single()
     assert.equal((old as { status: string }).status, 'draft', 'status kept (the table allows draft/sent/failed only)')
     assert.match((old as { error: string }).error, /^Superseded: #27832 fulfilled in Shopify/)

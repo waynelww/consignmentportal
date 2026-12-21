@@ -51,6 +51,17 @@ https.createServer({ key: readFileSync(dir + 'mock-key.pem'), cert: readFileSync
     const mutation = /\bmutation\b/.test(query)
     state.log.push({ at: Date.now(), path: req.url, method: req.method, mutation, query: query.trim().slice(0, 40) })
     if (mutation) { res.writeHead(400); res.end('{"errors":[{"message":"mock refuses mutations"}]}'); return }
+    if (/OrderTrackerShipTo/.test(query)) {
+      // Ship-to for orders not in Flexship (Message Flexship / the chase): made-up address.
+      const byId = new Map(orders().map((o) => [o.id, o]))
+      const nodes = (parsed.variables?.ids ?? []).map((id) => {
+        const o = byId.get(id)
+        return o ? { id, phone: o.phone, customer: o.customer, shippingAddress: { ...o.shippingAddress, address1: `${String(o.name).slice(-2)} Jalan Ujian`, address2: 'Taman Contoh', zip: '43000', city: 'Kajang', country: 'Malaysia' } } : null
+      })
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ data: { nodes } }))
+      return
+    }
     if (!/\borders\s*\(/.test(query)) { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"data":{}}'); return }
     const all = orders()
     const start = parsed.variables?.after ? Number(parsed.variables.after) : 0
