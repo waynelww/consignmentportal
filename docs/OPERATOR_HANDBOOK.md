@@ -24,7 +24,7 @@ Live at **https://consignmentportal.vercel.app**. One Next.js app serving:
 |---|---|---|
 | Code | GitHub `waynelww/consignmentportal` | repo collaborator |
 | Hosting | Vercel (Hobby) — auto-deploys every push to `main` | push access = deploy ability |
-| Function region | `syd1` (Sydney), set by `"regions"` in `vercel.json` (14 Dec 2026) so server code runs next to Supabase (ap-southeast-2). Hobby allows one region at no cost; the default was `iad1` (US East) | changing it = a code change |
+| Function region | `syd1` (Sydney), set by `"regions"` in `vercel.json` (14 Dec 2026) so server code runs next to Supabase (ap-southeast-2). Hobby allows one region at no cost; the default was `iad1` (US East). Exception (21 Dec 2026): the three Flexship routes (order-tracker sync cron, Orders "Refresh now", "Test Flexship connection") set `preferredRegion = 'sin1'` in their route files, next to Flexship in Malaysia; see "Order tracker" → "Flexship region, time limit and kept session" | changing it = a code change |
 | Database | Supabase project `mhdyurnrmpjxsjbhbxrp` | dashboard invite |
 | Shop | Shopify store `3127c9.myshopify.com` (xocks.co) | staff account if dashboard work needed |
 | Email marketing | Klaviyo | account invite if flows/templates needed |
@@ -51,7 +51,9 @@ env vars. Key names: `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`,
    A handful of pre-existing implicit-`any` errors are known and ignorable.
 3. **This Next.js version differs from training data.** Read
    `node_modules/next/dist/docs/` before writing framework code (AGENTS.md).
-4. **Vercel Hobby has a 60s function ceiling.** A killed function returns an
+4. **Vercel Hobby functions: 60 s is this repo's usual `maxDuration`** (Hobby with
+   Fluid compute allows up to 300 s; the order tracker's Flexship routes use 300
+   since 21 Dec 2026). A killed function returns an
    empty body, which Safari surfaces as "The string did not match the
    expected pattern". Long jobs must batch/parallelise (see
    `lib/shopify/sync-inventory.ts`) and clients must guard `res.json()`.
@@ -1014,11 +1016,41 @@ emails and WhatsApp to Flexship are later steps.
   | `FLEXSHIP_USERNAME`, `FLEXSHIP_PASSWORD` | The sign-in (required to connect) | — |
   | `FLEXSHIP_TIMEOUT_MS` | How long one Flexship request may take. Pages normally answer in 1–2 s. On 18 Dec 2026 every cron run at exactly :00 / :30 stalled on its first pages at both 15 s and 30 s, while runs at other minutes read fine (see "Slow Flexship"); 30 s just let one stall eat the whole run. Clamped to 5000–45000 | `20000` |
   | `FLEXSHIP_CONCURRENCY` | How many orders a run reads side by side. Request starts stay 400 ms apart whatever this is (at most ~2.5 a second); `1` = the old one-at-a-time reading. Clamped to 1–4 | `3` |
+- **Flexship region, time limit and kept session (21 Dec 2026).** Live runs on
+  21 Dec took 20–39 s just to sign in from `syd1` (the account page alone up to
+  20 s), had 1–4 timeouts a run, mostly ended out of time, and 9 of 20 read 0
+  orders, while Flexship answers in ~0.4 s from Malaysia. So:
+  - The three Flexship routes (`app/api/cron/order-tracker-sync`,
+    `app/api/admin/orders/refresh`, `app/api/admin/orders/flexship-test`)
+    export `preferredRegion = 'sin1'` (Singapore) and `maxDuration = 300` (the
+    Hobby maximum). Every other route stays in `syd1` next to Supabase
+    (`vercel.json` unchanged). The build records this in
+    `.next/server/functions-config-manifest.json` (`regions: ["sin1"]`).
+  - The run's budget is the route's `maxDuration` (`budgetMs`); Flexship stops
+    reading new orders `flexshipReserveMs` before it: 30 s at 300 s
+    (`lib/orders/sync.ts`). The pick of up to 90 orders a run is unchanged. The
+    "one run at a time" lock covers budget + 10 s (was 70 s).
+  - **Kept session.** The Flexship session cookie is kept between runs,
+    server-side only, in `hr_secrets` key `flexship_session` (RLS on, no
+    policies: service role only; `lib/flexship/session.ts`). No migration. A
+    run reuses it with no sign-in request; the first page that goes to the
+    sign-in route means Flexship dropped it: one sign-in (shared by the
+    side-by-side readers), then the page is read again. A page that goes to
+    sign-in right after a fresh sign-in = "sign-in refused or not kept" (and the
+    saved session is forgotten). With a kept session the separate account-page
+    check is skipped (the POST's own answer and the next page prove it). At the
+    end the run saves the cookie and does NOT sign out. The cookie is never
+    logged, returned, or written to a run summary. "Test Flexship connection"
+    uses the same session (it says "Reused the saved session" or "Signed in").
+    To force a fresh sign-in, delete that `hr_secrets` row.
+  - Run summary (and cron log line): `summary.region` (`VERCEL_REGION`, e.g.
+    `sin1`), `summary.flexship.totalMs` (the whole Flexship pass),
+    `sessionReused`, `signIns` (fresh sign-ins this run) and `signInMs`.
 - **Slow Flexship.** A GET that times out is tried once more; the sign-in POST
   is never sent twice. Both tries timing out = "could not reach Flexship
-  (TimeoutError after N s)", a Flexship error. The run keeps Vercel's 60 s limit
-  (`maxDuration` 60, 50 s run budget; Flexship reads stop 10 s before the end so
-  the update still runs). If the time runs out, Flexship reads stop cleanly:
+  (TimeoutError after N s)", a Flexship error. Since 21 Dec 2026 the run has
+  300 s (see above; before: 60 s, 50 s budget, Flexship stopping 10 s before
+  the end). If the time runs out, Flexship reads stop cleanly:
   `summary.flexship.outOfTime = true`, `flexship_ok` stays true, fewer orders are
   read (`ordersRead` of `due`), and the next run reads on. That
   is not an error and does not put cases on hold. The cron log line shows

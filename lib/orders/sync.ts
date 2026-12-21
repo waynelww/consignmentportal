@@ -2,12 +2,14 @@
 // due time and cases. Used by the 30-minute cron job and the "Refresh now" button.
 //
 // READ-ONLY towards Shopify and Flexship. Writes only to the tracker tables (service role),
-// the settings watermark, and team notifications. Fits Vercel's 60 s limit: Shopify gets up to
-// ~20 s, Flexship reads stop at the time budget, oldest-due orders first.
+// the settings watermark, and team notifications. The routes run in sin1 (next to Flexship) with
+// maxDuration 300 and pass budgetMs = maxDuration: Shopify gets up to ~20 s, Flexship reads stop
+// 30 s before the function limit (FLEXSHIP_RESERVE), oldest-due orders first.
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { insertWithSequenceCode } from '@/lib/sequence-code'
 import { FlexshipClient, isOutOfTime, type FlexshipReader } from '@/lib/flexship/client'
+import { dbSessionStore } from '@/lib/flexship/session'
 import { flexshipConcurrency, flexshipConfigured, redactSecrets, shopifyNumericId } from '@/lib/flexship/config'
 import { errorLogVerdict, fmtSkus, type FlexshipOrderRow, type Scan } from '@/lib/flexship/parse'
 import { notifyCaseInApp } from '@/lib/notify'
@@ -31,7 +33,8 @@ export interface SyncDeps {
   fetchShopifyPage?: FetchShopifyPage | null
   /** null = Flexship not connected. Default: FlexshipClient when FLEXSHIP_* env vars are set. */
   flexship?: (() => FlexshipReader) | null
-  /** Total time budget in ms (default 50 s). */
+  /** Total time budget in ms: the route's maxDuration (default 50 s). Flexship stops reading new
+   * orders flexshipReserveMs(budget) before it (30 s at 300 s). */
   budgetMs?: number
   /** Orders read side by side (default FLEXSHIP_CONCURRENCY, 3). The client spaces request starts. */
   flexshipConcurrency?: number
@@ -46,6 +49,8 @@ export interface SyncDeps {
 export interface SyncSummary {
   skipped?: 'already_running'
   runId: string | null
+  /** The Vercel region the function ran in (VERCEL_REGION; null locally). */
+  region: string | null
   shopify: { read: boolean; pages: number; tracked: number; skipped: Record<string, number>; ended: number; error?: string }
   flexship: {
     connected: boolean; ok: boolean; ordersRead: number; requests: number; refused: number; error?: string
@@ -57,6 +62,10 @@ export interface SyncSummary {
     signInMs?: number; timeouts?: number; slowest?: { route: string; ms: number }
     /** Per-order error-log lookups (orders not in Flexship); POS rows ignored; pages with no readable table. */
     errorLogReads?: number; posIgnored?: number; errorLogNoTable?: number
+    /** Wall time of the whole Flexship pass (sign-in, reads, saving the session), ms. */
+    totalMs?: number
+    /** The saved session was reused (no sign-in at the start); fresh sign-ins this run. */
+    sessionReused?: boolean; signIns?: number
   }
   recompute: { orders: number; stageChanges: number; casesOpened: number; casesAutoResolved: number; alerts: number; casesHeld?: boolean; error?: string }
   /** Flexship stopped pulling Shopify orders (one shop-wide case). */
@@ -268,6 +277,7 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
       timing(reader, s)
       return
     }
+    s.requests = reader.requests
     s.error = redactSecrets(e instanceof Error ? e.message : String(e))
     s.ok = false
     timing(reader, s)
@@ -393,7 +403,9 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
   } catch (e) {
     stopOn(Infinity, e) // the due query itself
   } finally {
-    await reader.signOut()
+    // Keep the session for the next run (no sign-out) when the reader can; otherwise sign out.
+    if (reader.keepSession) await reader.keepSession()
+    else await reader.signOut()
     s.requests = reader.requests
     const retries = (reader as { retries?: number }).retries
     if (retries) s.retries = retries
@@ -408,6 +420,11 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
 
 /** Copy the reader's timing into the summary (only what is worth a look). */
 function timing(reader: FlexshipReader, s: SyncSummary['flexship']) {
+  if (reader.sessionReused !== undefined) s.sessionReused = reader.sessionReused
+  if (reader.signIns !== undefined) s.signIns = reader.signIns
+  // With a saved session the sign-in may happen mid-run (first page that bounced): count that time.
+  const lazy = (reader as { signInMs?: number }).signInMs
+  if (typeof lazy === 'number' && reader.sessionReused) s.signInMs = lazy
   if (reader.timeouts) s.timeouts = reader.timeouts
   if (reader.slowest) s.slowest = { route: reader.slowest.route, ms: reader.slowest.ms }
 }
@@ -729,6 +746,11 @@ export async function backfillRefusedSkus(db: Db, fetchSkus: FetchShopifySkus): 
 
 // ── The run ─────────────────────────────────────────────────────────────────────────────────
 
+/** How long before the function limit Flexship stops reading new orders: 30 s at 300 s (10 s at the old 50 s). */
+export function flexshipReserveMs(budgetMs: number): number {
+  return Math.round(Math.min(30_000, Math.max(10_000, budgetMs * 0.2)))
+}
+
 export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promise<SyncSummary> {
   const db = deps.db ?? createAdminClient()
   const clock = deps.now ?? (() => new Date())
@@ -738,6 +760,7 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
 
   const summary: SyncSummary = {
     runId: null,
+    region: process.env.VERCEL_REGION || null,
     shopify: { read: false, pages: 0, tracked: 0, skipped: {}, ended: 0 },
     flexship: { connected: false, ok: true, ordersRead: 0, requests: 0, refused: 0 },
     recompute: { orders: 0, stageChanges: 0, casesOpened: 0, casesAutoResolved: 0, alerts: 0 },
@@ -746,7 +769,7 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
   // One run at a time (cron + a button press can overlap).
   const { data: running } = await db.from('order_tracker_runs').select('id')
     .in('kind', ['sync', 'refresh']).is('finished_at', null)
-    .gte('started_at', new Date(now.getTime() - 70_000).toISOString()).limit(1)
+    .gte('started_at', new Date(now.getTime() - (budget + 10_000)).toISOString()).limit(1)
   if (running?.length) return { ...summary, skipped: 'already_running' }
 
   const { data: run } = await db.from('order_tracker_runs').insert({ kind, started_at: now.toISOString() }).select('id').single()
@@ -767,11 +790,18 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
       }
     }
 
-    const makeReader = deps.flexship === undefined ? (flexshipConfigured() ? () => new FlexshipClient() : null) : deps.flexship
+    const makeReader = deps.flexship === undefined
+      ? (flexshipConfigured() ? () => new FlexshipClient(undefined, undefined, { session: dbSessionStore(db) }) : null)
+      : deps.flexship
     phase = 'flexship'
     if (makeReader) {
       summary.flexship.connected = true
-      await flexshipPass(db, makeReader(), now, started + budget - 10_000, kind === 'refresh' ? 2 * 60_000 : 25 * 60_000, summary.flexship, deps.flexshipConcurrency ?? flexshipConcurrency())
+      const flexStarted = Date.now()
+      try {
+        await flexshipPass(db, makeReader(), now, started + budget - flexshipReserveMs(budget), kind === 'refresh' ? 2 * 60_000 : 25 * 60_000, summary.flexship, deps.flexshipConcurrency ?? flexshipConcurrency())
+      } finally {
+        summary.flexship.totalMs = Date.now() - flexStarted
+      }
       if (summary.flexship.error) console.error('[order-tracker] Flexship read failed:', summary.flexship.error)
     } else {
       summary.flexship.ok = false
@@ -823,7 +853,7 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
         flexship_connected: summary.flexship.connected,
         flexship_ok: summary.flexship.connected ? summary.flexship.ok : null,
         flexship_error: summary.flexship.error ?? null,
-        summary: { shopify: summary.shopify, flexship: summary.flexship, recompute: summary.recompute, link: summary.link, chase: summary.chase },
+        summary: { region: summary.region, shopify: summary.shopify, flexship: summary.flexship, recompute: summary.recompute, link: summary.link, chase: summary.chase },
       }).eq('id', summary.runId)
     }
   }

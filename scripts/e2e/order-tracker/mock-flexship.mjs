@@ -2,7 +2,7 @@
 // Made-up orders. Listens on 127.0.0.1 only. Logs every request so the E2E can prove the tracker
 // only signs in, searches, opens pages and signs out (no other POST, no clicks on anything else).
 //   :8555  the "portal"      (FLEXSHIP_BASE_URL=http://127.0.0.1:8555)
-//   :8556  control: POST /mode {"mode":"ok"|"changed"|"captcha"|"bounce"}, GET /log, POST /clearlog,
+//   :8556  control: POST /expire (forget every session, like Flexship timing one out), POST /mode {"mode":"ok"|"changed"|"captcha"|"bounce"}, GET /log, POST /clearlog,
 //          POST /slow {"method":"GET","route":"account/order","ms":1500,"times":1} (answer late, like
 //          the real portal on a bad day; times -1 = always; {} clears)
 //          POST /shipped {"#27802":"630000000002"} (those orders show Stock Out with that J&T no; {} clears)
@@ -177,6 +177,7 @@ const control = http.createServer((req, res) => {
     if (req.url === '/shipped') { shipped = JSON.parse(body || '{}'); return res.end(JSON.stringify({ shipped })) }
     if (req.url === '/tracking') { TRACKING = { ...TRACKING_DEFAULT, ...JSON.parse(body || '{}') }; return res.end(JSON.stringify({ tracking: TRACKING })) }
     if (req.url === '/errorlog') { ERRORLOG = { ...ERRORLOG_DEFAULT, ...JSON.parse(body || '{}') }; return res.end(JSON.stringify({ errorlog: ERRORLOG })) }
+    if (req.url === '/expire') { const n = sessions.size; sessions.clear(); return res.end(JSON.stringify({ expired: n })) }
     if (req.url === '/log') return res.end(JSON.stringify({ log }))
     if (req.url === '/clearlog') { const l = log.splice(0); return res.end(JSON.stringify({ log: l })) }
     res.statusCode = 404

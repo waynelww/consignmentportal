@@ -1,21 +1,27 @@
 /**
  * POST /api/admin/orders/flexship-test (super_admin only)
- * Signs in to Flexship (and proves the session is kept), looks up one known order on the Delivery
- * Order page, reads the error log of the newest order not in Flexship and one tracking page, signs out, and reports what it found:
- * counts, column names and statuses only. No customer details, no password.
+ * Opens the Flexship session the runs use (the saved session cookie, or a fresh sign-in when there
+ * is none or it has expired), looks up one known order on the Delivery Order page, reads the error
+ * log of the newest order not in Flexship and one tracking page, keeps the session for the next
+ * run (no sign-out, like the runs), and reports what it found: counts, column names and statuses
+ * only. No customer details, no password, no cookie.
  *
  * It also saves a REDACTED structure snapshot of that order's Delivery Order page to
  * order_tracker_runs.summary.snapshot (header texts, cell class names, link addresses with numbers
  * replaced by N; no customer text), plus summary.sign_in (routes and yes/no only), so the reader
- * can be tuned from it. Read-only: sign-in, GET pages, sign-out.
+ * can be tuned from it. Read-only: sign-in, GET pages.
+ *
+ * Same region and time limit as the run: sin1, 300 s (see app/api/cron/order-tracker-sync).
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { json, requireOrdersAdmin } from '@/lib/orders/admin'
 import { FlexshipClient } from '@/lib/flexship/client'
+import { dbSessionStore } from '@/lib/flexship/session'
 import { flexshipConfigured, redactSecrets, scrubSecrets, shopifyNumericId } from '@/lib/flexship/config'
 import { errorLogVerdict, pageSnapshot, parseOrderList, pickOrderRow, type PageSnapshot } from '@/lib/flexship/parse'
 
-export const maxDuration = 60
+export const preferredRegion = 'sin1'
+export const maxDuration = 300
 
 /** The order to look up: the newest one Flexship has known, else the newest real paid order. */
 async function knownOrder(db: SupabaseClient): Promise<string | null> {
@@ -37,15 +43,22 @@ export async function POST() {
   let ok = false
   let snapshot: PageSnapshot | null = null
   let signIn: Record<string, unknown> | null = null
+  let flexshipMs: number | null = null
+  const flexStarted = Date.now()
   if (!flexshipConfigured()) {
     steps.push({ step: 'Sign in', ok: false, detail: 'Flexship not connected: FLEXSHIP_USERNAME / FLEXSHIP_PASSWORD are not set in Vercel' })
   } else {
-    // Same 60 s function limit as the run: stop reading at 50 s so the result is still saved.
-    const client = new FlexshipClient(undefined, undefined, { deadline: started.getTime() + 50_000 })
+    // Same function limit as the run: stop reading 30 s before it so the result is still saved.
+    const client = new FlexshipClient(undefined, undefined, { deadline: started.getTime() + maxDuration * 1000 - 30_000, session: dbSessionStore(auth.db) })
     try {
       try {
         await client.signIn()
-        steps.push({ step: 'Sign in', ok: true, detail: 'Signed in (account page opened without going back to sign-in)' })
+        steps.push({
+          step: 'Sign in', ok: true,
+          detail: client.sessionReused
+            ? `Reused the saved session${typeof client.signInTrace.saved_minutes_ago === 'number' ? ` (saved ${client.signInTrace.saved_minutes_ago} min ago)` : ''}; signs in again only if a page goes to sign-in`
+            : `Signed in (${Math.round(client.signInMs / 100) / 10} s; the session is kept for the next runs)`,
+        })
       } finally {
         signIn = { ...client.signInTrace }
       }
@@ -97,14 +110,20 @@ export async function POST() {
     } catch (e) {
       steps.push({ step: steps.length ? 'Read' : 'Sign in', ok: false, detail: redactSecrets(e instanceof Error ? e.message : String(e)) })
     } finally {
-      await client.signOut()
-      steps.push({ step: 'Sign out', ok: true, detail: `${client.requests} request(s) in total` })
+      const reSigned = client.sessionReused && client.signIns > 0
+      if (reSigned) signIn = { ...client.signInTrace }
+      await client.keepSession()
+      steps.push({
+        step: 'Session', ok: true,
+        detail: `${reSigned ? `the saved session had expired: signed in again (${Math.round(client.signInMs / 100) / 10} s); ` : ''}kept for the next run · ${client.requests} request(s) · Flexship ${Math.round((Date.now() - flexStarted) / 100) / 10} s · region ${process.env.VERCEL_REGION || 'local'}`,
+      })
+      flexshipMs = Date.now() - flexStarted
     }
   }
   const firstFail = steps.find((s) => !s.ok)
   if (run) {
     // The snapshot holds no page text, but scrub the credentials anyway before storing it.
-    const summary = JSON.parse(scrubSecrets(JSON.stringify({ steps, sign_in: signIn, snapshot })))
+    const summary = JSON.parse(scrubSecrets(JSON.stringify({ region: process.env.VERCEL_REGION || null, flexship_ms: flexshipMs, steps, sign_in: signIn, snapshot })))
     await auth.db.from('order_tracker_runs').update({
       finished_at: new Date().toISOString(), ok, flexship_connected: flexshipConfigured(), flexship_ok: ok,
       flexship_error: firstFail ? redactSecrets(`${firstFail.step}: ${firstFail.detail}`) : null, summary,

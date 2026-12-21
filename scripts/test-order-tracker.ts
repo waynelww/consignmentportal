@@ -12,6 +12,7 @@ import {
 } from '../lib/flexship/parse'
 import { errorLogSearchPath, flexshipConcurrency, flexshipTimeoutMs, isLoginRoute, orderSearchPath, redactSecrets, shopifyNumericId } from '../lib/flexship/config'
 import { FlexshipClient, FlexshipOutOfTime } from '../lib/flexship/client'
+import { memorySessionStore } from '../lib/flexship/session'
 import { caseStuckAt, caseSummary, chaseFor, HAND_LABELS, handKind, isProductNotFound, PRODUCT_NOT_FOUND_ADVICE, refusedSummary, checkinSkipped, computeStage, courierFor, fmtStuck, orderStuckAt, TRACKING_NOT_IN_SHOPIFY_HOURS, deliveryDue, dueForStage, expectedCases, labelDue, pickupDue, regionForState, sentByHand, type StageFacts, type CaseFacts } from '../lib/orders/stages'
 import { addHoursSkippingSundays, dispatchHoursBetween, nextBatch, parseBatches } from '../lib/orders/time'
 import { CUSTOMER_FORBIDDEN, customerLine, teamLine, type LineFacts } from '../lib/orders/lines'
@@ -19,7 +20,7 @@ import { DEFAULT_CHASE, DEFAULT_TARGETS, TARGET_KEYS, chaseFromSettings, default
 import { shipToFromNode } from '../lib/orders/shopify'
 import { fmtShipAddress, fmtShipPhone, notFoundSkus, parseShopifySkus, skuLine } from '../lib/orders/flexship-message'
 import { decideShopifyOrder, fmtShopifySkus, shopifySkusFromLabel, SHOPIFY_SKUS_PREFIX, type ShopifyOrderNode } from '../lib/orders/shopify'
-import { applyFlexshipRow, applyScans, linkMissing } from '../lib/orders/sync'
+import { applyFlexshipRow, applyScans, flexshipReserveMs, linkMissing } from '../lib/orders/sync'
 import { buildOrderStatus, normaliseOrderName } from '../lib/orders/status'
 import { customerMessage, firstName, msgDay, SIGN_OFF, waMeMessageLink, type MessageLang } from '../lib/orders/customer-message'
 import { INSTANT_ALERT_TYPES, STAGES, STUCK_AT, type OrderRow, type Stage } from '../lib/orders/types'
@@ -1455,6 +1456,64 @@ async function clientTests() {
     assert.deepEqual(reads.map((x) => x.ref ?? x.route), ['#27803', 'information/order_tracking/orderTrackingSearch', '#27899', 'information/order_tracking/orderTrackingSearch', '#27803', '#27803'], 'started in call order')
     assert.ok(reads.every((x) => x.cookie === (x.route === 'account/order')), JSON.stringify(reads.map((x) => [x.route, x.cookie])))
     for (let i = 1; i < reads.length; i++) assert.ok(reads[i].at - reads[i - 1].at >= 380, `request ${i} started ${reads[i].at - reads[i - 1].at} ms after the one before`)
+    passed++
+
+    // Session kept between runs (21 Dec 2026): run 1 signs in (no account-page check) and keeps the
+    // session; run 2 reuses it with NO sign-in request; when Flexship has dropped it, the first page
+    // that bounces triggers ONE sign-in shared by side-by-side readers, then the page is read again.
+    await mode('ok'); await log()
+    const store = memorySessionStore()
+    const run1 = new FlexshipClient('http://127.0.0.1:8555', { username: USER, password: PASS }, { session: store })
+    await run1.signIn()
+    assert.equal(run1.sessionReused, false)
+    assert.equal(run1.signIns, 1)
+    assert.ok((await run1.findOrder('27803')).ok)
+    await run1.keepSession()
+    let l1 = await log()
+    assert.equal(l1.filter((x) => x.route === 'account/account').length, 1, 'only the redirect after the POST: no second account-page check with a store')
+    assert.ok(!l1.some((x) => x.route === 'account/logout'), 'no sign-out: the session is kept')
+    assert.ok(store.cookies?.some(([k]) => k === 'FLEXSID'), 'session cookie saved')
+    const run2 = new FlexshipClient('http://127.0.0.1:8555', { username: USER, password: PASS }, { session: store })
+    await run2.signIn()
+    assert.equal(run2.sessionReused, true)
+    const r2a = await run2.findOrder('27803')
+    assert.ok(r2a.ok && r2a.data?.status === 'Stock Out', JSON.stringify(r2a))
+    await run2.keepSession()
+    l1 = await log()
+    assert.ok(!l1.some((x) => x.method === 'POST' || x.route.startsWith('account/login')), `no sign-in on reuse: ${JSON.stringify(l1.map((x) => x.route))}`)
+    assert.equal(run2.signIns, 0)
+    // Flexship forgets the session: three readers bounce, ONE sign-in, every page read again.
+    await fetch('http://127.0.0.1:8556/expire', { method: 'POST' })
+    const run3 = new FlexshipClient('http://127.0.0.1:8555', { username: USER, password: PASS }, { session: store })
+    await run3.signIn()
+    const three = await Promise.all([run3.findOrder('27803'), run3.findOrder('27899'), run3.readOrderErrorLog('7092302577972')])
+    assert.ok(three.every((x) => x.ok), JSON.stringify(three).slice(0, 300))
+    assert.equal(run3.signIns, 1)
+    assert.equal(run3.signInTrace.saved_session_dead, true)
+    await run3.keepSession()
+    l1 = await log()
+    assert.equal(l1.filter((x) => x.method === 'POST').length, 1, 'one sign-in for all readers')
+    const run4 = new FlexshipClient('http://127.0.0.1:8555', { username: USER, password: PASS }, { session: store })
+    await run4.signIn()
+    assert.ok((await run4.findOrder('27803')).ok)
+    assert.equal(run4.signIns, 0, 'the new session was saved and reused')
+    await run4.keepSession()
+    // A refused password forgets the saved session (and says so); never writes a credential.
+    await fetch('http://127.0.0.1:8556/expire', { method: 'POST' }); await log()
+    const badPw = new FlexshipClient('http://127.0.0.1:8555', { username: USER, password: 'wrong-password' }, { session: store })
+    await badPw.signIn()
+    await assert.rejects(badPw.findOrder('27803'), /sign-in refused/)
+    assert.equal(store.cookies, null, 'dead session forgotten')
+    await badPw.keepSession()
+    // No saved session and a refused password: fails at sign-in.
+    await assert.rejects(new FlexshipClient('http://127.0.0.1:8555', { username: USER, password: 'wrong-password' }, { session: store }).signIn(), /sign-in refused/)
+    // signOut() with a store ends the session and forgets it.
+    const so = new FlexshipClient('http://127.0.0.1:8555', { username: USER, password: PASS }, { session: store })
+    await so.signIn(); await so.signOut()
+    assert.equal(store.cookies, null)
+    // The run's reserve before the function limit: 30 s at 300 s; the old 10 s at 50 s.
+    assert.equal(flexshipReserveMs(300_000), 30_000)
+    assert.equal(flexshipReserveMs(50_000), 10_000)
     passed++
   } finally {
     mock.kill()

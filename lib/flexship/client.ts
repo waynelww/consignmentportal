@@ -1,6 +1,9 @@
 // Read-only Flexship portal reader. It only ever: signs in, searches, opens pages, and signs out.
-// It never submits anything else (no create, change or cancel). The session cookie stays in
-// memory for one run. Polite: request STARTS are spaced 400 ms apart (at most ~2.5 per second),
+// It never submits anything else (no create, change or cancel). With a session store (the runs
+// and the connection test, 21 Dec 2026) the session cookie is kept between runs, server-side only
+// (lib/flexship/session.ts): signIn() reuses the saved cookie without any request, and the reader
+// signs in again only when a page goes to the sign-in route; keepSession() saves the cookie at
+// the end instead of signing out. Without a store the cookie stays in memory for one run. Polite: request STARTS are spaced 400 ms apart (at most ~2.5 per second),
 // with a few requests in flight at once when the run reads orders side by side (FLEXSHIP_CONCURRENCY).
 // The public tracking page is read without the session cookie (and its cookies are not kept), so
 // it never waits behind the portal's per-session lock. Each request waits up to FLEXSHIP_TIMEOUT_MS
@@ -10,6 +13,7 @@
 // Credentials come only from FLEXSHIP_USERNAME / FLEXSHIP_PASSWORD. They are sent once, in the
 // sign-in POST body, and never logged or returned (errors pass through redactSecrets).
 import { FLEXSHIP_PATHS, errorLogSearchPath, flexshipBase, flexshipTimeoutMs, isLoginRoute, orderSearchPath, redactSecrets } from './config'
+import type { FlexshipSessionStore } from './session'
 import {
   parseLoginPage, parseOrderErrorLog, parseOrderList, parseTracking, pickOrderRow, signInResult,
   type ErrorLogRow, type FlexshipOrderRow, type Parsed, type Scan,
@@ -42,6 +46,11 @@ export interface FlexshipReader {
   readOrderErrorLog(marketplaceOrderId: string): Promise<Parsed<{ rows: ErrorLogRow[]; columnsFound: string[]; noTable?: boolean }>>
   readTracking(trackingNo: string): Promise<Parsed<{ scans: Scan[]; unrecognised: number }>>
   signOut(): Promise<void>
+  /** Optional: end the run keeping the session for the next run (no sign-out). */
+  keepSession?(): Promise<void>
+  /** Optional: true when this run reused a saved session; signIns = fresh sign-ins this run. */
+  readonly sessionReused?: boolean
+  readonly signIns?: number
   /** Optional: stop with FlexshipOutOfTime instead of starting or waiting past this time (ms epoch). */
   setDeadline?(at: number): void
   readonly requests: number
@@ -72,14 +81,26 @@ export class FlexshipClient implements FlexshipReader {
   private readonly timeoutMs: number
   /** What sign-in saw, as routes and yes/no only (no page text, no secrets). For the connection test. */
   signInTrace: Record<string, string | number | boolean | null> = {}
+  /** This run started on the saved session (no sign-in request). */
+  sessionReused = false
+  /** Fresh sign-ins this run (0 when the saved session held). */
+  signIns = 0
+  /** Time spent in fresh sign-ins this run (ms). */
+  signInMs = 0
+  private readonly store: FlexshipSessionStore | null
+  /** The one fresh sign-in a run may do after a saved session turned out dead (shared by workers). */
+  private reSignIn: Promise<void> | null = null
+  /** Bumped when a fresh sign-in empties the jar: an older in-flight answer must not write into it. */
+  private jarGen = 0
 
   constructor(
     private readonly base = flexshipBase(),
     private readonly creds = { username: process.env.FLEXSHIP_USERNAME ?? '', password: process.env.FLEXSHIP_PASSWORD ?? '' },
-    opts: { timeoutMs?: number; deadline?: number } = {},
+    opts: { timeoutMs?: number; deadline?: number; session?: FlexshipSessionStore | null } = {},
   ) {
     this.timeoutMs = opts.timeoutMs ?? flexshipTimeoutMs()
     if (opts.deadline) this.deadline = opts.deadline
+    this.store = opts.session ?? null
   }
 
   setDeadline(at: number) {
@@ -143,6 +164,7 @@ export class FlexshipClient implements FlexshipReader {
           if (left < timeout) { timeout = left; cutByDeadline = true }
         }
         this.requests++
+        const gen = this.jarGen
         if (attempt > 1) this.retries++
         const t0 = Date.now()
         const route = new URL(current).searchParams.get('route') ?? new URL(current).pathname
@@ -164,7 +186,7 @@ export class FlexshipClient implements FlexshipReader {
             },
             body,
           })
-          if (!init.anonymous) this.keepCookies(res)
+          if (!init.anonymous && gen === this.jarGen) this.keepCookies(res)
           const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null
           // The body is read under the same timeout (a slow page can stall mid-download).
           got = { status: res.status, location, html: location ? '' : await res.text() }
@@ -192,14 +214,55 @@ export class FlexshipClient implements FlexshipReader {
   }
 
   /**
-   * Sign in, then PROVE it: open the account page with the same cookie jar. Signed in only if
-   * that page does not end on any sign-in route and shows no password box.
+   * With a session store: reuse the saved session cookie (no request at all); the first page
+   * that goes to sign-in triggers one fresh sign-in (see page()). Without a saved session, or
+   * without a store, sign in now.
    */
   async signIn(): Promise<void> {
+    if (this.store) {
+      const saved = await this.store.load()
+      if (saved?.cookies.length) {
+        this.cookies = new Map(saved.cookies)
+        this.signedIn = true
+        this.sessionReused = true
+        const ageMin = saved.savedAt ? Math.round((Date.now() - Date.parse(saved.savedAt)) / 60_000) : null
+        this.signInTrace = { reused_session: true, saved_minutes_ago: Number.isFinite(ageMin) ? ageMin : null }
+        return
+      }
+    }
+    await this.freshSignIn()
+  }
+
+  /**
+   * Sign in with the username and password. Without a store, PROVE it: open the account page with
+   * the same cookie jar (signed in only if that page does not end on any sign-in route and shows
+   * no password box). With a store that check is skipped (the account page alone took up to 20 s
+   * on 21 Dec 2026): the next real page proves it, and a refused password is caught on the POST.
+   */
+  private async freshSignIn(): Promise<void> {
+    const t0 = Date.now()
+    try {
+      await this.freshSignInInner()
+      this.signIns++
+      if (this.store) await this.store.save([...this.cookies])
+    } catch (e) {
+      // A dead or refused session is not worth keeping.
+      if (this.store) await this.store.save(null)
+      throw e
+    } finally {
+      this.signInMs += Date.now() - t0
+    }
+  }
+
+  private async freshSignInInner(): Promise<void> {
+    this.cookies.clear()
+    this.jarGen++
+    this.signedIn = false
+    const keepTrace: Record<string, boolean> = this.signInTrace.reused_session ? { reused_session: true, saved_session_dead: true } : {}
     if (!this.creds.username || !this.creds.password) throw new FlexshipError('Flexship not connected: FLEXSHIP_USERNAME / FLEXSHIP_PASSWORD not set')
     const routeOf = (u: string) => new URL(u).searchParams.get('route')
     const page = await this.request(FLEXSHIP_PATHS.login())
-    this.signInTrace = { login_route: routeOf(page.url) }
+    this.signInTrace = { ...keepTrace, login_route: routeOf(page.url) }
     const form = parseLoginPage(page.html)
     if (!form.ok) throw new FlexshipError(form.reason)
     const { action, usernameField, passwordField, hidden } = form.data
@@ -219,6 +282,14 @@ export class FlexshipClient implements FlexshipReader {
     })
     if (state === 'captcha') throw new FlexshipError('sign-in shows a captcha: stopped (needs a person)')
     if (state === 'second_step') throw new FlexshipError('sign-in asks for a second step (code): stopped (needs a person)')
+    if (this.store) {
+      if (state === 'bad_login' || isLoginRoute(res.url) && /type\s*=\s*["']?password/i.test(res.html)) {
+        throw new FlexshipError('sign-in refused: the sign-in form came back (check FLEXSHIP_USERNAME / FLEXSHIP_PASSWORD in Vercel)')
+      }
+      Object.assign(this.signInTrace, { account_check: 'skipped (session kept between runs)', signed_in: true })
+      this.signedIn = true
+      return
+    }
     const check = await this.request(FLEXSHIP_PATHS.account())
     const bounced = isLoginRoute(check.url) || /type\s*=\s*["']?password/i.test(check.html)
     Object.assign(this.signInTrace, { check_route: routeOf(check.url), check_password_box: /type\s*=\s*["']?password/i.test(check.html), signed_in: !bounced })
@@ -228,10 +299,33 @@ export class FlexshipClient implements FlexshipReader {
     this.signedIn = true
   }
 
+  /**
+   * A signed-in page. If it goes to the sign-in route while running on a saved session, the saved
+   * session has expired: sign in once (one sign-in shared by all side-by-side readers this run),
+   * then open the page again. A bounce right after a fresh sign-in throws "sign-in refused or not
+   * kept". Without a store a bounce is returned as is (the caller reports it).
+   */
+  private async page(path: string): Promise<{ url: string; html: string }> {
+    if (!this.signedIn && !this.reSignIn) throw new FlexshipError('not signed in')
+    let page = await this.request(path)
+    if (!this.store || !isLoginRoute(page.url)) return page
+    if (this.sessionReused) {
+      if (!this.reSignIn) this.reSignIn = this.freshSignIn()
+      await this.reSignIn
+      page = await this.request(path)
+      if (!isLoginRoute(page.url)) return page
+    }
+    // Signed in this run and the page still goes to sign-in: the sign-in did not hold. Forget it,
+    // so the next run signs in afresh instead of starting on a dead session.
+    this.signedIn = false
+    this.cookies.clear()
+    await this.store.save(null)
+    throw new FlexshipError('sign-in refused or not kept: Flexship went back to the sign-in page right after signing in (check FLEXSHIP_USERNAME / FLEXSHIP_PASSWORD in Vercel)')
+  }
+
   /** The Delivery Order page filtered by one order's reference no ("#" + number). Raw page. */
   async readOrderPage(referenceNo: string): Promise<{ url: string; html: string }> {
-    if (!this.signedIn) throw new FlexshipError('not signed in')
-    return this.request(orderSearchPath(referenceNo))
+    return this.page(orderSearchPath(referenceNo))
   }
 
   async findOrder(referenceNo: string): Promise<Parsed<FlexshipOrderRow | null>> {
@@ -243,8 +337,7 @@ export class FlexshipClient implements FlexshipReader {
   }
 
   async readOrderErrorLog(marketplaceOrderId: string) {
-    if (!this.signedIn) throw new FlexshipError('not signed in')
-    const page = await this.request(errorLogSearchPath(marketplaceOrderId))
+    const page = await this.page(errorLogSearchPath(marketplaceOrderId))
     if (isLoginRoute(page.url)) return { ok: false as const, reason: 'error log: went to sign-in (session lost)' }
     return parseOrderErrorLog(page.html, marketplaceOrderId)
   }
@@ -272,6 +365,19 @@ export class FlexshipClient implements FlexshipReader {
     } catch {
       // Best effort; the in-memory cookie is dropped either way.
     }
+    this.cookies.clear()
+    this.signedIn = false
+    if (this.store) await this.store.save(null)
+  }
+
+  /**
+   * End of a run with a session store: save the session cookie (with any cookie the pages
+   * renewed) for the next run, and do NOT sign out (signing out would end the saved session).
+   * Without a store, or when not signed in, this is signOut().
+   */
+  async keepSession(): Promise<void> {
+    if (!this.store || !this.signedIn || !this.cookies.size) return this.signOut()
+    await this.store.save([...this.cookies])
     this.cookies.clear()
     this.signedIn = false
   }
