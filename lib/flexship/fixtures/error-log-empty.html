@@ -2,9 +2,26 @@
 <html><body>
 <a href="/index.php?route=account/logout">Logout</a>
 <h1>Marketplace Order Error Log</h1>
-<!-- MADE-UP fixture in the shape of the filtered error log (filter_marketplace_order_id). -->
-<table class="table table-bordered">
-  <thead><tr><td>No.</td><td>Marketplace</td><td>Marketplace Order ID</td><td>Affected by SKU</td><td>Comments</td><td>Status</td><td>Date Added</td></tr></thead>
-  <tbody><tr><td class="text-center" colspan="7">No results!</td></tr></tbody>
+<!-- Real layout header with no entries (the empty page itself was not seen live; OpenCart shows "No results!"). -->
+<form method="post" enctype="multipart/form-data" id="form-error-log">
+<div class="table-responsive">
+<table class="table table-bordered table-hover">
+  <thead>
+    <tr>
+      <td class="text-left"><input type="checkbox" onclick="$('input[name*=\'selected\']').prop('checked', this.checked);" /> Error Log ID</td>
+      <td class="text-left">Marketplace Order ID</td>
+      <td class="text-left">Information</td>
+      <td class="text-left">Status</td>
+      <td class="text-right">Action</td>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td class="text-center" colspan="5">No results!</td>
+    </tr>
+  </tbody>
 </table>
+</div>
+</form>
+<div class="row"><div class="col-sm-6 text-left"></div><div class="col-sm-6 text-right">Showing 0 to 0 of 0 (0 Pages)</div></div>
 </body></html>

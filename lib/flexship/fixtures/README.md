@@ -20,9 +20,12 @@ Tracking pages (J&T, `orderTrackingSearch&inline=1`):
   `tracking-item` templates, which are not scans.
 
 Marketplace Order Error Log, read per order with `&filter_marketplace_order_id=<Shopify numeric order id>`
-(21 Dec 2026; the whole log's first pages are POS sales). Columns found by header text: Affected by SKU,
-Comments, Status (only Fail rows count), Date Added (day first), Marketplace Order ID:
-- `error-log-product-not-found.html`: 7 Fail rows "Product not found in the product management", one
-  Foodie SKU with spaces each (like #28083, refused 19 Dec 2026).
-- `error-log-pos.html`: one POS row "Location ID not match orders" (ignored everywhere).
-- `error-log-empty.html`: the filtered log with "No results!".
+(21 Dec 2026; the whole log's first pages are POS sales). REAL layout, checked 21 Dec 2026 on #28083:
+header Error Log ID | Marketplace Order ID | Information | Status | Action; each entry is TWO <tr> (5 cells,
+then one colspan cell "Comments : …"). SKU = the label after "Affected by SKU" in Information; the Status
+cell has a red fa-times icon (Fail) and "Date Added <span>2026-12-19 14:17:19</span>". Log ids are made up.
+- `error-log-product-not-found.html`: #28083's 7 entries "Product not found in the product management"
+  (PCLAYPOT CHICKEN RICE, PCHAR KEUY TEOW, PWAN TAN HOR, PKOLO MEE, PBANANA LEAF, PFISH HEAD CURRY,
+  PKAM HEONG CRAB).
+- `error-log-pos.html`: one POS entry "Location ID not match orders", no Affected by SKU (ignored everywhere).
+- `error-log-empty.html`: the same header with "No results!" (the live empty page was not seen).

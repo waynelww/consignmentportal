@@ -93,8 +93,16 @@ const errorLogAsked: string[] = []
 /** The filtered error-log page in the fixture's shape (no rows = the portal's "No results!"). */
 function errorLogPage(id: string, rows: [string, string, string][]) {
   if (!rows.length) return fx('error-log-empty.html')
-  const tr = rows.map(([sku, c, st], i) => `<tr><td>${i + 1}</td><td>Shopify</td><td>${id}</td><td>${sku}</td><td>${c}</td><td><span>${st}</span></td><td>19/12/2026 14:${String(18 + i).padStart(2, '0')}:05</td></tr>`).join('')
-  return `<html><body><a href="/index.php?route=account/logout">Logout</a><h1>Marketplace Order Error Log</h1><table><thead><tr><td>No.</td><td>Marketplace</td><td>Marketplace Order ID</td><td>Affected by SKU</td><td>Comments</td><td>Status</td><td>Date Added</td></tr></thead><tbody>${tr}</tbody></table></body></html>`
+  // The REAL layout (21 Dec 2026): two <tr> per entry; status = icon (fa-times = Fail, fa-check = Success).
+  const tr = rows.map(([sku, c, st], i) => {
+    const skuHtml = sku && sku !== '-' ? `<br><b><small>Affected by SKU</small></b><br><span class="label label-primary">${sku}</span>` : ''
+    const icon = /success/i.test(st) ? '<i class="fa fa-check" style="color:green;"></i>' : '<i class="fa fa-times" style="color:red;"></i>'
+    return `<tr><td><input type="checkbox" /> ${174300 + i}</td><td><img src="shopify.png" /> SHOPIFY <br> <span class="label label-danger">${id}</span></td>`
+      + `<td><b><small>AGENT </small></b><br><span class="label label-default">Xocks Shopify</span>${skuHtml}</td>`
+      + `<td>${icon} <i class="fa fa-question-circle"></i><br> Date Added <br><span class="label label-default">2026-12-19 14:${String(17 + i).padStart(2, '0')}:19</span></td><td></td></tr>`
+      + `<tr><td colspan="5"><b><small>Comments : </small></b>${c}</td></tr>`
+  }).join('')
+  return fx('error-log-empty.html').replace(/<tbody>[\s\S]*<\/tbody>/, `<tbody>${tr}</tbody>`)
 }
 /** Each search/tracking read takes this long (ms), so reads side by side overlap. */
 let readDelay = 0
@@ -903,9 +911,10 @@ async function main() {
     const linkCase = async () => ((await db.from('cases').select('id, order_name, status').eq('type', 'flexship_link_down').in('status', ['open', 'acknowledged'])).data ?? []) as { id: string; order_name: string }[]
     const [lc] = await linkCase()
     assert.equal(lc.order_name, '#27842')
-    // Later the filtered error log shows #27842 was refused: 7 Foodie SKUs with spaces.
-    const FOODIE = ['FOODIE NASI LEMAK', 'FOODIE ROTI CANAI', 'FOODIE TEH TARIK', 'FOODIE SATAY', 'FOODIE CENDOL', 'FOODIE ROJAK', 'FOODIE KAYA TOAST']
-    errorLog['9027842'] = [...FOODIE.map((k): [string, string, string] => [k, NOT_FOUND, 'Fail']), ['KB-8B', POS, 'Fail']]
+    // Later the filtered error log shows #27842 was refused: #28083's 7 SKUs (spaces kept).
+    const FOODIE = ['PCLAYPOT CHICKEN RICE', 'PCHAR KEUY TEOW', 'PWAN TAN HOR', 'PKOLO MEE', 'PBANANA LEAF', 'PFISH HEAD CURRY', 'PKAM HEONG CRAB'] // #28083's real SKUs
+    // Plus a POS row, and a row with a success (check) icon that must not count.
+    errorLog['9027842'] = [...FOODIE.map((k): [string, string, string] => [k, NOT_FOUND, 'Fail']), ['KB-8B', POS, 'Fail'], ['OK SKU', NOT_FOUND, 'Success']]
     await db.from('order_tracking').update({ flexship_read_at: null }).in('order_name', ['#27842'])
     s = await run('refresh', '2027-01-05T04:10:00Z')
     const o42 = await orderBy('#27842')

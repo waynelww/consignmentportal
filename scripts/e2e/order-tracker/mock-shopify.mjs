@@ -20,7 +20,7 @@ function node(n, over = {}) {
     ...over,
   }
 }
-const FOODIE = ['FOODIE NASI LEMAK', 'FOODIE ROTI CANAI', 'FOODIE TEH TARIK', 'FOODIE SATAY', 'FOODIE CENDOL', 'FOODIE ROJAK', 'FOODIE KAYA TOAST']
+const FOODIE = ['PCLAYPOT CHICKEN RICE', 'PCHAR KEUY TEOW', 'PWAN TAN HOR', 'PKOLO MEE', 'PBANANA LEAF', 'PFISH HEAD CURRY', 'PKAM HEONG CRAB']
 function orders() {
   const list = [
     node(27801),
@@ -33,7 +33,7 @@ function orders() {
     node(27808, { displayFinancialStatus: 'PENDING', transactions: [] }),
     node(27809, { displayFinancialStatus: 'REFUNDED' }),
     node(27810, { cancelledAt: '2026-12-12T03:00:00Z', displayFinancialStatus: 'VOIDED' }),
-    // #28083-like: refused by Flexship (7 Foodie SKUs with spaces not found), 11 items to pack.
+    // #28083-like: refused by Flexship (#28083's 7 SKUs not found), 11 items to pack.
     node(27812, { lineItems: { edges: [...FOODIE.map((sku) => ({ node: { sku, name: sku, quantity: 1 } })),
       { node: { sku: 'KB-8B', name: 'Socks', quantity: 2 } }, { node: { sku: 'C26', name: 'Socks', quantity: 1 } }, { node: { sku: 'H10', name: 'Socks', quantity: 1 } }, { node: { sku: 'GX', name: 'Socks', quantity: 1 } }] } }),
     // Not in Flexship; its error log only has a POS sale row (ignored: no refused case).

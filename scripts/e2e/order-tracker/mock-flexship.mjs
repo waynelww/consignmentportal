@@ -76,7 +76,7 @@ function orderList(ref) {
 const NOT_FOUND = 'Product not found in the product management'
 const ERRORLOG_DEFAULT = {
   '7092302577972': 'error-log-product-not-found.html',
-  '9027812': 'error-log-product-not-found.html', // #27812, #28083-like: 7 Foodie SKUs not found
+  '9027812': 'error-log-product-not-found.html', // #27812, #28083-like: its 7 real SKUs not found
   '9027805': [['PKOLO MEE', NOT_FOUND]],
   '9027806': [['-', 'Await payment status']],
   '9027813': 'error-log-pos.html', // #27813: only a POS sale row ("Location ID not match orders")
@@ -84,11 +84,21 @@ const ERRORLOG_DEFAULT = {
   '9027801': 'error-log-pos.html',
 }
 let ERRORLOG = { ...ERRORLOG_DEFAULT }
+/** One entry of the REAL filtered error log (two <tr>: the 5 cells, then "Comments : …"). */
+function errorLogEntry(i, id, sku, comment) {
+  const skuHtml = sku && sku !== '-' ? `<br><b><small>Affected by SKU</small></b><br><span class="label label-primary">${sku}</span>` : ''
+  return `<tr><td class="text-left"><input type="checkbox" name="selected[]" value="${174300 + i}" /> ${174300 + i}</td>`
+    + `<td class="text-left"><img src="image/catalog/marketplace/shopify.png" /> SHOPIFY <br> <span class="label label-danger">${id}</span></td>`
+    + `<td class="text-left"><b><small>AGENT </small></b><br><span class="label label-default">Xocks Shopify</span>${skuHtml}</td>`
+    + `<td class="text-left"><i class="fa fa-times" style="color:red;"></i> <i class="fa fa-question-circle"></i><br> Date Added <br><span class="label label-default">2026-12-19 14:${String(17 + i).padStart(2, '0')}:19</span></td>`
+    + `<td class="text-right"><button type="button" class="btn btn-danger"><i class="fa fa-trash-o"></i></button></td></tr>`
+    + `<tr><td class="text-left" colspan="5"><b><small>Comments : </small></b>${comment}</td></tr>`
+}
 /** One order's filtered error log: a fixture file, or rows [Affected by SKU, Comments] (all Fail). */
 function errorLog(id) {
   const f = id && ERRORLOG[id]
   if (Array.isArray(f)) {
-    const tr = f.map(([sku, c], i) => `<tr><td>${i + 1}</td><td>Shopify</td><td>${id}</td><td>${sku}</td><td>${c}</td><td><span class="label label-danger">Fail</span></td><td>19/12/2026 14:${String(18 + i).padStart(2, '0')}:05</td></tr>`).join('')
+    const tr = f.map(([sku, c], i) => errorLogEntry(i, id, sku, c)).join('')
     return fx('error-log-empty.html').replace(/<tbody>[\s\S]*<\/tbody>/, `<tbody>${tr}</tbody>`)
   }
   // The fixtures carry 7092302577972 in their Marketplace Order ID column: show the asked id.
