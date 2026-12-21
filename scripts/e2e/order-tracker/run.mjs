@@ -137,6 +137,8 @@ const flexMode = (mode) => fetch('http://127.0.0.1:8556/mode', { method: 'POST',
 const flexSlow = (rule) => fetch('http://127.0.0.1:8556/slow', { method: 'POST', body: JSON.stringify(rule) })
 const flexShipped = (map) => fetch('http://127.0.0.1:8556/shipped', { method: 'POST', body: JSON.stringify(map) })
 const flexTracking = (map) => fetch('http://127.0.0.1:8556/tracking', { method: 'POST', body: JSON.stringify(map) })
+// Flexship forgets every session (it times them out): the next run must sign in again.
+const flexExpire = () => fetch('http://127.0.0.1:8556/expire', { method: 'POST' })
 const flexLog = async () => (await (await fetch('http://127.0.0.1:8556/log')).json()).log
 const shopLog = async () => (await (await fetch('http://127.0.0.1:8444/log')).json()).log
 
@@ -400,7 +402,7 @@ async function adminFlow(browser, cookies, vp, phone) {
         await steps.waitFor({ timeout: 60_000 })
         await page.waitForFunction(() => !document.body.innerText.includes('Testing…'), null, { timeout: 60_000 })
         const text = (await steps.textContent()) ?? ''
-        ok(/Sign in/.test(text) && /Order list/.test(text) && /Sign out/.test(text), text.slice(0, 200))
+        ok(/Sign in/.test(text) && /Order list/.test(text) && /Session: .*kept for the next run/.test(text), text.slice(0, 300))
         ok(!/Test Buyer|example\.test|60120/.test(text), 'customer detail shown')
         ok(!text.includes(FLEX_PASS) && !text.includes(FLEX_USER), 'credential shown')
         const [tr] = await rest('order_tracker_runs?select=summary&kind=eq.flexship_test&order=started_at.desc&limit=1')
@@ -410,7 +412,10 @@ async function adminFlow(browser, cookies, vp, phone) {
         const all = JSON.stringify(tr.summary)
         ok(!/Test Buyer|example\.test|90001|630000000003/.test(all), 'customer text or a number in the snapshot')
         ok(!all.includes(FLEX_PASS) && !all.includes(FLEX_USER), 'credential in the snapshot')
-        ok(tr.summary.sign_in?.signed_in === true, JSON.stringify(tr.summary.sign_in))
+        ok(tr.summary.sign_in?.signed_in === true || tr.summary.sign_in?.reused_session === true, JSON.stringify(tr.summary.sign_in))
+        const [saved] = await rest('hr_secrets?select=value&key=eq.flexship_session')
+        const sid = saved ? (JSON.parse(saved.value).cookies.find((c) => c[0] === 'FLEXSID') ?? [])[1] : null
+        ok(sid && !all.includes(sid) && !text.includes(sid), 'session kept server-side, never in the summary or the page')
         await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click()
       })
     }
@@ -756,6 +761,7 @@ async function failureFlow(browser, cookies) {
     })
     await check(S, 'captcha at sign-in: stops and says so', async () => {
       await flexMode('captcha')
+      await flexExpire()
       await rest('order_tracking?order_name=eq.%2327802', { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
       await clickRefresh(page)
       await toast(page, /Refreshed/, 90_000)
@@ -763,6 +769,7 @@ async function failureFlow(browser, cookies) {
     })
     await check(S, 'sign-in that silently bounces back to the sign-in page is caught; no cases opened or closed', async () => {
       await flexMode('bounce')
+      await flexExpire()
       const countCases = async () => (await rest('cases?select=id,status')).map((c) => `${c.id}:${c.status}`).sort().join()
       const before = await countCases()
       await rest('order_tracking?order_name=eq.%2327802', { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
@@ -811,6 +818,7 @@ async function failureFlow(browser, cookies) {
     await check(S, 'sign-in POST that times out is not sent again; filed under flexship', async () => {
       await rest('order_tracking?order_name=eq.%2327802', { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
       const postsBefore = (await flexLog()).filter((l) => l.method === 'POST').length
+      await flexExpire()
       await flexSlow({ method: 'POST', route: 'account/login/getForm', ms: 7000, times: 1 })
       await clickRefresh(page)
       await toast(page, /Refreshed/, 90_000)
@@ -820,6 +828,22 @@ async function failureFlow(browser, cookies) {
       const runs = await rest('order_tracker_runs?select=flexship_ok,flexship_error,summary&kind=eq.refresh&order=started_at.desc&limit=1')
       ok(runs[0]?.flexship_ok === false && /could not reach Flexship \(TimeoutError/.test(runs[0]?.flexship_error ?? ''), runs[0]?.flexship_error)
       ok(!runs[0]?.summary?.shopify?.error, 'filed under Shopify')
+    })
+    await check(S, 'Flexship session kept between runs: the next refresh signs in with no request; region and Flexship ms in the summary', async () => {
+      await flexMode('ok')
+      await rest('order_tracking?order_name=eq.%2327802', { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
+      await clickRefresh(page) // signs in again (the last run's sign-in failed) and keeps the session
+      await toast(page, /Refreshed/, 90_000)
+      const before = (await flexLog()).length
+      await rest('order_tracking?order_name=eq.%2327802', { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
+      await clickRefresh(page)
+      await toast(page, /Refreshed/, 90_000)
+      const l = (await flexLog()).slice(before)
+      ok(!l.some((x) => x.method === 'POST' || x.route.startsWith('account/login') || x.route === 'account/logout'), `sign-in or sign-out on a kept session: ${l.map((x) => x.route).join(' ')}`)
+      ok(l.some((x) => x.route === 'account/order'), 'no order read')
+      const [r] = await rest('order_tracker_runs?select=flexship_ok,summary&kind=eq.refresh&order=started_at.desc&limit=1')
+      const f = r?.summary?.flexship ?? {}
+      ok(r?.flexship_ok === true && f.sessionReused === true && f.signIns === 0 && typeof f.totalMs === 'number' && 'region' in (r?.summary ?? {}), JSON.stringify(r?.summary ?? {}).slice(0, 300))
     })
     await check(S, 'bad J&T tracking pages (unreadable, HTTP 500) are recorded; the run reads on; the real page shape reads', async () => {
       await flexMode('ok')

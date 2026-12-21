@@ -13,6 +13,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { parseOrderErrorLog, parseOrderList, parseTracking, pickOrderRow, type FlexshipOrderRow, type Parsed } from '../lib/flexship/parse'
 import { FlexshipOutOfTime, type FlexshipReader } from '../lib/flexship/client'
 import { COURIER_READ_MARKER, runOrderTracker } from '../lib/orders/sync'
+import { FLEXSHIP_SESSION_KEY, dbSessionStore } from '../lib/flexship/session'
 import { flexshipOrderMessage, loadChaseData, loadChaseView, loadFlexshipCard, loadNotResolving } from '../lib/orders/chase'
 import type { FetchShipTo } from '../lib/orders/shopify'
 import { getOrderStatus } from '../lib/orders/status'
@@ -568,6 +569,7 @@ async function main() {
     assert.equal(new Set(refs).size, refs.length, `searched twice: ${refs.join(',')}`)
     assert.deepEqual(await snap(), afterOne, 'same results as one at a time')
     assert.equal(typeof three.flexship.signInMs, 'number')
+    assert.ok(typeof three.flexship.totalMs === 'number' && three.flexship.totalMs >= 0, 'total Flexship ms in the summary')
     assert.equal(lastReader?.signedOut, true)
   })
 
@@ -1169,6 +1171,44 @@ async function main() {
     assert.ok(error || (data ?? []).length === 0, 'anon reads nothing')
     const { error: insErr } = await anon.from('order_flexship_chases').insert({ kind: 'chase', status: 'draft', sent_to: 'x', message: 'x', order_names: [] })
     assert.ok(insErr, 'anon cannot write')
+  })
+
+  await step('Flexship session kept between runs: hr_secrets round trip, service role only, never in a run summary', async () => {
+    const store = dbSessionStore(db)
+    await store.save(null)
+    assert.equal(await store.load(), null)
+    await store.save([['FLEXSID', 'sess-local-7731'], ['lang', 'en']])
+    const got = await store.load()
+    assert.deepEqual(got?.cookies, [['FLEXSID', 'sess-local-7731'], ['lang', 'en']])
+    assert.ok(got?.savedAt)
+    const { data, error } = await anon.from('hr_secrets').select('key, value').eq('key', FLEXSHIP_SESSION_KEY)
+    assert.ok(error || (data ?? []).length === 0, 'anon reads nothing')
+    const { error: insErr } = await anon.from('hr_secrets').upsert({ key: FLEXSHIP_SESSION_KEY, value: '{}' })
+    assert.ok(insErr, 'anon cannot write')
+    const { data: runs } = await db.from('order_tracker_runs').select('summary').limit(500)
+    assert.ok(!JSON.stringify(runs ?? []).includes('sess-local-7731'), 'cookie never in a run summary')
+    await store.save(null)
+    assert.equal(await store.load(), null, 'forgotten')
+  })
+
+  await step('run summary: region and total Flexship ms; the lock covers the whole 300 s budget', async () => {
+    const prev = process.env.VERCEL_REGION
+    process.env.VERCEL_REGION = 'sin1'
+    try {
+      const s = await runOrderTracker('refresh', { db, fetchShopifyPage: null, flexship: null, fetchShopifySkus: null, budgetMs: 300_000 })
+      assert.equal(s.region, 'sin1')
+      const { data: row } = await db.from('order_tracker_runs').select('summary').eq('id', s.runId!).single()
+      assert.equal((row as { summary: { region: string } }).summary.region, 'sin1')
+      // A run started 4 min ago and not finished still holds the lock at a 300 s budget.
+      const started = new Date(Date.now() - 240_000).toISOString()
+      const { data: open } = await db.from('order_tracker_runs').insert({ kind: 'sync', started_at: started }).select('id').single()
+      const blocked = await runOrderTracker('refresh', { db, fetchShopifyPage: null, flexship: null, fetchShopifySkus: null, budgetMs: 300_000 })
+      assert.equal(blocked.skipped, 'already_running')
+      await db.from('order_tracker_runs').update({ finished_at: new Date().toISOString() }).eq('id', (open as { id: string }).id)
+    } finally {
+      if (prev === undefined) delete process.env.VERCEL_REGION
+      else process.env.VERCEL_REGION = prev
+    }
   })
 
   console.log(`order tracker database tests: ${passed} passed`)

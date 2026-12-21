@@ -277,7 +277,7 @@ function FlexshipTestDialog({ onClose }: { onClose: () => void }) {
         <h2 className="text-lg font-bold text-[#0A0A0A]">Test Flexship connection</h2>
         <button type="button" aria-label="Close" onClick={onClose} className="p-2 -m-2 text-gray-400 hover:text-gray-700"><X size={18} /></button>
       </div>
-      <p className="text-sm text-gray-500 mb-3">Signs in, reads one order list page and one tracking page, then signs out. Shows counts and columns only.</p>
+      <p className="text-sm text-gray-500 mb-3">Opens the Flexship session the runs use (signs in only if it has expired), reads one order list page, one error log and one tracking page, and keeps the session. Shows counts and columns only.</p>
       {running && <div className="flex items-center gap-2 text-sm text-gray-600"><Loader2 size={16} className="animate-spin" /> Testing…</div>}
       {steps && (
         <ul className="space-y-2" data-testid="flexship-test-steps">
