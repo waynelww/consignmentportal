@@ -631,8 +631,10 @@ emails and WhatsApp to Flexship are later steps.
   - `/admin/orders/<order no>`: the order page, with:
     - the team line and "What the customer would be told"
     - the timeline and the cases (acknowledge, resolve with a note, add a note)
-    - links to Shopify, the Flexship parcel page, J&T and WhatsApp. The WhatsApp
-      link is a plain `wa.me` link with no message, and nothing is sent.
+    - links to Shopify, the Flexship parcel page and J&T
+    - **Message customer** (21 Dec 2026): the WhatsApp text, filled in, for a
+      person to read, edit and send themselves. Nothing is ever sent from XCMS.
+      See "Message customer" below.
     - **Check-in done** once the order is delivered
 - **Tables** (migration `supabase/migrations/20261218_order_tracker.sql`):
   - `order_tracking`: one row per order, holding its stage, due time, region,
@@ -842,6 +844,35 @@ emails and WhatsApp to Flexship are later steps.
     drops out as soon as its case is resolved.
   - Migration: `supabase/migrations/20261224_order_flexship_chase.sql` (case
     types, the table, settings insert-if-missing).
+- **Message customer** (order page, 21 Dec 2026). `customerMessage(status, lang)` in
+  `lib/orders/customer-message.ts` is pure and built from the same facts as
+  `customer_line` (via `buildOrderStatus`, which adds `delivered_at`, `sent_at`,
+  `customer_place`, `delivery_late` and `next_update_at`).
+  - Voice (Wayne's CS handbook): friendly, short, light Malaysian feel, about one
+    emoji per 2–3 sentences, "Hi <first name>! 👋", the order number, what is
+    happening, a firm day, signed "— Xocks Team". EN and BM, same facts and rules.
+  - Never names the warehouse, Flexship, the courier, the system or staff
+    (`CUSTOMER_FORBIDDEN` on the text before the sign-off). A tracking number and
+    the public tracking link are fine (J&T link; GDEX gets the number only).
+  - By stage: not shipped yet (placed/in Flexship/refused/label) → packing, on the
+    way on <next 2pm/6pm batch day, never Sunday>, arriving by <day>; picked up /
+    in transit → on the way (now in <town>), arriving by <day>, "Track it here";
+    out for delivery → reaches today + link; delivered/check-in due/done →
+    delivered on <date>, parcel room hint, plus "How are the socks?…" when the
+    check-in is due; sent by hand with no tracking → "sent on <date>".
+  - Late (past the expected delivery day, not delivered): leads with the fix, no
+    reason: "Sorry it's taking longer. We're pushing it out and I'll update you by
+    <next batch after now>.", the tracking link if shipped, "1 free pair on us 🧦"
+    on the next purchase, "I'll always be here until this is sorted." The free
+    pair is offered only when late.
+  - Cancelled: no message and no card.
+  - The card: an editable preview, EN | BM (default EN; edits kept per language),
+    **Open in WhatsApp** (`https://wa.me/<phone>?text=<the edited text>`, new tab,
+    only with a phone), **Copy message** (always; for email, Shopee, TikTok) and
+    "Nothing is sent until you press send in WhatsApp."
+  - **Not logged.** `order_tracking_events` only allows source
+    `shopify|flexship|courier` and has no `note` kind, so opening WhatsApp is not
+    recorded (no migration was added for it).
 - **For the CS AI (later steps):**
   - `getOrderStatus` in `lib/orders/status.ts` looks an order up by order no,
     phone or email. It returns the stage, the dates, the open cases, and a
@@ -1069,7 +1100,8 @@ emails and WhatsApp to Flexship are later steps.
   `order_tracker_runs` (newest first) in the Supabase SQL editor.
 - **Tests** (local test data only; never real customers, staff or passwords):
   - `npx tsx scripts/test-order-tracker.ts`: pure rules (stages, Sundays,
-    regions, cases, parser fixtures, customer-line wording, redaction), plus the
+    regions, cases, parser fixtures, customer-line wording, the customer message
+    for every stage in EN and BM, redaction), plus the
     real Flexship client against the mock portal (sign-in proof, a sign-in that
     bounces back to the login page, `#` in the search).
   - `scripts/mobile/with-local-env.sh npx tsx scripts/test-order-tracker-db.ts`:

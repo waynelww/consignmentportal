@@ -1,15 +1,16 @@
 'use client'
 
 // /admin/orders/[orderName] — one order: summary line, timeline, cases with history, links.
-// Links open Shopify / Flexship / J&T pages to look at; the WhatsApp link only opens a chat
-// (nothing is sent from XCMS).
+// Links open Shopify / Flexship / J&T pages to look at. "Message customer" fills in a WhatsApp
+// message for a person to read, edit and send themselves (nothing is sent from XCMS).
 
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { toast } from 'sonner'
-import { ArrowLeft, CheckCircle2, ExternalLink, Loader2, MessageCircle } from 'lucide-react'
+import { ArrowLeft, CheckCircle2, Copy, ExternalLink, Loader2, MessageCircle } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { fmtDay, fmtDayTime, fmtTime } from '@/lib/orders/time'
+import { customerMessage, waMeMessageLink, type MessageFacts, type MessageLang } from '@/lib/orders/customer-message'
 import { CaseActionDialog, StagePill } from './orders-dashboard'
 
 interface Status {
@@ -36,6 +37,11 @@ interface Status {
   can_change_address: boolean
   team_line: string
   customer_line: string
+  delivered_at: string | null
+  sent_at: string | null
+  customer_place: string | null
+  delivery_late: boolean
+  next_update_at: string | null
 }
 
 interface CaseItem {
@@ -88,6 +94,84 @@ function ExtLink({ href, children, testId }: { href: string; children: React.Rea
   )
 }
 
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    // Older browsers / no permission: select a hidden textarea and copy.
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.setAttribute('readonly', '')
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    return ok
+  }
+}
+
+/** "Message customer": the filled-in message, editable, in EN or BM. Nothing is sent from here. */
+function MessageCustomer({ status }: { status: MessageFacts }) {
+  const [lang, setLang] = useState<MessageLang>('en')
+  // Edits are kept per language; switching back shows that language's edited text again.
+  const [edits, setEdits] = useState<Partial<Record<MessageLang, string>>>({})
+  const base = customerMessage(status, lang)
+  if (base === null) return null
+  const text = edits[lang] ?? base
+  const setText = (v: string) => setEdits((e) => ({ ...e, [lang]: v }))
+  const phone = status.customer.phone
+  const wa = phone ? waMeMessageLink(phone, text) : null
+  const tab = (l: MessageLang, label: string) => (
+    <button
+      type="button"
+      onClick={() => setLang(l)}
+      aria-pressed={lang === l}
+      className={cn('min-h-10 min-w-12 px-3 text-sm font-medium', lang === l ? 'bg-[#0A0A0A] text-[#FFD700]' : 'bg-white text-gray-700 hover:bg-gray-50')}
+      data-testid={`msg-lang-${l}`}
+    >
+      {label}
+    </button>
+  )
+  return (
+    <section aria-label="Message customer" className="rounded-lg border border-gray-200 p-3 space-y-2" data-testid="message-customer">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-[#0A0A0A]">Message customer</h2>
+        <div className="inline-flex overflow-hidden rounded-lg border border-gray-200" role="group" aria-label="Language">
+          {tab('en', 'EN')}
+          {tab('bm', 'BM')}
+        </div>
+      </div>
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        rows={Math.min(12, Math.max(5, text.split('\n').length + 1))}
+        className="block w-full min-w-0 max-lg:min-h-[18rem] rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#FFD700]"
+        aria-label="Message preview (editable)"
+        data-testid="msg-text"
+      />
+      <div className="flex flex-wrap gap-2">
+        {wa && (
+          <a href={wa} target="_blank" rel="noopener noreferrer" className={cn(btn, 'bg-green-600 text-white hover:bg-green-700')} data-testid="msg-open-wa">
+            <MessageCircle size={16} /> Open in WhatsApp
+          </a>
+        )}
+        <button
+          type="button"
+          className={btnLight}
+          onClick={async () => { if (await copyText(text)) toast.success('Copied'); else toast.error('Could not copy') }}
+          data-testid="msg-copy"
+        >
+          <Copy size={16} /> Copy message
+        </button>
+      </div>
+      <p className="text-xs text-gray-500">Nothing is sent until you press send in WhatsApp.</p>
+    </section>
+  )
+}
+
 export function OrderDetail({ orderName }: { orderName: string }) {
   const [data, setData] = useState<Detail | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -125,7 +209,6 @@ export function OrderDetail({ orderName }: { orderName: string }) {
   const s = data.status
   const open = data.cases.filter((c) => c.status === 'open' || c.status === 'acknowledged')
   const closed = data.cases.filter((c) => c.status === 'resolved' || c.status === 'auto_resolved')
-  const wa = s.customer.phone ? `https://wa.me/${s.customer.phone}` : null
 
   const caseCard = (c: CaseItem) => (
     <li key={c.id} className="bg-white rounded-xl shadow-sm p-3 sm:p-4" data-testid="case-card">
@@ -192,12 +275,9 @@ export function OrderDetail({ orderName }: { orderName: string }) {
           {data.shopify_link && <ExtLink href={data.shopify_link} testId="link-shopify">Shopify order</ExtLink>}
           {s.flexship_link && <ExtLink href={s.flexship_link} testId="link-flexship">Flexship parcel</ExtLink>}
           {s.tracking_link && <ExtLink href={s.tracking_link} testId="link-jt">J&T tracking</ExtLink>}
-          {wa && (
-            <a href={wa} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-sm font-medium text-green-700 hover:underline min-h-10" data-testid="link-whatsapp">
-              <MessageCircle size={14} /> WhatsApp customer
-            </a>
-          )}
         </div>
+        {/* Remount (drop edits) when the facts behind the message change, e.g. after a reload. */}
+        <MessageCustomer key={`${customerMessage(s, 'en')}|${customerMessage(s, 'bm')}`} status={s} />
         {(s.stage === 'delivered' || s.stage === 'check_in_due') && !data.checked_in_at && (
           <button type="button" onClick={checkIn} disabled={checking} className={btnDark} data-testid="check-in-done">
             {checking ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle2 size={16} />} Check-in done

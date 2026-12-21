@@ -4,7 +4,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { normalizePhone } from '@/lib/gang/phone'
 import { flexshipTrackingUrl, jtTrackingUrl } from '@/lib/flexship/config'
-import { customerLine, teamLine } from './lines'
+import { customerLine, customerPlace, teamLine } from './lines'
 import {
   checkinDue, computeStage, courierFor, deliveryDue, dueForStage, flexshipStartedPicking, HAND_LABELS, handKind, labelDue, pickupDue, scanDue, sentByHand,
 } from './stages'
@@ -52,6 +52,16 @@ export interface OrderStatus {
   can_change_address: boolean
   team_line: string
   customer_line: string
+  /** Facts for the "Message customer" text (lib/orders/customer-message.ts). */
+  delivered_at: string | null
+  /** When Shopify marked it fulfilled (the "sent on" day for hand orders with no tracking). */
+  sent_at: string | null
+  /** The last scan place made safe for customers (a town name), or null. */
+  customer_place: string | null
+  /** Past the expected delivery day and not delivered. */
+  delivery_late: boolean
+  /** The next 2pm/6pm batch after now (never Sunday): the firm time for the next update. */
+  next_update_at: string | null
 }
 
 /** Pure: everything the status needs is passed in. */
@@ -114,6 +124,11 @@ export function buildOrderStatus(o: OrderRow, events: EventRow[], cases: CaseRow
     can_change_address: canChangeAddress,
     team_line: teamLine(o, stage, now, t),
     customer_line: customerLine(o, stage, now, t),
+    delivered_at: o.delivered_at,
+    sent_at: o.shopify_fulfilled_at,
+    customer_place: customerPlace(o.last_scan_place),
+    delivery_late: !['cancelled', 'delivered', 'check_in_due', 'done'].includes(stage) && !o.delivered_at && !!dDue && n > dDue.getTime(),
+    next_update_at: nextBatch(n + 60_000, t.dispatchBatches)?.toISOString() ?? null, // strictly later than now
   }
 }
 

@@ -232,7 +232,7 @@ async function accessChecks(cookies) {
 
 async function adminFlow(browser, cookies, vp, phone) {
   const S = `super_admin @ ${vp.width}`
-  const context = await browser.newContext({ viewport: vp })
+  const context = await browser.newContext({ viewport: vp, permissions: ['clipboard-read', 'clipboard-write'] })
   await context.addCookies(cookies.admin)
   const page = await context.newPage()
   const w = watch(page, S)
@@ -481,14 +481,41 @@ async function adminFlow(browser, cookies, vp, phone) {
       const tl = await tid(page, 'timeline').locator('li').count()
       ok(tl >= 6, `${tl} timeline rows`)
     })
-    await check(S, 'order page: links to Shopify, Flexship parcel, J&T, WhatsApp (link only)', async () => {
+    await check(S, 'order page: links to Shopify, Flexship parcel, J&T', async () => {
       const href = async (id) => tid(page, id).getAttribute('href')
       ok(/^https:\/\/localhost:8443\/admin\/orders\/\d+$/.test(await href('link-shopify')), await href('link-shopify'))
       ok(/order_tracking_search=630000000003/.test(await href('link-flexship')), await href('link-flexship'))
       ok(/jtexpress\.my\/tracking\/630000000003/.test(await href('link-jt')), await href('link-jt'))
-      const wa = await href('link-whatsapp')
-      ok(wa === 'https://wa.me/60120007803', `WhatsApp link ${wa} (must carry no message)`)
-      for (const id of ['link-shopify', 'link-flexship', 'link-jt', 'link-whatsapp']) ok((await tid(page, id).getAttribute('target')) === '_blank', `${id} not a new tab`)
+      for (const id of ['link-shopify', 'link-flexship', 'link-jt']) ok((await tid(page, id).getAttribute('target')) === '_blank', `${id} not a new tab`)
+      ok(!(await tid(page, 'link-whatsapp').count()), 'old plain WhatsApp link still shown')
+    })
+    await check(S, 'order page: Message customer (preview, edit, EN/BM, Open in WhatsApp, Copy)', async () => {
+      const box = tid(page, 'msg-text')
+      const en = await box.inputValue()
+      ok(/^Hi \S+! 👋/.test(en) && en.includes('#27803') && en.trimEnd().endsWith('— Xocks Team'), JSON.stringify(en))
+      ok(!/warehouse|flexship|courier|j&t|system|staff/i.test(en.replace('— Xocks Team', '')), JSON.stringify(en))
+      await tid(page, 'msg-lang-bm').click()
+      await page.waitForFunction((p) => document.querySelector('[data-testid="msg-text"]')?.value.startsWith(p), 'Hai ')
+      const bm = await box.inputValue()
+      ok(/^Hai \S+! 👋/.test(bm) && bm.includes('#27803'), JSON.stringify(bm))
+      ok((await tid(page, 'msg-lang-bm').getAttribute('aria-pressed')) === 'true', 'BM not pressed')
+      await tid(page, 'msg-lang-en').click()
+      await page.waitForFunction((p) => document.querySelector('[data-testid="msg-text"]')?.value.startsWith(p), 'Hi ')
+      ok((await box.inputValue()) === en, 'EN text not back after switching')
+      const edited = `${en}\nE2E edit ${vp.width} & co`
+      await box.fill(edited)
+      const wa = await tid(page, 'msg-open-wa').getAttribute('href')
+      ok(wa === `https://wa.me/60120007803?text=${encodeURIComponent(edited)}`, `WhatsApp link ${wa}`)
+      ok((await tid(page, 'msg-open-wa').getAttribute('target')) === '_blank', 'Open in WhatsApp not a new tab')
+      await tid(page, 'msg-copy').click()
+      await toast(page, /Copied/)
+      const clip = await page.evaluate(() => navigator.clipboard.readText().catch(() => null))
+      ok(clip === null || clip === edited, `clipboard: ${JSON.stringify(clip)}`)
+      ok(/Nothing is sent until you press send in WhatsApp/.test((await tid(page, 'message-customer').textContent()) ?? ''), 'note missing')
+      for (const id of ['msg-lang-en', 'msg-lang-bm', 'msg-open-wa', 'msg-copy']) {
+        const b = await tid(page, id).boundingBox()
+        ok(b && b.height >= 40, `${id} is ${b?.height}px tall`)
+      }
     })
     if (!phone) {
       await check(S, 'Check-in done moves a delivered order to Done (kept after reload)', async () => {
@@ -787,6 +814,113 @@ async function opsFlow(browser, cookies, vp) {
   }
 }
 
+// "Message customer" on one order moved through every stage (facts patched; the page computes the
+// stage from them with the real clock). Checks the text, edit, EN/BM, the wa.me link, Copy, the
+// note, tap targets and (390 px) sideways overflow. Writes each stage's EN and BM text to
+// <outDir>/messages-<width>.txt.
+async function messageSweepFlow(browser, cookies, vp) {
+  const S = `Message customer, every stage @ ${vp.width}`
+  const context = await browser.newContext({ viewport: vp, permissions: ['clipboard-read', 'clipboard-write'], ...(vp.width < 500 ? { isMobile: true, hasTouch: true } : {}) })
+  await context.addCookies(cookies.admin)
+  const page = await context.newPage()
+  const w = watch(page, S)
+  const [src] = await rest('order_tracking?select=*&order_name=eq.%2327803')
+  const H = 3600_000
+  const iso = (msAgo) => new Date(Date.now() - msAgo).toISOString()
+  const name = '#27990'
+  const blank = {
+    shopify_fulfilled_at: null, shopify_tracking_no: null, shopify_cancelled: false, flexship_status: null, flexship_refused_reason: null,
+    flexship_stock_issue: false, flexship_read_at: iso(0.5 * H), label_at: null, tracking_no: null, courier: null, picked_up_at: null,
+    last_scan_at: null, last_scan_place: null, out_for_delivery_at: null, delivered_at: null, problem_scan_at: null, checked_in_at: null,
+    paid_at: iso(1 * H), placed_at: iso(1 * H), region: 'peninsula', ship_state: 'Selangor', customer_name: 'Aisyah Test', phone: '60120007990',
+  }
+  const { id, created_at, updated_at, ...rest0 } = src
+  await rest(`order_tracking?order_name=eq.${encodeURIComponent(name)}`, { method: 'DELETE' })
+  await rest('order_tracking', { method: 'POST', body: JSON.stringify({ ...rest0, ...blank, order_name: name, shopify_order_id: 'gid://shopify/Order/27990', is_test: false }) })
+  const jt = { tracking_no: '630000027990', courier: 'J&T Express', label_at: iso(5 * H), flexship_status: 'Stock Out' }
+  const stages = [
+    ['placed_paid', {}],
+    ['in_flexship', { flexship_status: 'Pending' }],
+    ['refused', { flexship_refused_reason: 'Product not found' }],
+    ['label', jt],
+    ['picked_up', { ...jt, picked_up_at: iso(4 * H) }],
+    ['in_transit', { ...jt, picked_up_at: iso(4 * H), last_scan_at: iso(2 * H), last_scan_place: 'J&T Shah Alam Gateway' }],
+    ['out_for_delivery', { ...jt, picked_up_at: iso(4 * H), out_for_delivery_at: iso(1 * H) }],
+    ['delivered', { ...jt, picked_up_at: iso(30 * H), delivered_at: iso(2 * H) }],
+    ['check_in_due', { ...jt, picked_up_at: iso(5 * 24 * H), delivered_at: iso(4 * 24 * H) }],
+    ['done', { ...jt, picked_up_at: iso(5 * 24 * H), delivered_at: iso(4 * 24 * H), checked_in_at: iso(1 * H) }],
+    ['done (sent by hand, no tracking)', { shopify_fulfilled_at: iso(26 * H), flexship_status: 'Insufficient Stock' }],
+    ['late (not shipped)', { paid_at: iso(8 * 24 * H), placed_at: iso(8 * 24 * H) }],
+    ['late (in transit)', { ...jt, paid_at: iso(8 * 24 * H), placed_at: iso(8 * 24 * H), label_at: iso(7 * 24 * H), picked_up_at: iso(7 * 24 * H), last_scan_at: iso(2 * H), last_scan_place: 'Ipoh DC' }],
+    ['cancelled', { shopify_cancelled: true }],
+  ]
+  const out = []
+  try {
+    for (const [label, facts] of stages) {
+      await check(S, label, async () => {
+        await rest(`order_tracking?order_name=eq.${encodeURIComponent(name)}`, { method: 'PATCH', body: JSON.stringify({ ...blank, ...facts }) })
+        await page.goto('http://localhost:3000/admin/orders/27990')
+        await tid(page, 'team-line').waitFor()
+        const head = (await tid(page, 'order-head').textContent()) ?? ''
+        if (label === 'cancelled') {
+          ok(!(await tid(page, 'message-customer').count()), 'card shown for a cancelled order')
+          ok(!(await page.getByText('Open in WhatsApp').count()), 'Open in WhatsApp shown')
+          out.push(`=== cancelled (${head})\n(no message, card hidden)\n`)
+          return 'hidden'
+        }
+        const box = tid(page, 'msg-text')
+        await box.waitFor()
+        const en = await box.inputValue()
+        await tid(page, 'msg-lang-bm').click()
+      await page.waitForFunction((p) => document.querySelector('[data-testid="msg-text"]')?.value.startsWith(p), 'Hai ')
+        const bm = await box.inputValue()
+        for (const [lang, m] of [['en', en], ['bm', bm]]) {
+          const j = JSON.stringify(m)
+          ok(m.includes('#27990') && m.trimEnd().endsWith('— Xocks Team'), `${lang}: ${j}`)
+          ok(m.startsWith(lang === 'en' ? 'Hi Aisyah! 👋' : 'Hai Aisyah! 👋'), `${lang}: ${j}`)
+          ok(!/warehouse|flexship|courier|j&t|jnt|system|staff|gudang|kurier|sistem/i.test(m.replace('— Xocks Team', '')), `${lang} forbidden word: ${j}`)
+          ok(!/(on|pada) (Sunday|Ahad)/.test(m), `${lang} Sunday ship day: ${j}`)
+          ok(/1 free pair|1 pasang stokin percuma/.test(m) === label.startsWith('late'), `${lang} free pair only when late: ${j}`)
+          const shipped = /picked_up|in_transit|out_for_delivery|late \(in transit\)/.test(label)
+          ok(m.includes('jtexpress.my/tracking/630000027990') === shipped, `${lang} tracking link ${shipped ? 'missing' : 'too early'}: ${j}`)
+        }
+        await tid(page, 'msg-lang-en').click()
+      await page.waitForFunction((p) => document.querySelector('[data-testid="msg-text"]')?.value.startsWith(p), 'Hi ')
+        ok((await box.inputValue()) === en, 'EN not back')
+        const edited = `${en}\n(edited ${vp.width})`
+        await box.fill(edited)
+        const wa = await tid(page, 'msg-open-wa').getAttribute('href')
+        ok(wa === `https://wa.me/60120007990?text=${encodeURIComponent(edited)}`, `wa.me link ${wa}`)
+        await tid(page, 'msg-copy').click()
+        await toast(page, /Copied/)
+        const clip = await page.evaluate(() => navigator.clipboard.readText().catch(() => null))
+        ok(clip === null || clip === edited, `clipboard ${JSON.stringify(clip)}`)
+        for (const tidName of ['msg-lang-en', 'msg-lang-bm', 'msg-open-wa', 'msg-copy']) {
+          const b = await tid(page, tidName).boundingBox()
+          ok(b && b.height >= 40 && b.width >= 40, `${tidName} is ${b?.width}x${b?.height}`)
+        }
+        if (vp.width < 500) await noOverflow(page)
+        if (label === 'late (in transit)') await page.screenshot({ path: path.join(outDir, `message-card-${vp.width}.png`), fullPage: true })
+        out.push(`=== ${label} (${head.replace(/\s+/g, ' ').trim()})\n--EN\n${en}\n--BM\n${bm}\n`)
+        return head.replace('#27990', '').trim()
+      })
+    }
+    await check(S, 'no phone: Copy message only, no Open in WhatsApp', async () => {
+      await rest(`order_tracking?order_name=eq.${encodeURIComponent(name)}`, { method: 'PATCH', body: JSON.stringify({ ...blank, phone: null }) })
+      await page.goto('http://localhost:3000/admin/orders/27990')
+      await tid(page, 'msg-text').waitFor()
+      ok(!(await tid(page, 'msg-open-wa').count()), 'Open in WhatsApp shown with no phone')
+      await tid(page, 'msg-copy').click()
+      await toast(page, /Copied/)
+    })
+    await w.assertClean('message sweep')
+  } finally {
+    writeFileSync(path.join(outDir, `messages-${vp.width}.txt`), out.join('\n'))
+    await rest(`order_tracking?order_name=eq.${encodeURIComponent(name)}`, { method: 'DELETE' })
+    await context.close()
+  }
+}
+
 async function notConnectedFlow(browser, cookies) {
   const S = 'Flexship not connected (no env vars) @ 390'
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
@@ -914,6 +1048,8 @@ async function main() {
     await failureFlow(browser, cookies)
     await apiChecks(cookies, a.log)
     const b = await startApp(3001, { ...shopEnv, NEXT_PUBLIC_APP_URL: 'http://localhost:3001' })
+    await messageSweepFlow(browser, cookies, { width: 1280, height: 900 })
+    await messageSweepFlow(browser, cookies, { width: 390, height: 844 })
     await notConnectedFlow(browser, cookies)
     b.app.stop()
   } finally {
