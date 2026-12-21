@@ -1,6 +1,6 @@
 // The two one-line statuses. team_line may name J&T and Flexship. customer_line never mentions
 // the warehouse, Flexship, the courier, the system or staff (pinned by scripts/test-order-tracker.ts).
-import { checkinSkipped, courierFor, deliveryDue, labelDue, sentByHand, sentByHandNoTracking, type StageFacts } from './stages'
+import { checkinSkipped, courierFor, deliveryDue, HAND_LABELS, handKind, labelDue, sentByHandNoTracking, type StageFacts } from './stages'
 import { fmtDay, fmtDayTime, fmtDuration, nextBatch } from './time'
 import type { Stage, Targets } from './types'
 
@@ -31,14 +31,16 @@ export interface LineFacts extends StageFacts {
 }
 
 export function teamLine(o: LineFacts, stage: Stage, now: Date, t: Targets): string {
+  // No tracking number: placed by hand in Flexship (patch SKUs Flexship refuses, 18 Dec 2026).
   if (stage !== 'cancelled' && sentByHandNoTracking(o)) {
-    return `Sent by hand (Office), no tracking.${o.shopify_fulfilled_at ? ` Fulfilled in Shopify on ${fmtDay(o.shopify_fulfilled_at)}.` : ''}`
+    return `${HAND_LABELS[handKind(o) ?? 'flexship']}, no tracking.${o.shopify_fulfilled_at ? ` Fulfilled in Shopify on ${fmtDay(o.shopify_fulfilled_at)}.` : ''}`
   }
   const line = teamLineBody(o, stage, now, t)
-  if (stage === 'cancelled' || !sentByHand(o)) return line
-  // Office packs it and hands it to the courier: say so, and name the right courier.
+  const hand = handKind(o)
+  if (stage === 'cancelled' || !hand) return line
+  // Say who did it by hand, and name the right courier.
   const courier = courierFor(o.tracking_no ?? o.shopify_tracking_no) === 'GDEX' ? 'GDEX' : 'J&T'
-  return `Sent by hand (Office). ${courier === 'GDEX' ? line.replace(/J&T/g, 'GDEX') : line}`
+  return `${HAND_LABELS[hand]}. ${courier === 'GDEX' ? line.replace(/J&T/g, 'GDEX') : line}`
 }
 
 function teamLineBody(o: LineFacts, stage: Stage, now: Date, t: Targets): string {

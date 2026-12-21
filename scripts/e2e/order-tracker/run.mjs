@@ -503,6 +503,12 @@ async function adminFlow(browser, cookies, vp, phone) {
     }
     if (phone) await check(S, 'order page fits a 390px screen', () => noOverflow(page))
 
+    await check(S, 'order page: a "Product not found" refusal names the Shopify SKUs and what to do', async () => {
+      await page.goto('http://localhost:3000/admin/orders/27805')
+      await tid(page, 'team-line').waitFor()
+      const body = (await page.locator('body').textContent()) ?? '' // closed cases too (collapsed)
+      ok(/Shopify SKUs: PKOLO MEE ×1 · SKU not in Flexship — place by hand or fix the SKU/.test(body), body.slice(0, 600))
+    })
     await check(S, 'order page: add a note to a case (kept after reload)', async () => {
       await page.goto('http://localhost:3000/admin/orders/27804')
       await tid(page, 'case-card').first().waitFor()

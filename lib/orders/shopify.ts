@@ -25,6 +25,27 @@ export interface ShopifyOrderNode {
   shippingAddress: { name: string | null; phone: string | null; province: string | null; provinceCode: string | null } | null
   fulfillments: { createdAt: string; status: string | null; trackingInfo: { number: string | null; company: string | null }[] }[]
   transactions: { kind: string; status: string; processedAt: string | null }[]
+  /** Optional (older fakes have none). */
+  lineItems?: { edges: { node: ShopifyLineItem }[] } | null
+}
+
+export interface ShopifyLineItem { sku: string | null; name: string | null; quantity: number }
+
+/** On the Shopify 'placed' event's raw_label: the order's Shopify SKUs (no extra column). */
+export const SHOPIFY_SKUS_PREFIX = 'Shopify SKUs: '
+
+/** "PKOLO MEE ×1, KB-8B ×2" from the order's line items (the item name when it has no SKU). */
+export function fmtShopifySkus(items: ShopifyLineItem[] | null | undefined): string | null {
+  const parts = (items ?? [])
+    .map((i) => ({ sku: (i.sku ?? '').trim() || (i.name ?? '').trim(), qty: i.quantity }))
+    .filter((i) => i.sku)
+    .map((i) => `${i.sku} ×${i.qty}`)
+  return parts.length ? parts.join(', ') : null
+}
+
+/** Back from the 'placed' event's raw_label: "PKOLO MEE ×1, …", or null. */
+export function shopifySkusFromLabel(label: string | null | undefined): string | null {
+  return label && label.startsWith(SHOPIFY_SKUS_PREFIX) ? label.slice(SHOPIFY_SKUS_PREFIX.length).trim() || null : null
 }
 
 export interface ShopifyOrdersPage {
@@ -46,6 +67,7 @@ export const TRACKER_ORDERS_QUERY = `
           shippingAddress { name phone province provinceCode }
           fulfillments(first: 5) { createdAt status trackingInfo(first: 3) { number company } }
           transactions(first: 10) { kind status processedAt }
+          lineItems(first: 30) { edges { node { sku name quantity } } }
         }
       }
       pageInfo { hasNextPage endCursor }
@@ -75,7 +97,7 @@ export type ShopifyDecision =
   | { action: 'skip'; reason: 'not_web' | 'unpaid' | 'refunded' | 'cancelled' }
   /** Only for orders already tracked: refunded/voided/cancelled after we started tracking. */
   | { action: 'end'; at: string }
-  | { action: 'track'; row: ShopifyTrackingFields; events: { kind: EventKind; at: string }[] }
+  | { action: 'track'; row: ShopifyTrackingFields; events: { kind: EventKind; at: string; raw_label?: string | null }[] }
 
 export interface ShopifyTrackingFields {
   shopify_order_id: string
@@ -127,8 +149,9 @@ export function decideShopifyOrder(node: ShopifyOrderNode, alreadyTracked: boole
   const name = addr?.name || node.customer?.displayName || null
   const email = (node.email || node.customer?.email || '').trim().toLowerCase() || null
 
-  const events: { kind: EventKind; at: string }[] = [
-    { kind: 'placed', at: placedAt },
+  const skus = fmtShopifySkus(node.lineItems?.edges.map((e) => e.node))
+  const events: { kind: EventKind; at: string; raw_label?: string | null }[] = [
+    { kind: 'placed', at: placedAt, raw_label: skus ? SHOPIFY_SKUS_PREFIX + skus : null },
     { kind: 'paid', at: paidAt },
   ]
   if (firstFul) events.push({ kind: 'fulfilled_in_shopify', at: firstFul.createdAt })
@@ -153,4 +176,21 @@ export function decideShopifyOrder(node: ShopifyOrderNode, alreadyTracked: boole
     },
     events,
   }
+}
+
+/** Line items for orders by id (Shopify gid), for orders tracked before SKUs were kept. */
+export type FetchShopifySkus = (ids: string[]) => Promise<Map<string, string | null>>
+
+const ORDER_SKUS_QUERY = `
+  query OrderTrackerSkus($ids: [ID!]!) {
+    nodes(ids: $ids) { ... on Order { id lineItems(first: 30) { edges { node { sku name quantity } } } } }
+  }
+`
+
+export const fetchShopifySkus: FetchShopifySkus = async (ids) => {
+  const out = new Map<string, string | null>()
+  if (!ids.length) return out
+  const data = await shopifyGraphQL<{ nodes: ({ id: string; lineItems?: { edges: { node: ShopifyLineItem }[] } } | null)[] }>(ORDER_SKUS_QUERY, { ids })
+  for (const n of data.nodes ?? []) if (n?.id) out.set(n.id, fmtShopifySkus(n.lineItems?.edges.map((e) => e.node)))
+  return out
 }

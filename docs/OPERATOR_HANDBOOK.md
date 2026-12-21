@@ -718,12 +718,30 @@ emails and WhatsApp to Flexship are later steps.
     Shopify update failed and the customer got no shipping email. Chase
     Flexship. Seen 17 Dec 2026: #28029, #28031. Instant alert.
   - `flexship_link_down` (one case for the whole shop, on the oldest missing
-    order): paid web orders older than 3 working hours (Mon–Sat) are not in
-    Flexship AND no Shopify order has newly appeared in Flexship (its
-    'imported' event time) for 3 working hours. One team alert "Flexship has
-    stopped pulling Shopify orders since <time>; N orders missing: #…", again at
-    most every 6 h while it lasts, and a "recovered" alert when it closes. Only
-    checked on runs with a clean Flexship read. Seen 17 Dec 2026 from ~13:15.
+    order): recent paid web orders are not in Flexship AND no Shopify order has
+    newly appeared in Flexship (its 'imported' event time) for 3 working hours.
+    "Missing" (`linkMissing` in `lib/orders/sync.ts`, since 21 Dec 2026) counts
+    only orders paid in the **last 48 h**, more than 3 working hours ago, not
+    sent/placed by hand, and with no own `not_shipped` / `refused_by_flexship`
+    case older than 48 h (an older order is that order's own case). Down needs
+    **at least 2** missing orders, **or 1** missing for **6 h or more of
+    dispatch hours** (Mon–Sat 09:00–19:00 MYT, `dispatchHoursBetween` in
+    `lib/orders/time.ts`). One team alert "Flexship has stopped pulling Shopify
+    orders since <time>; N orders missing: #…", again at most every 6 h while it
+    lasts, and a "recovered" alert when it closes. Recomputed on every run with
+    a clean Flexship read: an open case auto-resolves as soon as the rule no
+    longer holds. Seen 17 Dec 2026 from ~13:15; false alarm C-0052 (18 Dec,
+    still open at 19:17 on old November orders although the link worked again
+    from ~15:25) led to the 48 h / 2-order rule.
+  - `refused_by_flexship` with reason "Product not found…": the summary adds the
+    order's Shopify SKUs and "SKU not in Flexship — place by hand or fix the
+    SKU" (e.g. "· Shopify SKUs: PKOLO MEE ×1 · SKU not in Flexship — …"), and
+    the Flexship chase line names them ("Shopify SKUs PKOLO MEE ×1 (not found in
+    Flexship)"). Patch SKUs are stocked at Flexship under other codes (Shopify
+    "PKOLO MEE" vs Flexship "KOLOMEE"). The Shopify SKUs are read with the
+    order's line items and kept on its Shopify 'placed' event `raw_label`
+    ("Shopify SKUs: …", no extra column); refused orders tracked before that are
+    read by id from Shopify, up to 20 a run (`backfillRefusedSkus`).
   - Insufficient Stock by SKU: the Seller SKU lines of the Delivery Order row go
     into the `insufficient_stock` summary ("KB-8B ×1") and Orders shows "Stuck on
     stock: KB-5B 4 orders, KB-8B 4, …" with the oldest order date per SKU. They
@@ -954,7 +972,18 @@ emails and WhatsApp to Flexship are later steps.
     reads the other orders. Only a sign-in bounce (session lost), Flexship being
     unreachable, or the run running out of time stops it. The cron log line shows
     `trackingFailed=N`.
-- **Sent by hand (Office).** BOOM collab orders (and any like them) are packed
+- **By hand: "Sent by hand (Office)" or "Placed by hand in Flexship".** The
+  wording (`handKind` / `HAND_LABELS` in `lib/orders/stages.ts`, 21 Dec 2026,
+  per Vaernand): only orders with a GDEX (`MY…`) Shopify tracking number are
+  "Sent by hand (Office)". Every other hand order is "Placed by hand in
+  Flexship": Shopify shows it fulfilled but Flexship has no Delivery Order for
+  its Reference No, because Flexship refused the Shopify SKUs (patch SKUs) and
+  the team placed a manual order in Flexship. With no tracking number the team
+  line is "Placed by hand in Flexship, no tracking. Fulfilled in Shopify on
+  <day>."; with a J&T number it starts "Placed by hand in Flexship." and its
+  stuck point is "Courier (not picked up)" until the courier picks it up. The
+  order page badge (`hand_label` in the status) uses the same words. BOOM
+  collab orders (and any like them) are packed
   at Office (HQ) and sent with GDEX, not by Flexship: the collab stock is never
   at Flexship, so Flexship shows them "Insufficient Stock" for ever, while
   Shopify shows them fulfilled with a GDEX number (e.g. #26782,
@@ -965,8 +994,8 @@ emails and WhatsApp to Flexship are later steps.
   Flexship says Insufficient Stock, or has no Delivery Order for it (after at
   least one read). Then:
   - **no tracking number** (`sentByHandNoTracking`): stage `done` at once,
-    team line "Sent by hand (Office), no tracking. Fulfilled in Shopify on
-    <day>.", customer line "Your socks were sent on <day>."; no case (open ones
+    team line "Placed by hand in Flexship, no tracking. Fulfilled in Shopify
+    on <day>." (the GDEX case cannot have no number), customer line "Your socks were sent on <day>."; no case (open ones
     auto-resolve), never read again, never chased;
   - `flexship_stock_issue` is false; no `insufficient_stock` or
     `fulfilled_not_shipped` case or alert is ever raised (an old one
@@ -974,8 +1003,8 @@ emails and WhatsApp to Flexship are later steps.
   - Flexship is not searched again; the order is tracked from the Shopify
     tracking number only, on the courier tracking page above; the courier
     cases (not picked up, stuck, problem scan, late delivery) still apply;
-  - the order page shows "Sent by hand (Office)", and its team line starts with
-    it.
+  - the order page shows "Sent by hand (Office)" (GDEX) or "Placed by hand in
+    Flexship" (any other), and its team line starts with it.
 - **Parsing and failures.**
   - All page parsing is in `lib/flexship/parse.ts`, with fixtures in
     `lib/flexship/fixtures/`.

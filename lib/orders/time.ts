@@ -38,6 +38,25 @@ export function addHoursSkippingSundays(start: Date | string | number, hours: nu
   return new Date(cursor)
 }
 
+/** Dispatch hours: Mon–Sat 09:00–19:00 MYT. */
+export const DISPATCH_FROM_H = 9
+export const DISPATCH_TO_H = 19
+
+/** Hours between `from` and `to` that fall in dispatch hours (Mon–Sat 09:00–19:00 MYT). */
+export function dispatchHoursBetween(from: Date | string | number, to: Date | string | number): number {
+  const a = toMs(from)
+  const b = toMs(to)
+  if (!(b > a)) return 0
+  let total = 0
+  for (let day = mytDayStart(a), guard = 0; day < b && guard < 400; day += DAY_MS, guard++) {
+    if (mytDow(day) === 0) continue
+    const open = Math.max(a, day + DISPATCH_FROM_H * 3600_000)
+    const close = Math.min(b, day + DISPATCH_TO_H * 3600_000)
+    if (close > open) total += close - open
+  }
+  return total / 3600_000
+}
+
 /** The last moment (23:59:59.999 MYT) of the MYT day `days` after the day holding `d`. */
 export function endOfMytDayPlus(d: Date | string | number, days: number): Date {
   return new Date(mytDayStart(d) + (days + 1) * DAY_MS - 1)

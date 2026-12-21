@@ -26,7 +26,7 @@ function orders() {
     node(27802, { displayFulfillmentStatus: 'FULFILLED', fulfillments: [{ createdAt: '2026-12-12T08:00:00Z', status: 'SUCCESS', trackingInfo: [] }] }),
     node(27803),
     node(27804),
-    node(27805),
+    node(27805, { lineItems: { edges: [{ node: { sku: 'PKOLO MEE', name: 'Kolo Mee patch', quantity: 1 } }] } }),
     node(27806, { shippingAddress: { name: 'Test Buyer 27806', phone: null, province: 'Sabah', provinceCode: 'SBH' } }),
     node(27807, { sourceName: 'pos' }),
     node(27808, { displayFinancialStatus: 'PENDING', transactions: [] }),

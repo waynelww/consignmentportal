@@ -65,6 +65,25 @@ export function sentByHand(o: Pick<StageFacts, 'shopify_tracking_no' | 'shopify_
 }
 
 /**
+ * Who did it by hand (only for sentByHand orders):
+ *   'office'   Sent by hand from Office (HQ) with GDEX: a Shopify tracking number starting "MY"
+ *              (BOOM collab orders).
+ *   'flexship' Placed by hand IN FLEXSHIP: every other hand order. Patch SKUs are stocked at
+ *              Flexship but their Shopify SKUs do not match ("PKOLO MEE" vs Flexship "KOLOMEE"),
+ *              so Flexship refuses the Shopify order and the team places a manual order there,
+ *              which has no Delivery Order under the Shopify Reference No (Vaernand, 18 Dec 2026).
+ */
+export type HandKind = 'office' | 'flexship'
+
+export function handKind(o: Parameters<typeof sentByHand>[0] & Partial<Pick<StageFacts, 'tracking_no'>>): HandKind | null {
+  if (!sentByHand(o)) return null
+  return courierFor(o.shopify_tracking_no ?? o.tracking_no) === 'GDEX' ? 'office' : 'flexship'
+}
+
+/** The words for a hand order: "Sent by hand (Office)" or "Placed by hand in Flexship". */
+export const HAND_LABELS: Record<HandKind, string> = { office: 'Sent by hand (Office)', flexship: 'Placed by hand in Flexship' }
+
+/**
  * Sent by hand with no Shopify tracking number: nothing to follow (a hand-sent order is only ever
  * tracked from its Shopify number), so the order is done.
  */
@@ -186,7 +205,29 @@ const FLEXSHIP_SHIPPED_STATUSES = ['Complete Distribution', 'Stock Out', 'Delive
  * page has been read at least once for this order. Missing = known from the row alone (a scan
  * was read).
  */
-export type CaseFacts = StageFacts & { order_name?: string; courier_read?: boolean; /** "KB-8B ×1" from the Delivery Order row */ skus?: string | null }
+export type CaseFacts = StageFacts & {
+  order_name?: string
+  courier_read?: boolean
+  /** "KB-8B ×1" from the Delivery Order row */
+  skus?: string | null
+  /** "PKOLO MEE ×1" from the Shopify order's line items */
+  shopify_skus?: string | null
+}
+
+/** Flexship's "Product not found…" refusal: the Shopify SKU does not exist in Flexship. */
+export function isProductNotFound(reason: string | null | undefined): boolean {
+  return /product not found/i.test(reason ?? '')
+}
+
+/** What the team does about a "Product not found" refusal. */
+export const PRODUCT_NOT_FOUND_ADVICE = 'SKU not in Flexship — place by hand or fix the SKU'
+
+/** Refused-case summary; for "Product not found" it names the Shopify SKUs and what to do. */
+export function refusedSummary(reason: string | null | undefined, shopifySkus: string | null | undefined): string {
+  const base = `Flexship refused the order: ${reason}`
+  if (!isProductNotFound(reason)) return base
+  return `${base} · Shopify SKUs: ${shopifySkus || 'not known yet'} · ${PRODUCT_NOT_FOUND_ADVICE}`
+}
 
 export function courierRead(o: CaseFacts): boolean {
   return o.courier_read ?? !!(o.last_scan_at || o.picked_up_at)
@@ -240,7 +281,7 @@ export function expectedCases(o: CaseFacts, now: Date, t: Targets): ExpectedCase
   const cRead = courierRead(o)
 
   if (stage === 'refused') {
-    out.push({ type: 'refused_by_flexship', summary: `Flexship refused the order: ${o.flexship_refused_reason}`, lateMs: 0 })
+    out.push({ type: 'refused_by_flexship', summary: refusedSummary(o.flexship_refused_reason, o.shopify_skus), lateMs: 0 })
   }
   if (o.flexship_stock_issue && !byHand && !hasLabel && !delivered) {
     out.push({ type: 'insufficient_stock', summary: `Flexship says insufficient stock${o.skus ? `: ${o.skus}` : ''}`, lateMs: 0 })
@@ -305,7 +346,11 @@ export function orderStuckAt(o: StageFacts, facts: { importedAt?: string | null 
   if (o.shopify_cancelled || o.delivered_at || sentByHandNoTracking(o)) return null
   const mk = (stuckAt: StuckAt, since: string | null | undefined): StuckInfo => ({ stuckAt, chase: chaseFor(stuckAt), since: since ?? null })
   const paid = paidOf(o)
-  if (sentByHand(o) && !o.picked_up_at) return mk('Office (sent by hand)', o.label_at ?? o.shopify_fulfilled_at ?? paid)
+  // Hand orders: Office (GDEX) until the courier picks it up; one placed by hand in Flexship
+  // with a J&T number is with the courier (Flexship's manual order has no Delivery Order to read).
+  const hand = handKind(o)
+  if (hand === 'office' && !o.picked_up_at) return mk('Office (sent by hand)', o.label_at ?? o.shopify_fulfilled_at ?? paid)
+  if (hand === 'flexship' && !o.picked_up_at) return mk('Courier (not picked up)', o.label_at ?? o.shopify_fulfilled_at ?? paid)
   if (o.problem_scan_at) return mk('Courier (problem scan)', o.problem_scan_at)
   if (o.picked_up_at) return mk('Courier (in transit, no scan)', o.last_scan_at ?? o.picked_up_at)
   const hasLabel = !!(o.label_at || o.tracking_no)
