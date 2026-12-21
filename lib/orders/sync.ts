@@ -8,8 +8,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { insertWithSequenceCode } from '@/lib/sequence-code'
 import { FlexshipClient, isOutOfTime, type FlexshipReader } from '@/lib/flexship/client'
-import { flexshipConcurrency, flexshipConfigured, redactSecrets } from '@/lib/flexship/config'
-import { fmtSkus, type FlexshipOrderRow, type Scan } from '@/lib/flexship/parse'
+import { flexshipConcurrency, flexshipConfigured, redactSecrets, shopifyNumericId } from '@/lib/flexship/config'
+import { errorLogVerdict, fmtSkus, type FlexshipOrderRow, type Scan } from '@/lib/flexship/parse'
 import { notifyCaseInApp } from '@/lib/notify'
 import { BACKFILL_DAYS, SHOPIFY_CURSOR_KEY, SHOPIFY_SKUS_PREFIX, decideShopifyOrder, fetchShopifyPage, fetchShopifySkus, shopifyConfigured, type FetchShipTo, type FetchShopifyPage, type FetchShopifySkus } from './shopify'
 import { caseStuckAt, caseSummary, computeStage, courierFor, dueForStage, expectedCases, flexshipRank, sentByHand } from './stages'
@@ -55,10 +55,12 @@ export interface SyncSummary {
     trackingFailed?: number
     /** How long sign-in took (ms); requests that timed out; the slowest request (page name, ms). */
     signInMs?: number; timeouts?: number; slowest?: { route: string; ms: number }
+    /** Per-order error-log lookups (orders not in Flexship); POS rows ignored; pages with no readable table. */
+    errorLogReads?: number; posIgnored?: number; errorLogNoTable?: number
   }
   recompute: { orders: number; stageChanges: number; casesOpened: number; casesAutoResolved: number; alerts: number; casesHeld?: boolean; error?: string }
   /** Flexship stopped pulling Shopify orders (one shop-wide case). */
-  link?: { down: boolean; missing: number; lastImportAt: string | null; caseOpened?: boolean; alerted?: boolean; recovered?: boolean }
+  link?: { down: boolean; missing: number; lastImportAt: string | null; caseOpened?: boolean; alerted?: boolean; recovered?: boolean; refusedNotLink?: boolean }
   /** The Flexship chase (sync runs only). */
   chase?: ChaseSummary
 }
@@ -250,7 +252,7 @@ async function pickDue(db: Db, cutoff: string): Promise<OrderRow[]> {
 }
 
 async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline: number, minAgeMs: number, s: SyncSummary['flexship'], concurrency = 1) {
-  // Errors keep the order they would have had one-at-a-time (error log first, then by pick order).
+  // Errors keep the order they would have had one-at-a-time (by pick order).
   const errors: { at: number; msg: string }[] = []
   const fail = (at: number, msg: string) => errors.push({ at, msg })
   reader.setDeadline?.(deadline)
@@ -282,30 +284,6 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
     stop = true
   }
 
-  // (b) Error log: orders Flexship refused. Read alongside the orders, so a slow log page does
-  // not hold them up.
-  const errorLog = async () => {
-    try {
-      const log = await reader.readErrorLog().catch((e: unknown) => {
-        if (isOutOfTime(e)) throw e
-        return { ok: false as const, reason: e instanceof Error ? e.message : String(e) }
-      })
-      if (!log.ok) { fail(-1, log.reason); return }
-      if (!log.data.rows.length) return
-      const names = [...new Set(log.data.rows.map((r) => `#${r.referenceNo}`))]
-      const { data: refusedOrders } = await db.from('order_tracking').select('id, order_name, flexship_status, flexship_refused_reason').in('order_name', names)
-      for (const o of (refusedOrders ?? []) as Pick<OrderRow, 'id' | 'order_name' | 'flexship_status' | 'flexship_refused_reason'>[]) {
-        const r = log.data.rows.find((x) => `#${x.referenceNo}` === o.order_name)!
-        if (o.flexship_status || o.flexship_refused_reason === r.reason) continue
-        await db.from('order_tracking').update({ flexship_refused_reason: r.reason, flexship_read_at: now.toISOString(), updated_at: now.toISOString() }).eq('id', o.id)
-        await insertEvents(db, [{ order_tracking_id: o.id, at: r.at && r.at < now.toISOString() ? r.at : now.toISOString(), source: 'flexship', kind: 'refused', raw_label: r.reason }])
-        s.refused++
-      }
-    } catch (e) {
-      stopOn(-1, e)
-    }
-  }
-
   // (a) + (c) One order: its Delivery Order row, then its tracking page. 'stop' = stop the run.
   const readOne = async (o: OrderRow, at: number): Promise<'next' | 'stop'> => {
     const ref = o.order_name.replace(/^#/, '')
@@ -330,6 +308,30 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
       patch = a.patch
       events.push(...a.events.map((e) => ({ order_tracking_id: o.id, at: e.at, source: 'flexship' as const, kind: e.kind, raw_label: e.raw_label ?? null })))
       labels = a.labels
+      // (b) Not in Flexship (no Delivery Order) and not known refused yet: this order's own rows
+      // of the Marketplace Order Error Log (the whole log is mostly POS sales; 21 Dec 2026).
+      const numericId = shopifyNumericId(o.shopify_order_id)
+      if (!found.data && !o.flexship_refused_reason && numericId) {
+        const log = await reader.readOrderErrorLog(numericId)
+        s.errorLogReads = (s.errorLogReads ?? 0) + 1
+        if (!log.ok) {
+          fail(at, `${o.order_name} ${log.reason}`)
+          if (!log.perOrder) {
+            await db.from('order_tracking').update({ ...patch, updated_at: now.toISOString() }).eq('id', o.id)
+            return 'stop'
+          }
+        } else {
+          if (log.data.noTable) s.errorLogNoTable = (s.errorLogNoTable ?? 0) + 1
+          const v = errorLogVerdict(log.data.rows)
+          if (v.posIgnored) s.posIgnored = (s.posIgnored ?? 0) + v.posIgnored
+          if (v.reason) {
+            patch.flexship_refused_reason = v.reason
+            const nowIso = now.toISOString()
+            events.push({ order_tracking_id: o.id, at: v.at && v.at < nowIso ? v.at : nowIso, source: 'flexship', kind: 'refused', raw_label: v.reason.slice(0, 300) })
+            s.refused++
+          }
+        }
+      }
     } else {
       patch.flexship_read_at = now.toISOString()
     }
@@ -371,7 +373,6 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
     return 'next'
   }
 
-  const logRead = errorLog()
   try {
     const due = await pickDue(db, new Date(now.getTime() - minAgeMs).toISOString())
     s.due = due.length
@@ -388,10 +389,9 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
         }
       }
     }
-    await Promise.all([logRead, ...Array.from({ length: Math.max(1, concurrency) }, worker)])
+    await Promise.all(Array.from({ length: Math.max(1, concurrency) }, worker))
   } catch (e) {
     stopOn(Infinity, e) // the due query itself
-    await logRead
   } finally {
     await reader.signOut()
     s.requests = reader.requests
@@ -635,7 +635,25 @@ export async function checkFlexshipLink(db: Db, now: Date, s: NonNullable<SyncSu
   s.lastImportAt = lastImportAt
 
   const { data: openRows } = await db.from('cases').select('*').eq('type', 'flexship_link_down').in('status', OPEN_CASE_STATUSES).limit(1)
-  const open = ((openRows ?? []) as CaseRow[])[0]
+  let open: CaseRow | undefined = ((openRows ?? []) as CaseRow[])[0]
+
+  // The case's order turned out refused (its own error-log rows): never a link problem. Close it
+  // with that note; its refused_by_flexship case carries it from here (#28083 / C-0069, 21 Dec 2026).
+  if (open?.order_tracking_id) {
+    const { data: ord } = await db.from('order_tracking').select('flexship_refused_reason, flexship_status').eq('id', open.order_tracking_id).maybeSingle()
+    const r = ord as { flexship_refused_reason: string | null; flexship_status: string | null } | null
+    if (r?.flexship_refused_reason && !r.flexship_status) {
+      const body = 'Was refused by Flexship, not a link problem'
+      const { error } = await db.from('cases')
+        .update({ status: 'auto_resolved', resolved_at: now.toISOString(), resolved_by: 'system', updated_at: now.toISOString() })
+        .eq('id', open.id).in('status', OPEN_CASE_STATUSES)
+      if (!error) {
+        await db.from('case_events').insert({ case_id: open.id, at: now.toISOString(), actor: 'system', kind: 'auto_resolved', body })
+        s.refusedNotLink = true
+        open = undefined
+      }
+    }
+  }
 
   if (!s.down) {
     if (!open) return
@@ -674,20 +692,21 @@ export async function checkFlexshipLink(db: Db, now: Date, s: NonNullable<SyncSu
   }
 }
 
-// ── 3c. Shopify SKUs for refused orders ────────────────────────────────────────────────────
+// ── 3c. Shopify SKUs for orders not in Flexship ────────────────────────────────────────────
 
-/** Most refused orders whose Shopify SKUs one run reads. */
+/** Most not-in-Flexship orders whose Shopify SKUs one run reads. */
 const SKU_BACKFILL_MAX = 20
 
 /**
- * Orders Flexship refused (and still not in Flexship) whose Shopify 'placed' event has no SKUs
- * yet: read their line items by id and keep them on that event, so the refused case can name
- * the SKUs ("Product not found": the Shopify SKU is not in Flexship).
+ * Orders not in Flexship (refused, or no Delivery Order yet: stage placed_paid / refused, no
+ * Flexship status) whose Shopify 'placed' event has no SKUs yet: read their line items by id
+ * and keep them on that event, so the refused case names the SKUs and every Flexship message
+ * says what to pack (21 Dec 2026: #28083 was tracked before SKUs were kept).
  */
 export async function backfillRefusedSkus(db: Db, fetchSkus: FetchShopifySkus): Promise<number> {
   const { data: refused } = await db.from('order_tracking').select('id, shopify_order_id')
-    .not('flexship_refused_reason', 'is', null).is('flexship_status', null).eq('shopify_cancelled', false)
-    .not('stage', 'in', `(${FINISHED.join(',')})`).limit(200)
+    .is('flexship_status', null).eq('shopify_cancelled', false).eq('is_test', false)
+    .in('stage', ['placed_paid', 'refused']).order('paid_at', { ascending: true }).limit(200)
   const rows = (refused ?? []) as { id: string; shopify_order_id: string }[]
   if (!rows.length) return 0
   const { data: ev } = await db.from('order_tracking_events').select('order_tracking_id, raw_label')
@@ -758,7 +777,7 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
       summary.flexship.ok = false
     }
 
-    // Refused orders tracked before the Shopify SKUs were kept: read their SKUs (a few a run).
+    // Not-in-Flexship orders tracked before the Shopify SKUs were kept: read their SKUs (a few a run).
     const fetchSkus = deps.fetchShopifySkus === undefined ? (shopifyConfigured() ? fetchShopifySkus : null) : deps.fetchShopifySkus
     if (fetchSkus) {
       try {

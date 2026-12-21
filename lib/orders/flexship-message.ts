@@ -32,6 +32,8 @@ export interface ShipTo {
   phone: string | null
   /** One line: street, area, postcode city, state. */
   address: string | null
+  /** The order's Shopify line items ("KB-8B ×2, …"), read with the ship-to; fills a missing SKU line. */
+  skus?: string | null
 }
 
 export interface ChaseItem {
@@ -118,12 +120,49 @@ export function fmtShipAddress(a: { address1?: string | null; address2?: string 
 /** Not in Flexship at all (no Delivery Order and no Flexship status): Flexship needs the ship-to to create it. */
 export const needsShipTo = (i: Pick<ChaseItem, 'deliveryOrderId' | 'flexshipStatus'>): boolean => !i.deliveryOrderId && !i.flexshipStatus
 
+/** The SKUs Flexship named as not found ("Product not found: A B, C"), or [] (no list kept). */
+export function notFoundSkus(reason: string | null | undefined): string[] {
+  const m = (reason ?? '').match(/^\s*product not found\s*:\s*(.+)$/i)
+  return m ? m[1].split(',').map((x) => x.trim()).filter(Boolean) : []
+}
+
+/** "KB-8B ×2, FOODIE X ×1" → [{ sku, qty }] (the Shopify SKU text kept on the 'placed' event). */
+export function parseShopifySkus(text: string | null | undefined): { sku: string; qty: number }[] {
+  return [...(text ?? '').matchAll(/\s*(.+?)\s*×\s*(\d+)\s*(?:,|$)/g)].map((m) => ({ sku: m[1], qty: Number(m[2]) }))
+}
+
+const skuKey = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase()
+const NOT_FOUND_MARK = ' (not found in Flexship)'
+
+/**
+ * What to pack, for the "SKU:" line. Flexship's Seller SKUs when it has them; otherwise (not in
+ * Flexship, refused) the Shopify line items, every item with its quantity. For "Product not
+ * found" refusals, each SKU Flexship named gets "(not found in Flexship)"; an older reason with
+ * no SKU list marks the line once at the end. null when nothing is known.
+ */
+export function skuLine(item: Pick<ChaseItem, 'skus' | 'shopifySkus' | 'refusedReason'>): string | null {
+  if (item.skus) return item.skus
+  const notFound = !!item.refusedReason && isProductNotFound(item.refusedReason)
+  const named = notFound ? notFoundSkus(item.refusedReason) : []
+  const shop = parseShopifySkus(item.shopifySkus)
+  if (!shop.length) {
+    if (item.shopifySkus) return item.shopifySkus + (notFound ? NOT_FOUND_MARK : '')
+    return named.length ? named.map((x) => x + NOT_FOUND_MARK).join(', ') : null
+  }
+  if (notFound && !named.length) return item.shopifySkus + NOT_FOUND_MARK
+  const keys = new Set(named.map(skuKey))
+  const out = shop.map((x) => `${x.sku} ×${x.qty}${keys.has(skuKey(x.sku)) ? NOT_FOUND_MARK : ''}`)
+  // A refused SKU the Shopify items do not show (renamed since): still named.
+  const shopKeys = new Set(shop.map((x) => skuKey(x.sku)))
+  for (const n of named) if (!shopKeys.has(skuKey(n))) out.push(n + NOT_FOUND_MARK)
+  return out.join(', ')
+}
+
 /** One order's block: header, what's needed, SKUs, (ship-to when not in Flexship), DO · status · since. */
 export function orderBlock(item: ChaseItem, extra?: string): string {
   const lines = [`*${item.orderName}* (Shopify)`, `What's needed: ${askFor(item).need}`]
-  const notFound = !!item.refusedReason && isProductNotFound(item.refusedReason)
-  if (item.skus) lines.push(`SKU: ${item.skus}`)
-  else if (item.shopifySkus) lines.push(`SKU: ${item.shopifySkus}${notFound ? ' (not found in Flexship)' : ''}`)
+  const sku = skuLine(item)
+  if (sku) lines.push(`SKU: ${sku}`)
   if (needsShipTo(item)) {
     const st = item.shipTo
     lines.push(`Name: ${st?.name || '–'}`, `Phone: ${st?.phone || '–'}`, `Address: ${st?.address || '–'}`)

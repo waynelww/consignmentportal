@@ -7,6 +7,11 @@
 //          the real portal on a bad day; times -1 = always; {} clears)
 //          POST /shipped {"#27802":"630000000002"} (those orders show Stock Out with that J&T no; {} clears)
 //          POST /tracking {"630000000002":"tracking-changed.html"|"http500"} (a parcel's tracking page; {} clears)
+//          POST /errorlog {"9027812":"error-log-product-not-found.html"} (one order's filtered error log; {} = defaults)
+// The Marketplace Order Error Log is read per order (filter_marketplace_order_id=<Shopify numeric id>):
+// by default 7092302577972 and 9027812 (a #28083-like order) have 7 "Product not found" rows, 9027805 one
+// (PKOLO MEE), 9027806 "Await payment status", 9027813/9027899/9027801 one POS "Location ID not match
+// orders" row; any other order: "No results!".
 // Shaped like the real portal (18 Dec 2026): route=account/login is only a Merchant / Supplier /
 // Dropshipper chooser; the merchant form is at account/login/getForm&type=1&merchant=1 (email,
 // password, hidden code + redirect, action="" → posts to the same address). The Delivery Order
@@ -68,6 +73,28 @@ function orderList(ref) {
   return out
 }
 
+const NOT_FOUND = 'Product not found in the product management'
+const ERRORLOG_DEFAULT = {
+  '7092302577972': 'error-log-product-not-found.html',
+  '9027812': 'error-log-product-not-found.html', // #27812, #28083-like: 7 Foodie SKUs not found
+  '9027805': [['PKOLO MEE', NOT_FOUND]],
+  '9027806': [['-', 'Await payment status']],
+  '9027813': 'error-log-pos.html', // #27813: only a POS sale row ("Location ID not match orders")
+  '9027899': 'error-log-pos.html',
+  '9027801': 'error-log-pos.html',
+}
+let ERRORLOG = { ...ERRORLOG_DEFAULT }
+/** One order's filtered error log: a fixture file, or rows [Affected by SKU, Comments] (all Fail). */
+function errorLog(id) {
+  const f = id && ERRORLOG[id]
+  if (Array.isArray(f)) {
+    const tr = f.map(([sku, c], i) => `<tr><td>${i + 1}</td><td>Shopify</td><td>${id}</td><td>${sku}</td><td>${c}</td><td><span class="label label-danger">Fail</span></td><td>19/12/2026 14:${String(18 + i).padStart(2, '0')}:05</td></tr>`).join('')
+    return fx('error-log-empty.html').replace(/<tbody>[\s\S]*<\/tbody>/, `<tbody>${tr}</tbody>`)
+  }
+  // The fixtures carry 7092302577972 in their Marketplace Order ID column: show the asked id.
+  return f ? fx(f).replaceAll('7092302577972', id) : fx('error-log-empty.html')
+}
+
 const TRACKING_DEFAULT = { '630000000003': 'tracking.html' }
 let TRACKING = { ...TRACKING_DEFAULT }
 let shipped = {}
@@ -79,7 +106,7 @@ const portal = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
     const route = url.searchParams.get('route') ?? ''
     // Log without the password.
-    log.push({ method: req.method, route, ref: url.searchParams.get('filter_reference_no') ?? null, ua: req.headers['user-agent'] ?? '', cookie: !!cookieOf(req), at: Date.now() })
+    log.push({ method: req.method, route, ref: url.searchParams.get('filter_reference_no') ?? url.searchParams.get('filter_marketplace_order_id') ?? null, ua: req.headers['user-agent'] ?? '', cookie: !!cookieOf(req), at: Date.now() })
     if (slow && slow.times !== 0 && (!slow.method || slow.method === req.method) && (!slow.route || slow.route === route)) {
       if (slow.times > 0) slow.times--
       return setTimeout(() => { try { handle(req, res, url, route, body) } catch { /* client gave up */ } }, slow.ms)
@@ -125,7 +152,7 @@ function handle(req, res, url, route, body) {
     if (req.method !== 'GET') return send(res, 405, 'read-only mock: only GET after sign-in')
     if (route === 'account/account') return send(res, 200, fx('home.html'))
     if (route === 'account/order') return send(res, 200, orderList(url.searchParams.get('filter_reference_no')))
-    if (route === 'account/marketplace_order_error_log') return send(res, 200, fx('error-log.html'))
+    if (route === 'account/marketplace_order_error_log') return send(res, 200, errorLog(url.searchParams.get('filter_marketplace_order_id')))
     return send(res, 404, 'not found')
   }
 }
@@ -139,6 +166,7 @@ const control = http.createServer((req, res) => {
     if (req.url === '/slow') { const b = JSON.parse(body || '{}'); slow = b.ms ? { times: 1, ...b } : null; return res.end(JSON.stringify({ slow })) }
     if (req.url === '/shipped') { shipped = JSON.parse(body || '{}'); return res.end(JSON.stringify({ shipped })) }
     if (req.url === '/tracking') { TRACKING = { ...TRACKING_DEFAULT, ...JSON.parse(body || '{}') }; return res.end(JSON.stringify({ tracking: TRACKING })) }
+    if (req.url === '/errorlog') { ERRORLOG = { ...ERRORLOG_DEFAULT, ...JSON.parse(body || '{}') }; return res.end(JSON.stringify({ errorlog: ERRORLOG })) }
     if (req.url === '/log') return res.end(JSON.stringify({ log }))
     if (req.url === '/clearlog') { const l = log.splice(0); return res.end(JSON.stringify({ log: l })) }
     res.statusCode = 404

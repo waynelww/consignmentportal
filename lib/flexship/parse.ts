@@ -548,31 +548,105 @@ export function pageSnapshot(rawHtml: string, url: string): PageSnapshot {
   return { route, params, shows_sign_in_form: /type\s*=\s*["']?password/i.test(html), forms: (html.match(/<form\b/gi) ?? []).length, inputs, buttons, tables, links, search_script }
 }
 
-// ── Marketplace Order Error Log ─────────────────────────────────────────────────────────────
+// ── Marketplace Order Error Log (one order) ─────────────────────────────────────────────────
 
-export interface RefusedOrder {
-  referenceNo: string
-  reason: string
+/**
+ * One row of the Marketplace Order Error Log, read per order with
+ * `&filter_marketplace_order_id=<Shopify numeric order id>`. The whole log's first pages are full
+ * of POS sales ("Location ID not match orders"), so older web-order refusals were missed there
+ * (#28083, refused 19 Dec 2026 for 7 Foodie SKUs).
+ */
+export interface ErrorLogRow {
+  /** "Affected by SKU" (as Flexship writes it; may hold spaces, e.g. a Foodie SKU). */
+  sku: string | null
+  /** Comments: what Flexship said ("Product not found in the product management"). */
+  comment: string
+  /** Date Added (ISO), or null. */
   at: string | null
+  /** The row's status when the page shows one ("Fail"); null when there is no status column. */
+  status: string | null
 }
 
-export function parseErrorLog(html: string): Parsed<{ rows: RefusedOrder[]; columnsFound: string[] }> {
+/** POS sales: Flexship logs them as "Location ID not match orders". Never a case, never link-down. */
+export const POS_LOCATION_RE = /location\s*id\s*not\s*match/i
+
+const ERROR_LOG_COLUMNS = {
+  comment: /comment|reason|error\s*message|remark|message/i,
+}
+const ERROR_LOG_OPTIONAL = {
+  sku: /affected.*sku|\bsku\b/i,
+  at: /date/i,
+  status: /^(log\s*)?status$/i,
+  orderId: /marketplace\s*order|order\s*(no|id|number)|reference/i,
+}
+
+/**
+ * The filtered error log for ONE Shopify order. Every row is read (Affected by SKU, Comments,
+ * Date Added, Status). A row whose order-id cell holds another long number is dropped (the
+ * filter should never return one). "No results" = no rows. A page that is the error log but has
+ * no table with a Comments column is read as no rows with `noTable` set (counted in the run
+ * summary, not an error: a wrong guess must not hold every case). Anything else is that order's
+ * problem (perOrder).
+ */
+export function parseOrderErrorLog(html: string, marketplaceOrderId: string): Parsed<{ rows: ErrorLogRow[]; columnsFound: string[]; noTable?: boolean }> {
   const tables = extractTables(html)
-  const found = findTable(tables, { referenceNo: /reference|order\s*(no|id|number|#)/i, reason: /reason|error|message|remark/i }, { at: /date|time/i })
+  const found = findTable(tables, ERROR_LOG_COLUMNS, ERROR_LOG_OPTIONAL)
+  const text = textOf(html)
   if (!found) {
-    if (EMPTY_RE.test(textOf(html)) && /error log/i.test(textOf(html))) return { ok: true, data: { rows: [], columnsFound: [] } }
-    return { ok: false, reason: `error log: no table with "Reference No" and "Reason" columns (saw ${headerList(tables)})` }
+    if (EMPTY_RE.test(text) || NO_ORDERS_RE.test(text)) return { ok: true, data: { rows: [], columnsFound: [] } }
+    if (/error\s*log/i.test(text)) return { ok: true, data: { rows: [], columnsFound: [], noTable: true } }
+    return { ok: false, reason: `error log: no table with a "Comments" column (saw ${headerList(tables)})`, perOrder: true }
   }
   const { table, col } = found
-  const rows: RefusedOrder[] = []
+  const rows: ErrorLogRow[] = []
   for (const r of table.rows) {
     if (r.length === 1 && EMPTY_RE.test(r[0])) continue
-    const ref = (r[col.referenceNo!] ?? '').trim().replace(/^#/, '')
-    const reason = (r[col.reason!] ?? '').trim()
-    if (!ref || !reason) continue
-    rows.push({ referenceNo: ref, reason: reason.slice(0, 300), at: col.at !== undefined ? isoOrNull(r[col.at]) : null })
+    const comment = (r[col.comment!] ?? '').trim()
+    if (!comment) continue
+    if (col.orderId !== undefined) {
+      const ids = (r[col.orderId] ?? '').match(/\d{8,}/g)
+      if (ids && !ids.includes(marketplaceOrderId)) continue
+    }
+    const sku = col.sku !== undefined ? (r[col.sku] ?? '').replace(/\s+/g, ' ').trim() || null : null
+    rows.push({
+      sku: sku && sku !== '-' ? sku.slice(0, 80) : null,
+      comment: comment.slice(0, 300),
+      at: col.at !== undefined ? isoOrNull(r[col.at]) : null,
+      status: col.status !== undefined ? (r[col.status] ?? '').trim() || null : null,
+    })
   }
   return { ok: true, data: { rows, columnsFound: Object.keys(col) } }
+}
+
+export interface ErrorLogVerdict {
+  /** The refused reason to keep, or null when nothing counts (no rows, or only POS / non-Fail rows). */
+  reason: string | null
+  /** Earliest Date Added of the rows that count. */
+  at: string | null
+  /** "Product not found" SKUs, in page order, no repeats. */
+  skus: string[]
+  /** Rows ignored as POS sales ("Location ID not match orders"). */
+  posIgnored: number
+}
+
+/**
+ * What one order's error-log rows mean (pure). Only Fail rows count when the page shows a status.
+ * POS rows are ignored. "Product not found…" rows → "Product not found: <SKU list>"; otherwise
+ * the first remaining comment.
+ */
+export function errorLogVerdict(rows: ErrorLogRow[]): ErrorLogVerdict {
+  let posIgnored = 0
+  const counted = rows.filter((r) => {
+    if (POS_LOCATION_RE.test(r.comment)) { posIgnored++; return false }
+    return !r.status || /fail/i.test(r.status)
+  })
+  const notFound = counted.filter((r) => /product not found/i.test(r.comment))
+  const skus = [...new Set(notFound.map((r) => r.sku).filter((x): x is string => !!x))]
+  const dates = counted.map((r) => r.at).filter((x): x is string => !!x).sort()
+  let reason: string | null = null
+  if (notFound.length) reason = skus.length ? `Product not found: ${skus.join(', ')}` : notFound[0].comment
+  else if (counted.length) reason = counted[0].comment
+  return { reason: reason?.slice(0, 1000) ?? null, at: dates[0] ?? null, skus, posIgnored }
 }
 
 // ── J&T tracking page ───────────────────────────────────────────────────────────────────────

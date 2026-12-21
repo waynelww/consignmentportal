@@ -7,17 +7,17 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import {
-  itemDateTime, maskHref, mapScanLabel, pageSnapshot, parseErrorLog, parseLoginPage, parseOrderList, parseTracking, pickOrderRow,
+  itemDateTime, maskHref, mapScanLabel, pageSnapshot, errorLogVerdict, parseOrderErrorLog, parseLoginPage, parseOrderList, parseTracking, pickOrderRow,
   signInResult, trackingFromShippingNote, skusFromText, skusFromDetailHtml, referenceNoFromText, fmtSkus, parseSkuText, type DeliveryOrderRow,
 } from '../lib/flexship/parse'
-import { flexshipConcurrency, flexshipTimeoutMs, isLoginRoute, orderSearchPath, redactSecrets } from '../lib/flexship/config'
+import { errorLogSearchPath, flexshipConcurrency, flexshipTimeoutMs, isLoginRoute, orderSearchPath, redactSecrets, shopifyNumericId } from '../lib/flexship/config'
 import { FlexshipClient, FlexshipOutOfTime } from '../lib/flexship/client'
 import { caseStuckAt, caseSummary, chaseFor, HAND_LABELS, handKind, isProductNotFound, PRODUCT_NOT_FOUND_ADVICE, refusedSummary, checkinSkipped, computeStage, courierFor, fmtStuck, orderStuckAt, TRACKING_NOT_IN_SHOPIFY_HOURS, deliveryDue, dueForStage, expectedCases, labelDue, pickupDue, regionForState, sentByHand, type StageFacts, type CaseFacts } from '../lib/orders/stages'
 import { addHoursSkippingSundays, dispatchHoursBetween, nextBatch, parseBatches } from '../lib/orders/time'
 import { CUSTOMER_FORBIDDEN, customerLine, teamLine, type LineFacts } from '../lib/orders/lines'
 import { DEFAULT_CHASE, DEFAULT_TARGETS, TARGET_KEYS, chaseFromSettings, defaultSettingValue, parseChaseHours, targetsFromSettings, validateTargetEdit, parseEmails } from '../lib/orders/targets'
 import { shipToFromNode } from '../lib/orders/shopify'
-import { fmtShipAddress, fmtShipPhone } from '../lib/orders/flexship-message'
+import { fmtShipAddress, fmtShipPhone, notFoundSkus, parseShopifySkus, skuLine } from '../lib/orders/flexship-message'
 import { decideShopifyOrder, fmtShopifySkus, shopifySkusFromLabel, SHOPIFY_SKUS_PREFIX, type ShopifyOrderNode } from '../lib/orders/shopify'
 import { applyFlexshipRow, applyScans, linkMissing } from '../lib/orders/sync'
 import { buildOrderStatus, normaliseOrderName } from '../lib/orders/status'
@@ -205,12 +205,50 @@ test('structure snapshot: shape only, no customer text, numbers as N', () => {
   assert.equal(maskHref('mailto:someone@example.test'), 'mailto:*')
 })
 
-test('error log', () => {
-  const r = parseErrorLog(fx('error-log.html'))
-  assert.ok(r.ok)
+const FOODIE = ['FOODIE NASI LEMAK', 'FOODIE ROTI CANAI', 'FOODIE TEH TARIK', 'FOODIE SATAY', 'FOODIE CENDOL', 'FOODIE ROJAK', 'FOODIE KAYA TOAST']
+
+test('error log, per order (#28083, 21 Dec): filtered by the Shopify numeric id, every row read', () => {
+  assert.equal(shopifyNumericId('gid://shopify/Order/7092302577972'), '7092302577972')
+  assert.equal(shopifyNumericId('#28083'), null)
+  assert.equal(errorLogSearchPath('7092302577972'), '/index.php?route=account%2Fmarketplace_order_error_log&filter_marketplace_order_id=7092302577972')
+  const r = parseOrderErrorLog(fx('error-log-product-not-found.html'), '7092302577972')
+  assert.ok(r.ok, r.ok ? '' : r.reason)
   if (!r.ok) return
-  assert.deepEqual(r.data.rows.map((x) => x.referenceNo).sort(), ['27805', '27806'], '"#" stripped')
-  assert.match(r.data.rows.find((x) => x.referenceNo === '27805')!.reason, /Product not found/)
+  assert.equal(r.data.rows.length, 7)
+  assert.deepEqual(r.data.rows.map((x) => x.sku), FOODIE, 'Affected by SKU, spaces kept')
+  assert.ok(r.data.rows.every((x) => x.status === 'Fail' && /Product not found/.test(x.comment)))
+  assert.equal(r.data.rows[0].at, '2026-12-19T06:18:05.000Z', 'Date Added, day first, Malaysia time')
+  const v = errorLogVerdict(r.data.rows)
+  assert.equal(v.reason, `Product not found: ${FOODIE.join(', ')}`)
+  assert.deepEqual(v.skus, FOODIE)
+  assert.equal(v.at, '2026-12-19T06:18:05.000Z', 'earliest row')
+  // A row of another order (should never come back from the filter) is dropped.
+  const other = parseOrderErrorLog(fx('error-log-product-not-found.html'), '7000000000001')
+  assert.ok(other.ok && other.data.rows.length === 0)
+  // Only Fail rows count when the page shows a status.
+  assert.equal(errorLogVerdict(r.data.rows.map((x) => ({ ...x, status: 'Success' }))).reason, null)
+  assert.equal(errorLogVerdict(r.data.rows.map((x) => ({ ...x, status: null }))).skus.length, 7, 'no status column: every row')
+  // Another comment: kept as the reason.
+  assert.equal(errorLogVerdict([{ sku: null, comment: 'Await payment status', at: null, status: 'Fail' }]).reason, 'Await payment status')
+})
+
+test('error log: a POS "Location ID not match orders" row is ignored everywhere', () => {
+  const r = parseOrderErrorLog(fx('error-log-pos.html'), '7092302577972')
+  assert.ok(r.ok && r.data.rows.length === 1)
+  if (!r.ok) return
+  const v = errorLogVerdict(r.data.rows)
+  assert.deepEqual(v, { reason: null, at: null, skus: [], posIgnored: 1 })
+  // Mixed with a real refusal: the POS row still does not count.
+  const mixed = errorLogVerdict([...r.data.rows, { sku: 'X 1', comment: 'Product not found in the product management', at: null, status: 'Fail' }])
+  assert.equal(mixed.reason, 'Product not found: X 1')
+  assert.equal(mixed.posIgnored, 1)
+  // Empty filtered log: no rows. Not the error log at all: that order's problem.
+  const empty = parseOrderErrorLog(fx('error-log-empty.html'), '7092302577972')
+  assert.ok(empty.ok && empty.data.rows.length === 0 && !empty.data.noTable)
+  const wrong = parseOrderErrorLog('<html><body><p>Something else</p></body></html>', '1')
+  assert.ok(!wrong.ok && wrong.perOrder)
+  const noTable = parseOrderErrorLog('<html><body><h1>Marketplace Order Error Log</h1></body></html>', '1')
+  assert.ok(noTable.ok && noTable.data.noTable)
 })
 
 test('tracking pages: real J&T shape (nested tracking-item divs, newest first)', () => {
@@ -1285,8 +1323,10 @@ async function clientTests() {
     assert.ok(f.ok && f.data?.status === 'Stock Out' && f.data.trackingNo === '630000000003', JSON.stringify(f))
     const none = await c.findOrder('27899')
     assert.deepEqual(none, { ok: true, data: null }, 'not in Flexship yet')
-    const errLog = await c.readErrorLog()
-    assert.ok(errLog.ok && errLog.data.rows.length === 2)
+    const errLog = await c.readOrderErrorLog('7092302577972')
+    assert.ok(errLog.ok && errLog.data.rows.length === 7, JSON.stringify(errLog))
+    const posLog = await c.readOrderErrorLog('9027899')
+    assert.ok(posLog.ok && errorLogVerdict(posLog.data.rows).posIgnored === 1 && !errorLogVerdict(posLog.data.rows).reason)
     await c.signOut()
     const l = await log()
     assert.deepEqual(l.filter((x) => x.method !== 'GET').map((x) => x.route), ['account/login/getForm'], 'only the sign-in POST')
@@ -1400,6 +1440,41 @@ async function clientTests() {
     mock.kill()
   }
 }
+
+test('SKU line: Shopify items when Flexship has none; refused SKUs marked (#28083: 11 items, 7 refused)', () => {
+  const shopify = [...FOODIE.map((x) => `${x} ×1`), 'KB-8B ×2', 'C26 ×1', 'H10 ×1', 'GX ×1'].join(', ')
+  const reason = `Product not found: ${FOODIE.join(', ')}`
+  assert.deepEqual(notFoundSkus(reason), FOODIE)
+  assert.deepEqual(notFoundSkus('Product not found in the product management'), [])
+  assert.equal(parseShopifySkus(shopify).length, 11)
+  const line = skuLine({ skus: null, shopifySkus: shopify, refusedReason: reason })!
+  const parts = line.split(', ')
+  assert.equal(parts.length, 11, line)
+  assert.equal(parts.filter((x) => x.endsWith(' (not found in Flexship)')).length, 7)
+  assert.equal(parts[0], 'FOODIE NASI LEMAK ×1 (not found in Flexship)')
+  assert.equal(parts[7], 'KB-8B ×2')
+  // Not in Flexship, not refused: all Shopify items, nothing marked.
+  assert.equal(skuLine({ skus: null, shopifySkus: 'KB-8B ×2, C26 ×1', refusedReason: null }), 'KB-8B ×2, C26 ×1')
+  // Flexship's Seller SKUs win.
+  assert.equal(skuLine({ skus: 'KB-8B ×1', shopifySkus: shopify, refusedReason: reason }), 'KB-8B ×1')
+  // Case-insensitive match; a refused SKU no longer on the order is still named.
+  assert.equal(skuLine({ skus: null, shopifySkus: 'foodie satay ×1', refusedReason: 'Product not found: FOODIE SATAY, OLD SKU' }), 'foodie satay ×1 (not found in Flexship), OLD SKU (not found in Flexship)')
+  // No Shopify SKUs known: the refused ones alone.
+  assert.equal(skuLine({ skus: null, shopifySkus: null, refusedReason: 'Product not found: A B' }), 'A B (not found in Flexship)')
+  assert.equal(skuLine({ skus: null, shopifySkus: null, refusedReason: null }), null)
+  // The whole card text, like #28083.
+  const item = ci(1, '2026-12-19T06:17:05Z', 'Shopify → Flexship', { orderName: '#28083', deliveryOrderId: null, flexshipStatus: null, skus: null, refusedReason: reason, shopifySkus: shopify,
+    shipTo: { name: 'Test Buyer', phone: '+60123456789', address: '1 Jalan Ujian, 43000 Kajang, Selangor' } })
+  const msg = flexshipOrderMessage(item)
+  const skuRow = msg.split('\n').find((l) => l.startsWith('SKU: '))!
+  assert.equal(skuRow, `SKU: ${line}`)
+  assert.ok(msg.includes(`Status: refused (${reason})`), msg)
+  // The batch chase message carries the same line.
+  assert.ok(chaseMessage([item], [], new Date('2026-12-21T02:00:00Z')).join('\n').includes(skuRow))
+  // Not in Flexship with no Shopify SKUs stored yet: the ship-to read fills them in.
+  assert.deepEqual(shipToFromNode({ id: 'x', phone: null, customer: null, shippingAddress: null, lineItems: { edges: [{ node: { sku: 'KB-8B', name: 'S', quantity: 2 } }] } }),
+    { name: null, phone: null, address: null, skus: 'KB-8B ×2' })
+})
 
 test('Flexship message: insufficient stock, ship-to, one order (Aisyah format)', () => {
   const now = new Date('2026-12-21T02:00:00Z')

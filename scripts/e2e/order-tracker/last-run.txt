@@ -1,4 +1,4 @@
-Order tracker E2E — 2026-12-21T04:52:42.748Z — 168/168 passed
+Order tracker E2E — 2026-12-21T05:22:08.826Z — 172/172 passed
 PASS | access | signed-out: /admin/orders goes to /login
 PASS | access | signed-out: /api/admin/orders is 401
 PASS | access | signed-out: /api/orders/status is 401
@@ -10,7 +10,7 @@ PASS | access | cron sync without a token is 401
 PASS | access | cron report with a bad x-cron-token is 401
 PASS | super_admin @ 1280 | sidebar "Orders" opens /admin/orders
 PASS | super_admin @ 1280 | empty tracker shows "No open cases"
-PASS | super_admin @ 1280 | Refresh now reads Shopify and Flexship | Refreshed: 56 from Shopify · 6 read from Flexship · 7 case(s) opened, 0 closed
+PASS | super_admin @ 1280 | Refresh now reads Shopify and Flexship | Refreshed: 58 from Shopify · 8 read from Flexship · 9 case(s) opened, 0 closed
 PASS | super_admin @ 1280 | last-14-day numbers shown
 PASS | super_admin @ 1280 | Needs action lists open cases, oldest first
 PASS | super_admin @ 1280 | no "Flexship not connected" / failure banner while it works
@@ -24,8 +24,8 @@ PASS | super_admin @ 1280 | search by order no
 PASS | super_admin @ 1280 | search by phone
 PASS | super_admin @ 1280 | search by email
 PASS | super_admin @ 1280 | search: Clear
-PASS | super_admin @ 1280 | Acknowledge a case (dialog) and it stays after reload | C-0002
-PASS | super_admin @ 1280 | Resolve needs a note; resolved case leaves Needs action after reload | C-0003
+PASS | super_admin @ 1280 | Acknowledge a case (dialog) and it stays after reload | C-0001
+PASS | super_admin @ 1280 | Resolve needs a note; resolved case leaves Needs action after reload | C-0002
 PASS | super_admin @ 1280 | case dialog closes with ×
 PASS | super_admin @ 1280 | Targets: edit, save, logged, kept after reload
 PASS | super_admin @ 1280 | Targets: a bad value is refused
@@ -33,8 +33,8 @@ PASS | super_admin @ 1280 | Targets: put back to 24; emails and batches fields p
 PASS | super_admin @ 1280 | Test Flexship connection: steps and counts, no customer details
 PASS | super_admin @ 1280 | Targets: check-in switch shows its fields; Flexship chase number shown
 PASS | super_admin @ 1280 | Stuck on stock names the seller SKU from the Delivery Order detail row ("Seller SKU - KB-8B (1)")
-PASS | super_admin @ 1280 | every open case says where it is stuck, since when, and who to chase | 6 cases
-PASS | super_admin @ 1280 | Flexship chase (TEST MODE): sync drafts ONE message, nothing sent; Copy and WhatsApp link | 5 orders in one draft
+PASS | super_admin @ 1280 | every open case says where it is stuck, since when, and who to chase | 8 cases
+PASS | super_admin @ 1280 | Flexship chase (TEST MODE): sync drafts ONE message, nothing sent; Copy and WhatsApp link | 6 orders in one draft
 PASS | super_admin @ 1280 | orders page: no console errors
 PASS | super_admin @ 1280 | orders page: no unexpected 4xx/5xx
 PASS | super_admin @ 1280 | open an order from the list
@@ -44,7 +44,9 @@ PASS | super_admin @ 1280 | order page: Message customer (preview, edit, EN/BM, 
 PASS | super_admin @ 1280 | Check-in done moves a delivered order to Done (kept after reload)
 PASS | super_admin @ 1280 | Message Flexship: hidden for a delivered order
 PASS | super_admin @ 1280 | Message Flexship: not-in-Flexship order (tags, ask, block, ship-to from Shopify, edit, Copy, Open in WhatsApp)
-PASS | super_admin @ 1280 | Message Flexship: once chased, the grey line reads "Already chased N time(s), last <day time>" (from the history, read only) | Already chased 3 times, last 23 Dec, 1:30pm
+PASS | super_admin @ 1280 | refused #28083-like order (#27812): case lists the refused SKUs; Message Flexship SKU line lists all 11 items, 7 marked
+PASS | super_admin @ 1280 | POS-only error log (#27813, "Location ID not match orders"): not refused, no case from it
+PASS | super_admin @ 1280 | Message Flexship: once chased, the grey line reads "Already chased N time(s), last <day time>" (from the history, read only) | Already chased 3 times, last 23 Dec, 2:30pm
 PASS | super_admin @ 1280 | order page: a "Product not found" refusal names the Shopify SKUs and what to do
 PASS | super_admin @ 1280 | order page: add a note to a case (kept after reload)
 PASS | super_admin @ 1280 | order page: Acknowledge and Resolve buttons
@@ -54,7 +56,7 @@ PASS | super_admin @ 1280 | notification for a new case links to Orders
 PASS | super_admin @ 1280 | order pages: no console errors
 PASS | super_admin @ 1280 | order pages: no unexpected 4xx/5xx
 PASS | super_admin @ 390 | sidebar "Orders" opens /admin/orders
-PASS | super_admin @ 390 | Refresh now reads Shopify and Flexship | Refreshed: 56 from Shopify · 0 read from Flexship · 0 case(s) opened, 0 closed
+PASS | super_admin @ 390 | Refresh now reads Shopify and Flexship | Refreshed: 58 from Shopify · 0 read from Flexship · 0 case(s) opened, 0 closed
 PASS | super_admin @ 390 | last-14-day numbers shown
 PASS | super_admin @ 390 | Needs action lists open cases, oldest first
 PASS | super_admin @ 390 | no "Flexship not connected" / failure banner while it works
@@ -69,7 +71,7 @@ PASS | super_admin @ 390 | search by phone
 PASS | super_admin @ 390 | search by email
 PASS | super_admin @ 390 | search: Clear
 PASS | super_admin @ 390 | orders page fits a 390px screen
-PASS | super_admin @ 390 | Acknowledge a case (dialog) and it stays after reload | C-0004
+PASS | super_admin @ 390 | Acknowledge a case (dialog) and it stays after reload | C-0006
 PASS | super_admin @ 390 | Resolve needs a note; resolved case leaves Needs action after reload | C-0007
 PASS | super_admin @ 390 | case dialog closes with ×
 PASS | super_admin @ 390 | Targets: edit, save, logged, kept after reload
@@ -87,7 +89,9 @@ PASS | super_admin @ 390 | check-in already done: button hidden
 PASS | super_admin @ 390 | order page fits a 390px screen
 PASS | super_admin @ 390 | Message Flexship: hidden for a delivered order
 PASS | super_admin @ 390 | Message Flexship: not-in-Flexship order (tags, ask, block, ship-to from Shopify, edit, Copy, Open in WhatsApp)
-PASS | super_admin @ 390 | Message Flexship: once chased, the grey line reads "Already chased N time(s), last <day time>" (from the history, read only) | Already chased 3 times, last 23 Dec, 1:30pm
+PASS | super_admin @ 390 | refused #28083-like order (#27812): case lists the refused SKUs; Message Flexship SKU line lists all 11 items, 7 marked
+PASS | super_admin @ 390 | POS-only error log (#27813, "Location ID not match orders"): not refused, no case from it
+PASS | super_admin @ 390 | Message Flexship: once chased, the grey line reads "Already chased N time(s), last <day time>" (from the history, read only) | Already chased 3 times, last 23 Dec, 2:30pm
 PASS | super_admin @ 390 | order page: a "Product not found" refusal names the Shopify SKUs and what to do
 PASS | super_admin @ 390 | order page: add a note to a case (kept after reload)
 PASS | super_admin @ 390 | order page: Acknowledge and Resolve buttons
@@ -107,13 +111,13 @@ PASS | ops_manager @ 390 | Targets panel opens for ops
 PASS | ops_manager @ 390 | fits a 390px screen
 PASS | ops_manager @ 390 | ops: no console errors
 PASS | ops_manager @ 390 | ops: no unexpected 4xx/5xx
-PASS | Flexship problems @ 1280 | changed page layout: "Flexship read failed at <time>: <reason>", last good data kept | Flexship read failed at 21 Dec, 12:53pm: delivery order page: column "Shipping Note" not found (headers: Delivery Order ID | AWB | Date Adde
+PASS | Flexship problems @ 1280 | changed page layout: "Flexship read failed at <time>: <reason>", last good data kept | Flexship read failed at 21 Dec, 1:23pm: delivery order page: column "Shipping Note" not found (headers: Delivery Order ID | AWB | Date Added
 PASS | Flexship problems @ 1280 | captcha at sign-in: stops and says so
 PASS | Flexship problems @ 1280 | sign-in that silently bounces back to the sign-in page is caught; no cases opened or closed
-PASS | Flexship problems @ 1280 | an order not in Flexship (no results table, "You have not made any previous orders!") is "not in Flexship yet"; the run reads on | 5 searched, #27805 first
+PASS | Flexship problems @ 1280 | an order not in Flexship (no results table, "You have not made any previous orders!") is "not in Flexship yet"; the run reads on | 7 searched, #27805 first
 PASS | Flexship problems @ 1280 | slow portal: a timed-out GET is tried once more and the run works | retries 1
 PASS | Flexship problems @ 1280 | sign-in POST that times out is not sent again; filed under flexship
-PASS | Flexship problems @ 1280 | bad J&T tracking pages (unreadable, HTTP 500) are recorded; the run reads on; the real page shape reads | 5/5 read, 2 tracking pages failed
+PASS | Flexship problems @ 1280 | bad J&T tracking pages (unreadable, HTTP 500) are recorded; the run reads on; the real page shape reads | 7/7 read, 2 tracking pages failed
 PASS | Flexship problems @ 1280 | a GDEX parcel (MY… number, day-first dates, English statuses) is read from the tracking page | delivered 2026-11-19T04:06:07+00:00, 6 scans
 PASS | Flexship problems @ 1280 | sent by hand (Office): Insufficient Stock + Shopify GDEX number = no stock case, tracked from Shopify, shown on the order | stock flag cleared, GDEX MY0000000004 delivered 2026-11-19T04:06:07+00:00
 PASS | Flexship problems @ 1280 | back to normal: banner goes away
@@ -124,8 +128,8 @@ PASS | api + safety | cron sync with the cron secret runs and returns a summary
 PASS | api + safety | daily digest via cron: no email key locally, error recorded, nothing sent
 PASS | api + safety | re-running the sync added no duplicate events or cases
 PASS | api + safety | customer tables unreadable with the anon key and a signed-in user
-PASS | api + safety | read-only: Flexship got only sign-in, searches, page opens and sign-out | 158 requests, 18 sign-ins
-PASS | api + safety | read-only: Shopify got no mutation | 70 queries
+PASS | api + safety | read-only: Flexship got only sign-in, searches, page opens and sign-out | 160 requests, 18 sign-ins
+PASS | api + safety | read-only: Shopify got no mutation | 75 queries
 PASS | api + safety | no Flexship password or username in app logs or API answers
 PASS | api + safety | in-app alerts: one per role per instant case, each logged as alert_sent
 PASS | Message customer, every stage @ 1280 | placed_paid | Paid

@@ -18,3 +18,11 @@ Tracking pages (J&T, `orderTrackingSearch&inline=1`):
   on the same page: same nested divs, 6 scans newest first, but day-first dates (`19/11/2026 12:06:07`)
   and English statuses (Pickup, InTransit, OutForDelivery, Delivered). Its script holds more
   `tracking-item` templates, which are not scans.
+
+Marketplace Order Error Log, read per order with `&filter_marketplace_order_id=<Shopify numeric order id>`
+(21 Dec 2026; the whole log's first pages are POS sales). Columns found by header text: Affected by SKU,
+Comments, Status (only Fail rows count), Date Added (day first), Marketplace Order ID:
+- `error-log-product-not-found.html`: 7 Fail rows "Product not found in the product management", one
+  Foodie SKU with spaces each (like #28083, refused 19 Dec 2026).
+- `error-log-pos.html`: one POS row "Location ID not match orders" (ignored everywhere).
+- `error-log-empty.html`: the filtered log with "No results!".

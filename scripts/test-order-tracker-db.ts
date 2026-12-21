@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
-import { parseErrorLog, parseOrderList, parseTracking, pickOrderRow, type FlexshipOrderRow, type Parsed } from '../lib/flexship/parse'
+import { parseOrderErrorLog, parseOrderList, parseTracking, pickOrderRow, type FlexshipOrderRow, type Parsed } from '../lib/flexship/parse'
 import { FlexshipOutOfTime, type FlexshipReader } from '../lib/flexship/client'
 import { COURIER_READ_MARKER, runOrderTracker } from '../lib/orders/sync'
 import { flexshipOrderMessage, loadChaseData, loadChaseView, loadFlexshipCard, loadNotResolving } from '../lib/orders/chase'
@@ -80,6 +80,22 @@ let findThrows: string | null = null
 /** Throw FlexshipOutOfTime from the Nth order search on (the run's time budget ran out). */
 let outOfTimeAfter: number | null = null
 const searched: string[] = []
+/** The filtered error log per Shopify numeric order id: [Affected by SKU, Comments, Status]. */
+const NOT_FOUND = 'Product not found in the product management'
+const POS = 'Location ID not match orders'
+let errorLog: Record<string, [string, string, string][]> = {}
+const errorLogDefault = (): Record<string, [string, string, string][]> => ({
+  '9027805': [['PKOLO MEE', NOT_FOUND, 'Fail'], ['KB-8B', NOT_FOUND, 'Fail']],
+  '9027806': [['-', 'Await payment status', 'Fail']],
+})
+errorLog = errorLogDefault()
+const errorLogAsked: string[] = []
+/** The filtered error-log page in the fixture's shape (no rows = the portal's "No results!"). */
+function errorLogPage(id: string, rows: [string, string, string][]) {
+  if (!rows.length) return fx('error-log-empty.html')
+  const tr = rows.map(([sku, c, st], i) => `<tr><td>${i + 1}</td><td>Shopify</td><td>${id}</td><td>${sku}</td><td>${c}</td><td><span>${st}</span></td><td>19/12/2026 14:${String(18 + i).padStart(2, '0')}:05</td></tr>`).join('')
+  return `<html><body><a href="/index.php?route=account/logout">Logout</a><h1>Marketplace Order Error Log</h1><table><thead><tr><td>No.</td><td>Marketplace</td><td>Marketplace Order ID</td><td>Affected by SKU</td><td>Comments</td><td>Status</td><td>Date Added</td></tr></thead><tbody>${tr}</tbody></table></body></html>`
+}
 /** Each search/tracking read takes this long (ms), so reads side by side overlap. */
 let readDelay = 0
 class FakeReader implements FlexshipReader {
@@ -116,7 +132,7 @@ class FakeReader implements FlexshipReader {
     if (!p.ok) return p
     return { ok: true, data: p.data ? { ...p.data, ...(fxRef !== ref ? { referenceNo: ref } : {}), ...(overrides[ref] ?? {}) } : null }
   }
-  async readErrorLog() { this.requests++; return parseErrorLog(fx('error-log.html')) }
+  async readOrderErrorLog(id: string) { this.requests++; errorLogAsked.push(id); return parseOrderErrorLog(errorLogPage(id, errorLog[id] ?? []), id) }
   async readTracking(no: string) { this.requests++; await this.busy(); return parseTracking(trackingHtml[no] ?? fx('tracking-none.html')) }
   async signOut() { this.signedOut = true }
 }
@@ -212,7 +228,7 @@ async function main() {
     const { data: rc } = await db.from('cases').select('order_name, summary').eq('type', 'refused_by_flexship').order('order_name')
     const refused = (rc ?? []) as { order_name: string; summary: string }[]
     assert.match(refused.find((c) => c.order_name === '#27805')!.summary,
-      /^Flexship refused the order: Product not found in the product management · Shopify SKUs: PKOLO MEE ×1, KB-8B ×2 · SKU not in Flexship — place by hand or fix the SKU · Stuck at: Shopify → Flexship/)
+      /^Flexship refused the order: Product not found: PKOLO MEE, KB-8B · Shopify SKUs: PKOLO MEE ×1, KB-8B ×2 · SKU not in Flexship — place by hand or fix the SKU · Stuck at: Shopify → Flexship/)
     assert.match(refused.find((c) => c.order_name === '#27806')!.summary, /^Flexship refused the order: Await payment status · Stuck at/)
     const o05 = await orderBy('#27805')
     const { data: pl } = await db.from('order_tracking_events').select('raw_label').eq('order_tracking_id', o05.id).eq('source', 'shopify').eq('kind', 'placed')
@@ -773,7 +789,7 @@ async function main() {
     assert.match(np.summary, /Stuck at: Courier \(not picked up\) since 20 Dec, 8am \(stuck 16 d 2 h\) · Chase: Courier$/)
   })
 
-  await step('refused orders tracked before SKUs were kept: SKUs read from Shopify by id, case updated', async () => {
+  await step('orders not in Flexship (refused or missing) with no SKUs kept: SKUs read from Shopify by id, case updated', async () => {
     const o05 = await orderBy('#27805')
     // As if tracked before this change: no line items in the Shopify read, no SKUs on the event.
     const i05 = shopifyOrders.findIndex((n) => n.name === '#27805')
@@ -783,12 +799,13 @@ async function main() {
     const calls: string[][] = []
     const fetchShopifySkus = async (ids: string[]) => { calls.push([...ids].sort()); return new Map([['gid://shopify/Order/9027805', 'PKOLO MEE ×1']]) }
     await run('refresh', '2027-01-05T02:06:00Z', { fetchShopifySkus })
-    assert.deepEqual(calls, [['gid://shopify/Order/9027805', 'gid://shopify/Order/9027806']], 'only refused orders with no SKUs yet')
+    assert.deepEqual(calls, [['gid://shopify/Order/9027805', 'gid://shopify/Order/9027806', 'gid://shopify/Order/9027811']],
+      'only orders not in Flexship (refused #27805/#27806, missing #27811) with no SKUs yet')
     const { data: c } = await db.from('cases').select('summary').eq('order_name', '#27805').eq('type', 'refused_by_flexship').in('status', ['open', 'acknowledged']).single()
     assert.match((c as { summary: string }).summary, / · Shopify SKUs: PKOLO MEE ×1 · SKU not in Flexship — place by hand or fix the SKU · /)
-    // Next run: #27805 has its SKUs, only #27806 (still none) is asked again.
+    // Next run: #27805 has its SKUs, only #27806 and #27811 (still none) are asked again.
     await run('refresh', '2027-01-05T02:07:00Z', { fetchShopifySkus })
-    assert.deepEqual(calls[1], ['gid://shopify/Order/9027806'])
+    assert.deepEqual(calls[1], ['gid://shopify/Order/9027806', 'gid://shopify/Order/9027811'])
     // A failing Shopify read never stops the run.
     const s = await run('refresh', '2027-01-05T02:08:00Z', { fetchShopifySkus: async () => { throw new Error('Shopify 503') } })
     assert.equal(s.flexship.ok, true)
@@ -870,6 +887,68 @@ async function main() {
     }
     shopifyOrders = shopifyOrders.filter((x) => !['#27840', '#27841'].includes(x.name))
     delete asRef['27840']; delete asRef['27841']
+  })
+
+  await step('error log per order (#28083): a link-down case on a refused order auto-resolves; refused case lists the SKUs; POS-only rows make no case', async () => {
+    const p = '2027-01-05T00:00:00Z'
+    const fresh = (n: number) => node(n, { createdAt: p, processedAt: p, updatedAt: '2027-01-05T00:05:00Z', transactions: [{ kind: 'SALE', status: 'SUCCESS', processedAt: p }] })
+    shopifyOrders.push(fresh(27842), fresh(27843))
+    // #27843: its error log only has a POS sale row ("Location ID not match orders").
+    errorLog['9027843'] = [['KB-8B', POS, 'Fail']]
+    errorLogAsked.length = 0
+    let s = await run('refresh', '2027-01-05T04:00:00Z')
+    assert.ok(errorLogAsked.includes('9027842') && errorLogAsked.includes('9027843'), 'error log read per order, by the Shopify numeric id')
+    assert.equal(s.flexship.posIgnored, 1)
+    assert.equal(s.link?.down, true, '2 orders missing (POS rows do not make an order "found")')
+    const linkCase = async () => ((await db.from('cases').select('id, order_name, status').eq('type', 'flexship_link_down').in('status', ['open', 'acknowledged'])).data ?? []) as { id: string; order_name: string }[]
+    const [lc] = await linkCase()
+    assert.equal(lc.order_name, '#27842')
+    // Later the filtered error log shows #27842 was refused: 7 Foodie SKUs with spaces.
+    const FOODIE = ['FOODIE NASI LEMAK', 'FOODIE ROTI CANAI', 'FOODIE TEH TARIK', 'FOODIE SATAY', 'FOODIE CENDOL', 'FOODIE ROJAK', 'FOODIE KAYA TOAST']
+    errorLog['9027842'] = [...FOODIE.map((k): [string, string, string] => [k, NOT_FOUND, 'Fail']), ['KB-8B', POS, 'Fail']]
+    await db.from('order_tracking').update({ flexship_read_at: null }).in('order_name', ['#27842'])
+    s = await run('refresh', '2027-01-05T04:10:00Z')
+    const o42 = await orderBy('#27842')
+    assert.equal(o42.stage, 'refused')
+    assert.equal(o42.flexship_refused_reason, `Product not found: ${FOODIE.join(', ')}`)
+    assert.equal(s.link?.refusedNotLink, true)
+    const { data: lcAfter } = await db.from('cases').select('status, resolved_by').eq('id', lc.id).single()
+    assert.deepEqual(lcAfter, { status: 'auto_resolved', resolved_by: 'system' })
+    const { data: ev } = await db.from('case_events').select('body').eq('case_id', lc.id).eq('kind', 'auto_resolved')
+    assert.deepEqual(ev, [{ body: 'Was refused by Flexship, not a link problem' }])
+    assert.deepEqual(await openCaseTypes('#27842'), ['refused_by_flexship'])
+    const { data: rc } = await db.from('cases').select('summary').eq('order_name', '#27842').eq('type', 'refused_by_flexship').single()
+    assert.match((rc as { summary: string }).summary, new RegExp(`^Flexship refused the order: Product not found: ${FOODIE.join(', ')} · Shopify SKUs: `))
+    // The refused order no longer counts: 1 missing (#27843, 3 dispatch h) is not "link down".
+    assert.equal(s.link?.missing, 1)
+    assert.equal(s.link?.down, false)
+    assert.equal((await linkCase()).length, 0)
+    // #27843 (POS rows only): not refused, no case from the error log.
+    const o43 = await orderBy('#27843')
+    assert.equal(o43.flexship_refused_reason, null)
+    assert.equal(o43.stage, 'placed_paid')
+    assert.deepEqual(await openCaseTypes('#27843'), [])
+    // Read once: an order already refused is not looked up again.
+    errorLogAsked.length = 0
+    await db.from('order_tracking').update({ flexship_read_at: null }).eq('order_name', '#27842')
+    await run('refresh', '2027-01-05T04:20:00Z')
+    assert.ok(!errorLogAsked.includes('9027842'))
+    for (const n of ['#27842', '#27843']) {
+      const o = await orderBy(n)
+      const { data: cs } = await db.from('cases').select('id').eq('order_tracking_id', o.id)
+      const ids = ((cs ?? []) as { id: string }[]).map((c) => c.id)
+      await db.from('case_events').delete().in('case_id', ids)
+      await db.from('cases').delete().in('id', ids)
+      await db.from('order_tracking_events').delete().eq('order_tracking_id', o.id)
+      await db.from('order_tracking').delete().eq('id', o.id)
+    }
+    shopifyOrders = shopifyOrders.filter((x) => !['#27842', '#27843'].includes(x.name))
+    delete errorLog['9027842']; delete errorLog['9027843']
+    // Clear the link-down cases this step opened, out of the way of the chase steps.
+    const { data: lk } = await db.from('cases').select('id').eq('type', 'flexship_link_down')
+    const lkIds = ((lk ?? []) as { id: string }[]).map((c) => c.id)
+    await db.from('case_events').delete().in('case_id', lkIds)
+    await db.from('cases').delete().in('id', lkIds)
   })
 
   // ── Chase Flexship ───────────────────────────────────────────────────────────────────────

@@ -1,7 +1,7 @@
 /**
  * POST /api/admin/orders/flexship-test (super_admin only)
  * Signs in to Flexship (and proves the session is kept), looks up one known order on the Delivery
- * Order page, reads the error log and one tracking page, signs out, and reports what it found:
+ * Order page, reads the error log of the newest order not in Flexship and one tracking page, signs out, and reports what it found:
  * counts, column names and statuses only. No customer details, no password.
  *
  * It also saves a REDACTED structure snapshot of that order's Delivery Order page to
@@ -12,8 +12,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { json, requireOrdersAdmin } from '@/lib/orders/admin'
 import { FlexshipClient } from '@/lib/flexship/client'
-import { flexshipConfigured, redactSecrets, scrubSecrets } from '@/lib/flexship/config'
-import { pageSnapshot, parseErrorLog, parseOrderList, pickOrderRow, type PageSnapshot } from '@/lib/flexship/parse'
+import { flexshipConfigured, redactSecrets, scrubSecrets, shopifyNumericId } from '@/lib/flexship/config'
+import { errorLogVerdict, pageSnapshot, parseOrderList, pickOrderRow, type PageSnapshot } from '@/lib/flexship/parse'
 
 export const maxDuration = 60
 
@@ -79,9 +79,20 @@ export async function POST() {
         }
       }
 
-      const log = await client.readErrorLog().catch((e: unknown) => ({ ok: false as const, reason: e instanceof Error ? e.message : String(e) }))
-      if (!log.ok) steps.push({ step: 'Error log', ok: false, detail: log.reason })
-      else steps.push({ step: 'Error log', ok: true, detail: `${log.data.rows.length} refused order(s); columns found: ${log.data.columnsFound.join(', ') || 'none (empty)'}` })
+      // The error log is read per order (filter_marketplace_order_id): the newest order not in Flexship.
+      const { data: nf } = await auth.db.from('order_tracking').select('order_name, shopify_order_id').eq('is_test', false)
+        .eq('shopify_cancelled', false).is('flexship_status', null).order('paid_at', { ascending: false }).limit(1)
+      const target = ((nf ?? []) as { order_name: string; shopify_order_id: string }[])[0]
+      const numericId = shopifyNumericId(target?.shopify_order_id)
+      if (!target || !numericId) steps.push({ step: 'Error log', ok: true, detail: 'no order outside Flexship to look up' })
+      else {
+        const log = await client.readOrderErrorLog(numericId).catch((e: unknown) => ({ ok: false as const, reason: e instanceof Error ? e.message : String(e) }))
+        if (!log.ok) steps.push({ step: 'Error log', ok: false, detail: `${target.order_name}: ${log.reason}` })
+        else {
+          const v = errorLogVerdict(log.data.rows)
+          steps.push({ step: 'Error log', ok: true, detail: `${target.order_name}: ${log.data.rows.length} row(s)${v.posIgnored ? `, ${v.posIgnored} POS ignored` : ''}; ${v.reason ? `refused (${v.skus.length} SKU(s) not found)` : 'nothing refused'}; columns found: ${log.data.columnsFound.join(', ') || (log.data.noTable ? 'no table' : 'none (empty)')}` })
+        }
+      }
       ok = steps.every((s) => s.ok)
     } catch (e) {
       steps.push({ step: steps.length ? 'Read' : 'Sign in', ok: false, detail: redactSecrets(e instanceof Error ? e.message : String(e)) })
