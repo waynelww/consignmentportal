@@ -416,11 +416,11 @@ async function adminFlow(browser, cookies, vp, phone) {
         ok((await page.locator('#t-chase-wa').inputValue()) === '+60 11-3255 9998', await page.locator('#t-chase-wa').inputValue())
         await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click()
       })
-      await check(S, 'Stuck on stock names the seller SKU from Flexship', async () => {
+      await check(S, 'Stuck on stock names the seller SKU from the Delivery Order detail row ("Seller SKU - KB-8B (1)")', async () => {
         const t = (await tid(page, 'stuck-on-stock').textContent()) ?? ''
-        ok(/Stuck on stock:/.test(t) && /KB-8B 1 order/.test(t) && /oldest/.test(t), t)
-        const c = await rest(`cases?select=summary,type&type=eq.insufficient_stock`)
-        ok(c.some((x) => /KB-8B ×1/.test(x.summary)), JSON.stringify(c).slice(0, 200))
+        ok(/Stuck on stock:/.test(t) && /KB-8B 1 order/.test(t) && /oldest/.test(t) && !/SKU not read/.test(t), t)
+        const c = await rest(`cases?select=summary,type,order_name&type=eq.insufficient_stock`)
+        ok(c.some((x) => x.order_name === '#27804' && /^Flexship says insufficient stock: KB-8B ×1 · Stuck at:/.test(x.summary)), JSON.stringify(c).slice(0, 200))
       })
       await check(S, 'every open case says where it is stuck, since when, and who to chase', async () => {
         const c = await rest(`cases?select=case_no,summary&status=in.(open,acknowledged)`)

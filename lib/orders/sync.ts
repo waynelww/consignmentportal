@@ -614,7 +614,8 @@ export async function checkFlexshipLink(db: Db, now: Date, s: NonNullable<SyncSu
     .is('flexship_status', null).not('flexship_read_at', 'is', null).is('flexship_refused_reason', null)
     .eq('shopify_cancelled', false).eq('is_test', false).not('stage', 'in', `(${FINISHED.join(',')})`)
     .gte('paid_at', recentFrom)
-    .order('paid_at', { ascending: true }).limit(500)
+    // order_name breaks a paid_at tie, so the case always lands on the same order.
+    .order('paid_at', { ascending: true }).order('order_name', { ascending: true }).limit(500)
   const cands = (cand ?? []) as OrderRow[]
   const oldCaseOrderIds = new Set<string>()
   if (cands.length) {

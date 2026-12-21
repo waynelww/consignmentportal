@@ -38,12 +38,12 @@ const cookieOf = (req) => (String(req.headers.cookie ?? '').match(/FLEXSID=([a-z
 
 function orderList(ref) {
   if (mode === 'changed') return fx('order-list-changed.html')
-  // The live portal lists the seller SKUs on each row; the shared fixture has none, so add one
-  // to #27804 (Insufficient Stock) here: the case and "Stuck on stock" must name it.
-  const withSku = (h) => h.replace('<td class="text-left">Test Buyer D</td>', '<td class="text-left">Test Buyer D<div class="small">Seller SKU: KB-8B x 1</div></td>')
+  // Like the live portal (21 Dec): each order is two <tr>, the columns and then a one-cell detail
+  // row with "Reference No: #…" and "Seller SKU - KB-8B (1)". #27804 (Insufficient Stock) has
+  // KB-8B (1): the case and "Stuck on stock" must name it. The two rows travel together.
   const html = fx('order-list.html')
-  if (!ref) return withSku(html)
-  const rows = html.match(/<tr data-ref="[^"]*">[\s\S]*?<\/tr>/g) ?? []
+  if (!ref) return html
+  const rows = html.match(/<tr data-ref="[^"]*">[\s\S]*?<\/tr>(?:\s*<tr><td colspan="8">[\s\S]*?<\/tr>)?/g) ?? []
   // Like the real portal: the reference no is stored WITH the "#", so "27801" finds nothing.
   const keep = rows.filter((r) => r.includes(`data-ref="${ref}"`))
   // Like the real portal: a search that finds nothing has NO results table, only a sentence.
@@ -52,10 +52,11 @@ function orderList(ref) {
   for (const r of rows) if (!keep.includes(r)) out = out.replace(r, '')
   const awb = shipped[ref]
   if (awb) {
-    // Plain text-left cells: AWB is the 1st, the status the 6th. Show the order as handed to J&T.
+    // Plain text-left cells (the status may sit in a <span class="order_status …">): AWB is the
+    // 1st, the status the 6th. Show the order as handed to J&T.
     for (const r of keep) {
       let i = 0
-      const moved = r.replace(/(<td class="text-left">)([^<]*)(<\/td>)/g, (m, a, v, b) => {
+      const moved = r.replace(/(<td class="text-left">)((?:<span class="order_status[^"]*">)?[^<]*(?:<\/span>)?)(<\/td>)/g, (m, a, v, b) => {
         i++
         if (i === 1) return a + awb + b
         if (i === 6) return a + 'Stock Out' + b
@@ -64,7 +65,7 @@ function orderList(ref) {
       out = out.replace(r, moved)
     }
   }
-  return withSku(out)
+  return out
 }
 
 const TRACKING_DEFAULT = { '630000000003': 'tracking.html' }
