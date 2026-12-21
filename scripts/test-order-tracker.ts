@@ -19,6 +19,7 @@ import { DEFAULT_CHASE, DEFAULT_TARGETS, TARGET_KEYS, chaseFromSettings, default
 import { decideShopifyOrder, fmtShopifySkus, shopifySkusFromLabel, SHOPIFY_SKUS_PREFIX, type ShopifyOrderNode } from '../lib/orders/shopify'
 import { applyFlexshipRow, applyScans, linkMissing } from '../lib/orders/sync'
 import { buildOrderStatus, normaliseOrderName } from '../lib/orders/status'
+import { customerMessage, firstName, msgDay, SIGN_OFF, waMeMessageLink, type MessageLang } from '../lib/orders/customer-message'
 import { INSTANT_ALERT_TYPES, STAGES, STUCK_AT, type OrderRow, type Stage } from '../lib/orders/types'
 import {
   FLEXSHIP_ASKS, FOLLOW_UP_WORKING_HOURS, MESSAGE_LIMIT, RAISE_AFTER_HOURS, addChaseHours, chaseMessage, orderLine, chaseState, followUpMessage,
@@ -654,6 +655,98 @@ test('order status for the AI and the tracker page', () => {
   const early = buildOrderStatus(order(), [], [], t, new Date('2026-12-14T03:00:00Z'))
   assert.equal(early.can_change_address, true)
   assert.ok(early.expected_ship_batch)
+})
+
+test('customer message (WhatsApp, filled in): every stage, EN and BM', () => {
+  // Words a BM message must not use either (warehouse, courier, system, staff).
+  const BM_FORBIDDEN = /gudang|kurier|kurir|sistem|\bstaf\b|pekerja/i
+  const body = (m: string) => m.slice(0, m.lastIndexOf(SIGN_OFF)) // the sign-off is the brand, not a staff mention
+  const jt = { tracking_no: '630000000003', courier: 'J&T Express', label_at: '2026-12-14T10:00:00Z' }
+  // Paid Mon 14 Dec 10:00 MYT, Peninsula: delivery due by Fri 18 Dec.
+  const cases: { want: Stage; o: Partial<OrderRow>; now: string; late?: boolean; shipped?: boolean; hand?: boolean }[] = [
+    { want: 'placed_paid', o: {}, now: '2026-12-14T03:00:00Z' },
+    { want: 'in_flexship', o: { flexship_status: 'Pending' }, now: '2026-12-14T03:00:00Z' },
+    { want: 'refused', o: { flexship_refused_reason: 'Product not found' }, now: '2026-12-14T03:00:00Z' },
+    { want: 'label', o: { flexship_status: 'Stock Out', ...jt }, now: '2026-12-14T12:00:00Z' },
+    { want: 'picked_up', o: { ...jt, picked_up_at: '2026-12-14T10:30:00Z' }, now: '2026-12-14T12:00:00Z', shipped: true },
+    { want: 'in_transit', o: { ...jt, picked_up_at: '2026-12-14T10:30:00Z', last_scan_at: '2026-12-15T02:00:00Z', last_scan_place: 'J&T Shah Alam Gateway' }, now: '2026-12-15T03:00:00Z', shipped: true },
+    { want: 'out_for_delivery', o: { ...jt, picked_up_at: '2026-12-14T10:30:00Z', out_for_delivery_at: '2026-12-16T01:00:00Z' }, now: '2026-12-16T02:00:00Z', shipped: true },
+    { want: 'delivered', o: { ...jt, picked_up_at: '2026-12-14T10:30:00Z', delivered_at: '2026-12-16T05:00:00Z' }, now: '2026-12-16T06:00:00Z' },
+    { want: 'check_in_due', o: { ...jt, picked_up_at: '2026-12-14T10:30:00Z', delivered_at: '2026-12-16T05:00:00Z' }, now: '2026-12-19T06:00:00Z' },
+    { want: 'done', o: { ...jt, picked_up_at: '2026-12-14T10:30:00Z', delivered_at: '2026-12-16T05:00:00Z', checked_in_at: '2026-12-19T07:00:00Z' }, now: '2026-12-20T06:00:00Z' },
+    { want: 'done', o: { shopify_fulfilled_at: '2026-12-15T03:00:00Z', flexship_status: 'Insufficient Stock' }, now: '2026-12-20T06:00:00Z', hand: true },
+    // Late: past Fri 18 Dec, not delivered.
+    { want: 'placed_paid', o: {}, now: '2026-12-19T06:00:00Z', late: true },
+    { want: 'label', o: { flexship_status: 'Stock Out', ...jt }, now: '2026-12-19T06:00:00Z', late: true },
+    { want: 'in_transit', o: { ...jt, picked_up_at: '2026-12-14T10:30:00Z', last_scan_at: '2026-12-19T02:00:00Z', last_scan_place: 'Ipoh DC' }, now: '2026-12-19T06:00:00Z', late: true, shipped: true },
+    { want: 'out_for_delivery', o: { ...jt, picked_up_at: '2026-12-14T10:30:00Z', out_for_delivery_at: '2026-12-19T01:00:00Z' }, now: '2026-12-19T06:00:00Z', late: true, shipped: true },
+    // Sunday: the next batch after Sat 19 Dec 18:00 MYT is Mon 21 Dec, never Sunday.
+    { want: 'placed_paid', o: { paid_at: '2026-12-19T11:00:00Z', placed_at: '2026-12-19T11:00:00Z' }, now: '2026-12-19T11:00:00Z' },
+    { want: 'placed_paid', o: { paid_at: '2026-12-20T02:00:00Z', placed_at: '2026-12-20T02:00:00Z' }, now: '2026-12-20T02:00:00Z' },
+  ]
+  const seen = new Set<string>()
+  for (const c of cases) {
+    const st = buildOrderStatus(order(c.o), [], [], t, new Date(c.now))
+    assert.equal(st.stage, c.want, `stage for ${JSON.stringify(c.o)}`)
+    assert.equal(st.delivery_late, !!c.late, `late flag for ${c.want} at ${c.now}`)
+    seen.add(st.stage)
+    for (const lang of ['en', 'bm'] as MessageLang[]) {
+      const m = customerMessage(st, lang)
+      assert.ok(m, `${c.want} ${lang} has a message`)
+      const what = `${c.want}${c.late ? ' (late)' : ''} ${lang}: ${m}`
+      assert.ok(m.startsWith(lang === 'en' ? 'Hi Test! 👋' : 'Hai Test! 👋'), what)
+      assert.ok(m.includes('#27801'), `order number: ${what}`)
+      assert.ok(m.trimEnd().endsWith(SIGN_OFF), `sign-off: ${what}`)
+      assert.ok(!CUSTOMER_FORBIDDEN.test(body(m)), `forbidden word: ${what}`)
+      assert.ok(!BM_FORBIDDEN.test(m), `forbidden BM word: ${what}`)
+      assert.ok(!/flexship|warehouse|courier|j&t|jnt|gdex|system|staff/i.test(body(m)), what)
+      assert.ok(!/(on|pada|by|sebelum) (Sunday|Ahad)/.test(m), `never Sunday as a ship or update day: ${what}`)
+      if (st.expected_ship_batch) assert.notEqual(new Date(new Date(st.expected_ship_batch).getTime() + 8 * 3600_000).getUTCDay(), 0)
+      const free = /1 free pair|1 pasang stokin percuma/.test(m)
+      assert.equal(free, !!c.late, `free pair only when late: ${what}`)
+      if (c.late) {
+        assert.ok(/Sorry it's taking longer|maaf, ia ambil masa lebih lama/i.test(m), what)
+        assert.ok(/I'll always be here until this is sorted\.|Saya akan sentiasa ada sampai perkara ni selesai\./.test(m), what)
+        assert.ok(!/because|due to|kerana cuti|sebab/i.test(m.split('\n')[1]), `no excuse: ${what}`)
+        assert.ok(/update you by \w+day \d+ \w+, \d+(:\d+)?pm|update anda sebelum \w+ \d+ \w+, \d+(:\d+)?pm/.test(m), `firm update time: ${what}`)
+      }
+      const link = 'https://www.jtexpress.my/tracking/630000000003'
+      if (c.shipped) {
+        assert.equal(m.split(link).length - 1, 1, `tracking link once when shipped: ${what}`)
+        assert.ok(m.includes('630000000003'))
+      } else assert.ok(!m.includes(link), `no tracking link before shipping: ${what}`)
+      if (c.want === 'check_in_due') assert.ok(/How are the socks\?|Macam mana stokin tu\?/.test(m), what)
+      else assert.ok(!/How are the socks|Macam mana stokin/.test(m), what)
+      if (c.hand) assert.ok(/were sent on 15 Dec\.|telah dihantar pada 15 Dis\./.test(m), what)
+      // Short: at most 7 lines.
+      assert.ok(m.split('\n').length <= 7, what)
+    }
+  }
+  for (const s of STAGES) if (s !== 'cancelled') assert.ok(seen.has(s), `stage ${s} covered`)
+  // Firm days.
+  const placed = customerMessage(buildOrderStatus(order(), [], [], t, new Date('2026-12-14T03:00:00Z')), 'en')!
+  assert.ok(placed.includes('on the way on Monday 14 Dec and should reach you by Friday 18 Dec'), placed)
+  const placedBm = customerMessage(buildOrderStatus(order(), [], [], t, new Date('2026-12-14T03:00:00Z')), 'bm')!
+  assert.ok(placedBm.includes('dihantar keluar pada Isnin 14 Dis dan dijangka sampai sebelum Jumaat 18 Dis'), placedBm)
+  const sat = customerMessage(buildOrderStatus(order({ paid_at: '2026-12-19T11:00:00Z', placed_at: '2026-12-19T11:00:00Z' }), [], [], t, new Date('2026-12-19T11:00:00Z')), 'en')!
+  assert.ok(sat.includes('on the way on Monday 21 Dec'), `Saturday evening ships Monday, not Sunday: ${sat}`)
+  const transit = customerMessage(buildOrderStatus(order(cases[5].o), [], [], t, new Date(cases[5].now)), 'en')!
+  assert.ok(transit.includes('now in Shah Alam'), transit)
+  const late = customerMessage(buildOrderStatus(order(), [], [], t, new Date('2026-12-19T06:00:00Z')), 'en')!
+  assert.ok(late.includes('update you by Saturday 19 Dec, 6pm'), late)
+  // Cancelled: no message.
+  const cancelled = buildOrderStatus(order({ shopify_cancelled: true }), [], [], t, new Date('2026-12-14T03:00:00Z'))
+  assert.equal(cancelled.stage, 'cancelled')
+  assert.equal(customerMessage(cancelled, 'en'), null)
+  assert.equal(customerMessage(cancelled, 'bm'), null)
+  // No usable name.
+  const noName = customerMessage(buildOrderStatus(order({ customer_name: null }), [], [], t, new Date('2026-12-14T03:00:00Z')), 'en')!
+  assert.ok(noName.startsWith('Hi there! 👋'), noName)
+  assert.equal(firstName('aisyah binti ahmad'), 'Aisyah')
+  assert.equal(firstName('  '), null)
+  assert.equal(msgDay('2026-12-20T02:00:00Z', 'bm'), 'Ahad 20 Dis')
+  // The wa.me link carries the text, encoded, and the number as digits.
+  assert.equal(waMeMessageLink('+60 12-000 0001', 'Hi! 👋\nA & B'), `https://wa.me/60120000001?text=${encodeURIComponent('Hi! 👋\nA & B')}`)
 })
 
 // ── Targets and secrets ─────────────────────────────────────────────────────────────────────

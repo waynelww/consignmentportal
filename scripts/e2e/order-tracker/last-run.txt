@@ -1,4 +1,4 @@
-Order tracker E2E — 2026-12-21T01:46:34.500Z — 126/126 passed
+Order tracker E2E — 2026-12-21T03:16:40.095Z — 162/162 passed
 PASS | access | signed-out: /admin/orders goes to /login
 PASS | access | signed-out: /api/admin/orders is 401
 PASS | access | signed-out: /api/orders/status is 401
@@ -25,7 +25,7 @@ PASS | super_admin @ 1280 | search by phone
 PASS | super_admin @ 1280 | search by email
 PASS | super_admin @ 1280 | search: Clear
 PASS | super_admin @ 1280 | Acknowledge a case (dialog) and it stays after reload | C-0001
-PASS | super_admin @ 1280 | Resolve needs a note; resolved case leaves Needs action after reload | C-0001
+PASS | super_admin @ 1280 | Resolve needs a note; resolved case leaves Needs action after reload | C-0002
 PASS | super_admin @ 1280 | case dialog closes with ×
 PASS | super_admin @ 1280 | Targets: edit, save, logged, kept after reload
 PASS | super_admin @ 1280 | Targets: a bad value is refused
@@ -34,12 +34,13 @@ PASS | super_admin @ 1280 | Test Flexship connection: steps and counts, no custo
 PASS | super_admin @ 1280 | Targets: check-in switch shows its fields; Flexship chase number shown
 PASS | super_admin @ 1280 | Stuck on stock names the seller SKU from the Delivery Order detail row ("Seller SKU - KB-8B (1)")
 PASS | super_admin @ 1280 | every open case says where it is stuck, since when, and who to chase | 6 cases
-PASS | super_admin @ 1280 | Flexship chase (TEST MODE): sync drafts ONE message, nothing sent; Copy and WhatsApp link | 4 orders in one draft
+PASS | super_admin @ 1280 | Flexship chase (TEST MODE): sync drafts ONE message, nothing sent; Copy and WhatsApp link | 5 orders in one draft
 PASS | super_admin @ 1280 | orders page: no console errors
 PASS | super_admin @ 1280 | orders page: no unexpected 4xx/5xx
 PASS | super_admin @ 1280 | open an order from the list
 PASS | super_admin @ 1280 | order page: summary, customer line, timeline
-PASS | super_admin @ 1280 | order page: links to Shopify, Flexship parcel, J&T, WhatsApp (link only)
+PASS | super_admin @ 1280 | order page: links to Shopify, Flexship parcel, J&T
+PASS | super_admin @ 1280 | order page: Message customer (preview, edit, EN/BM, Open in WhatsApp, Copy)
 PASS | super_admin @ 1280 | Check-in done moves a delivered order to Done (kept after reload)
 PASS | super_admin @ 1280 | order page: a "Product not found" refusal names the Shopify SKUs and what to do
 PASS | super_admin @ 1280 | order page: add a note to a case (kept after reload)
@@ -65,8 +66,8 @@ PASS | super_admin @ 390 | search by phone
 PASS | super_admin @ 390 | search by email
 PASS | super_admin @ 390 | search: Clear
 PASS | super_admin @ 390 | orders page fits a 390px screen
-PASS | super_admin @ 390 | Acknowledge a case (dialog) and it stays after reload | C-0004
-PASS | super_admin @ 390 | Resolve needs a note; resolved case leaves Needs action after reload | C-0003
+PASS | super_admin @ 390 | Acknowledge a case (dialog) and it stays after reload | C-0003
+PASS | super_admin @ 390 | Resolve needs a note; resolved case leaves Needs action after reload | C-0005
 PASS | super_admin @ 390 | case dialog closes with ×
 PASS | super_admin @ 390 | Targets: edit, save, logged, kept after reload
 PASS | super_admin @ 390 | Targets: a bad value is refused
@@ -77,7 +78,8 @@ PASS | super_admin @ 390 | orders page: no console errors
 PASS | super_admin @ 390 | orders page: no unexpected 4xx/5xx
 PASS | super_admin @ 390 | open an order from the list
 PASS | super_admin @ 390 | order page: summary, customer line, timeline
-PASS | super_admin @ 390 | order page: links to Shopify, Flexship parcel, J&T, WhatsApp (link only)
+PASS | super_admin @ 390 | order page: links to Shopify, Flexship parcel, J&T
+PASS | super_admin @ 390 | order page: Message customer (preview, edit, EN/BM, Open in WhatsApp, Copy)
 PASS | super_admin @ 390 | check-in already done: button hidden
 PASS | super_admin @ 390 | order page fits a 390px screen
 PASS | super_admin @ 390 | order page: a "Product not found" refusal names the Shopify SKUs and what to do
@@ -99,7 +101,7 @@ PASS | ops_manager @ 390 | Targets panel opens for ops
 PASS | ops_manager @ 390 | fits a 390px screen
 PASS | ops_manager @ 390 | ops: no console errors
 PASS | ops_manager @ 390 | ops: no unexpected 4xx/5xx
-PASS | Flexship problems @ 1280 | changed page layout: "Flexship read failed at <time>: <reason>", last good data kept | Flexship read failed at 21 Dec, 9:47am: delivery order page: column "Shipping Note" not found (headers: Delivery Order ID | AWB | Date Added
+PASS | Flexship problems @ 1280 | changed page layout: "Flexship read failed at <time>: <reason>", last good data kept | Flexship read failed at 21 Dec, 11:17am: delivery order page: column "Shipping Note" not found (headers: Delivery Order ID | AWB | Date Adde
 PASS | Flexship problems @ 1280 | captcha at sign-in: stops and says so
 PASS | Flexship problems @ 1280 | sign-in that silently bounces back to the sign-in page is caught; no cases opened or closed
 PASS | Flexship problems @ 1280 | an order not in Flexship (no results table, "You have not made any previous orders!") is "not in Flexship yet"; the run reads on | 5 searched, #27805 first
@@ -120,6 +122,40 @@ PASS | api + safety | read-only: Flexship got only sign-in, searches, page opens
 PASS | api + safety | read-only: Shopify got no mutation | 51 queries
 PASS | api + safety | no Flexship password or username in app logs or API answers
 PASS | api + safety | in-app alerts: one per role per instant case, each logged as alert_sent
+PASS | Message customer, every stage @ 1280 | placed_paid | Paid
+PASS | Message customer, every stage @ 1280 | in_flexship | In Flexship
+PASS | Message customer, every stage @ 1280 | refused | Refused by Flexship
+PASS | Message customer, every stage @ 1280 | label | Label made
+PASS | Message customer, every stage @ 1280 | picked_up | Picked up
+PASS | Message customer, every stage @ 1280 | in_transit | In transit
+PASS | Message customer, every stage @ 1280 | out_for_delivery | Out for delivery
+PASS | Message customer, every stage @ 1280 | delivered | Delivered
+PASS | Message customer, every stage @ 1280 | check_in_due | Check-in due
+PASS | Message customer, every stage @ 1280 | done | Done
+PASS | Message customer, every stage @ 1280 | done (sent by hand, no tracking) | DonePlaced by hand in Flexship
+PASS | Message customer, every stage @ 1280 | late (not shipped) | Paid
+PASS | Message customer, every stage @ 1280 | late (in transit) | In transit
+PASS | Message customer, every stage @ 1280 | cancelled | hidden
+PASS | Message customer, every stage @ 1280 | no phone: Copy message only, no Open in WhatsApp
+PASS | Message customer, every stage @ 1280 | message sweep: no console errors
+PASS | Message customer, every stage @ 1280 | message sweep: no unexpected 4xx/5xx
+PASS | Message customer, every stage @ 390 | placed_paid | Paid
+PASS | Message customer, every stage @ 390 | in_flexship | In Flexship
+PASS | Message customer, every stage @ 390 | refused | Refused by Flexship
+PASS | Message customer, every stage @ 390 | label | Label made
+PASS | Message customer, every stage @ 390 | picked_up | Picked up
+PASS | Message customer, every stage @ 390 | in_transit | In transit
+PASS | Message customer, every stage @ 390 | out_for_delivery | Out for delivery
+PASS | Message customer, every stage @ 390 | delivered | Delivered
+PASS | Message customer, every stage @ 390 | check_in_due | Check-in due
+PASS | Message customer, every stage @ 390 | done | Done
+PASS | Message customer, every stage @ 390 | done (sent by hand, no tracking) | DonePlaced by hand in Flexship
+PASS | Message customer, every stage @ 390 | late (not shipped) | Paid
+PASS | Message customer, every stage @ 390 | late (in transit) | In transit
+PASS | Message customer, every stage @ 390 | cancelled | hidden
+PASS | Message customer, every stage @ 390 | no phone: Copy message only, no Open in WhatsApp
+PASS | Message customer, every stage @ 390 | message sweep: no console errors
+PASS | Message customer, every stage @ 390 | message sweep: no unexpected 4xx/5xx
 PASS | Flexship not connected (no env vars) @ 390 | page shows "Flexship not connected"
 PASS | Flexship not connected (no env vars) @ 390 | Refresh now still works (Shopify only)
 PASS | Flexship not connected (no env vars) @ 390 | fits a 390px screen
