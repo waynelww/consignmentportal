@@ -209,6 +209,7 @@ const ORDER_SHIP_TO_QUERY = `
         id phone
         customer { displayName phone }
         shippingAddress { name phone address1 address2 zip city province country }
+        lineItems(first: 50) { edges { node { sku name quantity } } }
       }
     }
   }
@@ -219,15 +220,19 @@ interface ShipToNode {
   phone: string | null
   customer: { displayName: string | null; phone: string | null } | null
   shippingAddress: { name: string | null; phone: string | null; address1: string | null; address2: string | null; zip: string | null; city: string | null; province: string | null; country: string | null } | null
+  /** Optional (older fakes have none). */
+  lineItems?: { edges: { node: ShopifyLineItem }[] } | null
 }
 
 /** Shopify's order node → the three lines Flexship needs. */
 export function shipToFromNode(n: ShipToNode): ShipTo {
   const a = n.shippingAddress
+  const skus = fmtShopifySkus(n.lineItems?.edges.map((e) => e.node))
   return {
     name: a?.name?.trim() || n.customer?.displayName?.trim() || null,
     phone: fmtShipPhone(a?.phone || n.phone || n.customer?.phone),
     address: fmtShipAddress(a),
+    ...(skus ? { skus } : {}),
   }
 }
 

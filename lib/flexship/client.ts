@@ -9,10 +9,10 @@
 //
 // Credentials come only from FLEXSHIP_USERNAME / FLEXSHIP_PASSWORD. They are sent once, in the
 // sign-in POST body, and never logged or returned (errors pass through redactSecrets).
-import { FLEXSHIP_PATHS, flexshipBase, flexshipTimeoutMs, isLoginRoute, orderSearchPath, redactSecrets } from './config'
+import { FLEXSHIP_PATHS, errorLogSearchPath, flexshipBase, flexshipTimeoutMs, isLoginRoute, orderSearchPath, redactSecrets } from './config'
 import {
-  parseErrorLog, parseLoginPage, parseOrderList, parseTracking, pickOrderRow, signInResult,
-  type FlexshipOrderRow, type Parsed, type RefusedOrder, type Scan,
+  parseLoginPage, parseOrderErrorLog, parseOrderList, parseTracking, pickOrderRow, signInResult,
+  type ErrorLogRow, type FlexshipOrderRow, type Parsed, type Scan,
 } from './parse'
 
 export class FlexshipError extends Error {
@@ -38,7 +38,8 @@ export interface FlexshipReader {
   signIn(): Promise<void>
   /** The Delivery Order row for a Shopify order number (no #). null = not in Flexship yet. */
   findOrder(referenceNo: string): Promise<Parsed<FlexshipOrderRow | null>>
-  readErrorLog(): Promise<Parsed<{ rows: RefusedOrder[]; columnsFound: string[] }>>
+  /** The Marketplace Order Error Log rows of ONE Shopify order (numeric Shopify order id). */
+  readOrderErrorLog(marketplaceOrderId: string): Promise<Parsed<{ rows: ErrorLogRow[]; columnsFound: string[]; noTable?: boolean }>>
   readTracking(trackingNo: string): Promise<Parsed<{ scans: Scan[]; unrecognised: number }>>
   signOut(): Promise<void>
   /** Optional: stop with FlexshipOutOfTime instead of starting or waiting past this time (ms epoch). */
@@ -241,10 +242,11 @@ export class FlexshipClient implements FlexshipReader {
     return pickOrderRow(parsed.data.rows, referenceNo)
   }
 
-  async readErrorLog() {
+  async readOrderErrorLog(marketplaceOrderId: string) {
     if (!this.signedIn) throw new FlexshipError('not signed in')
-    const page = await this.request(FLEXSHIP_PATHS.errorLog())
-    return parseErrorLog(page.html)
+    const page = await this.request(errorLogSearchPath(marketplaceOrderId))
+    if (isLoginRoute(page.url)) return { ok: false as const, reason: 'error log: went to sign-in (session lost)' }
+    return parseOrderErrorLog(page.html, marketplaceOrderId)
   }
 
   async readTracking(trackingNo: string): Promise<Parsed<{ scans: Scan[]; unrecognised: number }>> {

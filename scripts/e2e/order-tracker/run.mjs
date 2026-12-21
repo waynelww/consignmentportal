@@ -284,7 +284,7 @@ async function adminFlow(browser, cookies, vp, phone) {
       await tid(page, 'page-next').click()
       await page.getByText(/Page 2 of 2/).waitFor()
       const n2 = await rowsShown(page, phone)
-      ok(n2 === 6, `${n2} rows on page 2`)
+      ok(n2 === 8, `${n2} rows on page 2`)
       ok(await tid(page, 'page-next').isDisabled(), 'Next not disabled on last page')
       await tid(page, 'page-prev').click()
       await page.getByText(/Page 1 of 2/).waitFor()
@@ -293,7 +293,7 @@ async function adminFlow(browser, cookies, vp, phone) {
       await openFilters(page, phone)
       await tid(page, 'filter-stage').selectOption('refused')
       const names = await orderNamesShown(page, phone)
-      ok(names.length === 2 && names.includes('#27805') && names.includes('#27806'), names.join(','))
+      ok(names.length === 3 && ['#27805', '#27806', '#27812'].every((n) => names.includes(n)), names.join(','))
     })
     await check(S, 'filter: region', async () => {
       await tid(page, 'filter-region').selectOption('east')
@@ -591,6 +591,45 @@ async function adminFlow(browser, cookies, vp, phone) {
       // Nothing written to Shopify.
       const log = await (await fetch('http://127.0.0.1:8444/log')).json()
       ok(!log.log.some((l) => l.mutation), 'a Shopify mutation was sent')
+      if (phone) await noOverflow(page)
+    })
+
+    await check(S, 'refused #28083-like order (#27812): case lists the refused SKUs; Message Flexship SKU line lists all 11 items, 7 marked', async () => {
+      const FOODIE = ['FOODIE NASI LEMAK', 'FOODIE ROTI CANAI', 'FOODIE TEH TARIK', 'FOODIE SATAY', 'FOODIE CENDOL', 'FOODIE ROJAK', 'FOODIE KAYA TOAST']
+      await page.goto('http://localhost:3000/admin/orders/27812')
+      await tid(page, 'team-line').waitFor()
+      ok(/Refused/i.test((await tid(page, 'order-head').textContent()) ?? ''), 'stage not refused')
+      const cards = await tid(page, 'case-card').allTextContents()
+      const rc = cards.find((t) => /Flexship refused the order/.test(t))
+      ok(rc && rc.includes(`Product not found: ${FOODIE.join(', ')}`), `refused case: ${rc?.slice(0, 300)}`)
+      ok(!cards.some((t) => /link problem|stopped pulling/i.test(t) && /open/i.test(t) && !/resolved/i.test(t)), 'an open link-down case on a refused order')
+      const m = await tid(page, 'fx-text').inputValue()
+      const line = m.split('\n').find((l) => l.startsWith('SKU: '))
+      ok(line, `no SKU line: ${JSON.stringify(m)}`)
+      const parts = line.slice(5).split(', ')
+      ok(parts.length === 11, `${parts.length} items: ${line}`)
+      ok(parts.filter((x) => x.endsWith(' (not found in Flexship)')).length === 7, line)
+      ok(FOODIE.every((k) => parts.includes(`${k} ×1 (not found in Flexship)`)), line)
+      ok(['KB-8B ×2', 'C26 ×1', 'H10 ×1', 'GX ×1'].every((k) => parts.includes(k)), line)
+      ok(/\nDO: none · Status: refused \(Product not found: FOODIE NASI LEMAK, .+\) · Stuck since .+\n\nThank you! 🙏$/.test(m), JSON.stringify(m))
+      for (const id of ['fx-copy', 'fx-open-wa']) {
+        const b = await tid(page, id).boundingBox()
+        ok(b && b.height >= 40, `${id} is ${b?.height}px tall`)
+      }
+      if (vp.width === 1280) writeFileSync(`${outDir}/card-27812.txt`, m)
+      if (phone) await noOverflow(page)
+    })
+    await check(S, 'POS-only error log (#27813, "Location ID not match orders"): not refused, no case from it', async () => {
+      const [o] = await rest('order_tracking?select=stage,flexship_refused_reason&order_name=eq.%2327813')
+      ok(o && o.flexship_refused_reason === null && o.stage !== 'refused', JSON.stringify(o))
+      const cs = await rest('cases?select=order_name,type,summary&or=(summary.ilike.*location%20id*,type.eq.refused_by_flexship)')
+      ok(!cs.some((c) => /location id/i.test(c.summary)), 'a case mentions the POS row')
+      ok(!cs.some((c) => c.order_name === '#27813'), JSON.stringify(cs))
+      await page.goto('http://localhost:3000/admin/orders/27813')
+      await tid(page, 'team-line').waitFor()
+      const cards = await tid(page, 'case-card').allTextContents()
+      ok(!cards.some((t) => /Location ID|refused/i.test(t)), `case cards: ${cards.join(' | ').slice(0, 300)}`)
+      ok(!/Refused/i.test((await tid(page, 'order-head').textContent()) ?? ''), 'stage shows refused')
       if (phone) await noOverflow(page)
     })
 

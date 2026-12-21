@@ -29,9 +29,9 @@ import { normalizePhone } from '@/lib/gang/phone'
 import { notifyTeamInApp } from '@/lib/notify'
 import { sendText, waConfigured } from '@/lib/wa/client'
 import { loadOrderFacts, NO_FACTS } from './facts'
-import { chaseMessage, FLEXSHIP_ASKS, followUpMessage, needsShipTo, waMeLink, type ChaseItem, type ShipTo } from './flexship-message'
+import { chaseMessage, FLEXSHIP_ASKS, followUpMessage, needsShipTo, skuLine, waMeLink, type ChaseItem, type ShipTo } from './flexship-message'
 import { fetchShopifyShipTo, shopifyConfigured, type FetchShipTo } from './shopify'
-import { caseStuckAt, fmtStuck, isProductNotFound, orderStuckAt, sentByHand } from './stages'
+import { caseStuckAt, fmtStuck, orderStuckAt, sentByHand } from './stages'
 import { DEFAULT_CHASE, loadChaseSettings, type ChaseSettings } from './targets'
 import { fmtDayTime, mytDayStart, mytDow } from './time'
 import { OPEN_CASE_STATUSES, type CaseRow, type OrderRow, type StuckAt } from './types'
@@ -39,7 +39,7 @@ import { OPEN_CASE_STATUSES, type CaseRow, type OrderRow, type StuckAt } from '.
 type Db = SupabaseClient
 
 // The message words live in ./flexship-message (pure, also used by the order page).
-export { CLOSER, FLEXSHIP_ASKS, FLEXSHIP_TAGS, MESSAGE_LIMIT, STOCK_ASK, askFor, chaseMessage, flexshipOrderMessage, followUpMessage, needsShipTo, orderBlock, splitMessage, waMeLink } from './flexship-message'
+export { CLOSER, FLEXSHIP_ASKS, FLEXSHIP_TAGS, MESSAGE_LIMIT, STOCK_ASK, askFor, chaseMessage, flexshipOrderMessage, followUpMessage, needsShipTo, notFoundSkus, orderBlock, parseShopifySkus, skuLine, splitMessage, waMeLink } from './flexship-message'
 export type { ChaseItem, ShipTo } from './flexship-message'
 
 const HOUR = 3600_000
@@ -243,8 +243,9 @@ export function orderLine(item: ChaseItem, now: Date): string {
   if (item.trackingNo) parts.push(`tracking ${item.trackingNo}`)
   parts.push(item.flexshipStatus ?? (item.refusedReason ? `refused: ${item.refusedReason}` : 'not in Flexship'))
   if (item.skus) parts.push(item.skus)
-  if (item.refusedReason && !item.flexshipStatus && item.shopifySkus) {
-    parts.push(`Shopify SKUs ${item.shopifySkus}${isProductNotFound(item.refusedReason) ? ' (not found in Flexship)' : ''}`)
+  else if (!item.flexshipStatus) {
+    const sku = skuLine(item)
+    if (sku) parts.push(`Shopify SKUs ${sku}`)
   }
   if (item.since) parts.push(`since ${fmtDayTime(item.since)} (stuck ${fmtStuck(now.getTime() - new Date(item.since).getTime())})`)
   return parts.join(' · ')
@@ -359,7 +360,11 @@ export async function fillShipTo(items: ChaseItem[], fetchShipTo: FetchShipTo | 
   if (!need.length || !fetchShipTo) return null
   try {
     const got = await fetchShipTo([...new Set(need.map((i) => i.shopifyOrderId!))])
-    for (const i of need) i.shipTo = got.get(i.shopifyOrderId!) ?? null
+    for (const i of need) {
+      i.shipTo = got.get(i.shopifyOrderId!) ?? null
+      // Not in Flexship: no Seller SKUs, so the SKU line comes from Shopify (read with the ship-to).
+      if (!i.skus && !i.shopifySkus && i.shipTo?.skus) i.shopifySkus = i.shipTo.skus
+    }
     return null
   } catch (e) {
     return (e instanceof Error ? e.message : String(e)).slice(0, 300)

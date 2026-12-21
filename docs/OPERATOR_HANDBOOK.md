@@ -743,7 +743,38 @@ emails and WhatsApp to Flexship are later steps.
     "PKOLO MEE" vs Flexship "KOLOMEE"). The Shopify SKUs are read with the
     order's line items and kept on its Shopify 'placed' event `raw_label`
     ("Shopify SKUs: …", no extra column); refused orders tracked before that are
-    read by id from Shopify, up to 20 a run (`backfillRefusedSkus`).
+    read by id from Shopify, up to 20 a run (`backfillRefusedSkus`; since 21 Dec
+    2026 also every other paid web order not in Flexship, so the Message
+    Flexship SKU line has them).
+  - **Error log, per order** (21 Dec 2026, #28083 / Shopify id 7092302577972,
+    refused 19 Dec for 7 Foodie SKUs with spaces, but shown as placed_paid with
+    link-down case C-0069). The whole error log's first pages are full of POS
+    sales ("Location ID not match orders"), so older refusals were never seen.
+    Now, when an order's Delivery Order search finds nothing, the same read
+    (inside the due queue, oldest first; same pick of up to 90 orders a run, 400 ms
+    between request starts and the run time budget) opens the
+    error log filtered to that order: `filter_marketplace_order_id=<Shopify
+    numeric order id>` (`errorLogSearchPath` / `shopifyNumericId` in
+    `lib/flexship/config.ts`). Every row is read: "Affected by SKU", Comments,
+    Date Added, and Status if the page shows one (only "Fail" rows count)
+    (`parseOrderErrorLog` / `errorLogVerdict` in `lib/flexship/parse.ts`).
+    - "Product not found…" rows → `flexship_refused_reason` "Product not found:
+      <SKU, SKU, …>" (stage `refused`, a Flexship 'refused' event at the
+      earliest row's date) → `refused_by_flexship` case naming the SKUs. Any
+      other Fail comment becomes the reason as written. An order already
+      refused is not looked up again.
+    - **POS rows ("Location ID not match orders") are ignored everywhere**: never
+      a reason or a case (counted only as `summary.flexship.posIgnored`).
+    - Link-down: refused orders are not "missing". If the open
+      `flexship_link_down` case sits on an order that turns out refused, it
+      auto-resolves with the note "Was refused by Flexship, not a link problem"
+      (`summary.link.refusedNotLink`); if the link is still down a new case
+      opens on the next oldest missing order. An order whose log has only POS
+      rows is still missing.
+    - The real filtered page layout was not seen when this was built (the
+      parser finds columns by header text; a page with no table but "error log"
+      text = no rows, counted as `summary.flexship.errorLogNoTable`). Lookups
+      are counted as `summary.flexship.errorLogReads`.
   - Insufficient Stock by SKU: the Seller SKU lines of the Delivery Order row go
     into the `insufficient_stock` summary ("KB-8B ×1") and Orders shows "Stuck on
     stock: KB-5B 4 orders, KB-8B 4, …" with the oldest order date per SKU. They
@@ -820,7 +851,10 @@ emails and WhatsApp to Flexship are later steps.
 
     One block per order, a blank line between blocks:
     `*#28119* (Shopify)` / `What's needed: ship today` / `SKU: KB-8B ×1, C26 ×2`
-    (Flexship's Seller SKUs if read, else Shopify's; no line if neither) /
+    (Flexship's Seller SKUs if read, else every Shopify line item "SKU ×qty",
+    with " (not found in Flexship)" after each SKU a "Product not found: …"
+    refusal names; no line only if neither is known; `skuLine` in
+    `lib/orders/flexship-message.ts`, 21 Dec 2026) /
     `DO: <id> · Tracking: <no, if any> · Status: <Flexship status> · Stuck since
     <day, time>`. Orders NOT in Flexship (no Delivery Order and no Flexship
     status) also get `Name:`, `Phone:` and `Address:` (one line) before the DO
@@ -951,7 +985,7 @@ emails and WhatsApp to Flexship are later steps.
   | Sign-in form | `/index.php?route=account/login/getForm&type=1&merchant=1` | `FLEXSHIP_LOGIN_PATH` |
   | Sign-in check | `/index.php?route=account/account` | `FLEXSHIP_ACCOUNT_PATH` |
   | Delivery Order (one order) | `/index.php?route=account/order&transaction_type=0&filter_reference_no=%23<no>&limit=10` | `FLEXSHIP_ORDER_LIST_PATH` (the path; the search params are added) |
-  | Marketplace Order Error Log | `/index.php?route=account/marketplace_order_error_log` | `FLEXSHIP_ERROR_LOG_PATH` |
+  | Marketplace Order Error Log (one order) | `/index.php?route=account/marketplace_order_error_log&filter_marketplace_order_id=<Shopify numeric order id>` | `FLEXSHIP_ERROR_LOG_PATH` (the path; the filter is added) |
   | Parcel tracking | `/index.php?route=information/order_tracking/orderTrackingSearch&inline=1&order_tracking_search=<tracking no>` | — |
   | Sign-out | `/index.php?route=account/logout` | `FLEXSHIP_LOGOUT_PATH` |
 
@@ -986,9 +1020,8 @@ emails and WhatsApp to Flexship are later steps.
     (`flexship_read_at`, never-read first), taken in turn. By due time alone the
     same urgent orders were re-read every run while 298 "label" orders had never
     been read; now every open order comes round.
-  - **Side by side.** 3 orders are read at once (`FLEXSHIP_CONCURRENCY`), and
-    the error log is read alongside them, so one slow page no longer holds up
-    the rest. The public tracking page is read **without** the session cookie
+  - **Side by side.** 3 orders are read at once (`FLEXSHIP_CONCURRENCY`), so
+    one slow page no longer holds up the rest. The public tracking page is read **without** the session cookie
     (and the fresh `PHPSESSID` it hands out is not kept): the portal serves one
     session's pages one at a time, so tracking pages would otherwise queue
     behind the order searches. When a read stops the run (session lost,

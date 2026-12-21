@@ -72,6 +72,22 @@ export function orderSearchPath(orderNo: string): string {
   return `${u.pathname}${u.search}`
 }
 
+/**
+ * The Marketplace Order Error Log filtered to ONE Shopify order, by its numeric Shopify order id
+ * (e.g. 7092302577972 for #28083): FLEXSHIP_ERROR_LOG_PATH + &filter_marketplace_order_id=<id>.
+ */
+export function errorLogSearchPath(marketplaceOrderId: string): string {
+  const u = new URL(FLEXSHIP_PATHS.errorLog(), 'http://x')
+  u.searchParams.set('filter_marketplace_order_id', marketplaceOrderId)
+  return `${u.pathname}${u.search}`
+}
+
+/** "7092302577972" from "gid://shopify/Order/7092302577972" (or a bare number); null otherwise. */
+export function shopifyNumericId(id: string | null | undefined): string | null {
+  const m = (id ?? '').match(/(\d{6,})\s*$/)
+  return m ? m[1] : null
+}
+
 /** True when an address is any variant of the sign-in route (account/login, account/login/getForm, …). */
 export function isLoginRoute(url: string): boolean {
   try {
