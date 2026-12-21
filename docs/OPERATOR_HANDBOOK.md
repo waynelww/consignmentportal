@@ -746,12 +746,20 @@ emails and WhatsApp to Flexship are later steps.
     into the `insufficient_stock` summary ("KB-8B ×1") and Orders shows "Stuck on
     stock: KB-5B 4 orders, KB-8B 4, …" with the oldest order date per SKU. They
     are kept on the 'insufficient_stock' event's `raw_label`; the Delivery Order
-    ID is kept on the 'imported' event (`lib/orders/facts.ts`). **The live row
-    layout for Seller SKU is UNVERIFIED** (no snapshot of a row with SKUs yet):
-    `skusFromText` in `lib/flexship/parse.ts` reads an optional "Seller SKU" /
-    "SKU" / "Items" column or "Seller SKU: <code> x <qty>" text, and gives
-    nothing (never a guess) when it finds neither. Check it on the first live
-    Insufficient Stock order and tune it.
+    ID is kept on the 'imported' event (`lib/orders/facts.ts`). Live layout
+    (checked 21 Dec 2026 on #28119): each order is TWO `<tr>` in the results
+    tbody. Row 1 holds the columns (status inside `<span class="order_status
+    order_status_N">`); row 2 is ONE `<td colspan="8">` with "Reference No:
+    #28119", "Marketplace Order ID", "Marketplace Status", "MYR …", then
+    `<span class="label label-default">Seller SKU -</span>` and one
+    `<span class="label label-*">` per line ("KB-8B (1)", "H10 (2)").
+    `parseOrderList` attaches row 2 to the row above; the Reference No must
+    match the searched order (another order's row is dropped). SKU codes are
+    letters/digits/dashes, any case, kept as Flexship writes them (KB-8B, C26,
+    CBlack3P, GX). `skusFromDetailHtml` reads each span, falling back to
+    `skusFromText` (everything after "Seller SKU -"; older "Seller SKU: X x 1"
+    forms still read). No Seller SKU line = no SKUs (never a guess); an older
+    stock case with no SKUs is filled in on the order's next Flexship read.
   - A case a person resolved is not reopened while the same problem lasts. A
     new problem scan is the exception.
 - **Alerts and reports** (`lib/notify/`): every send writes an `alert_sent`

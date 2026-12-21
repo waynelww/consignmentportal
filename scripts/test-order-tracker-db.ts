@@ -15,7 +15,7 @@ import { FlexshipOutOfTime, type FlexshipReader } from '../lib/flexship/client'
 import { COURIER_READ_MARKER, runOrderTracker } from '../lib/orders/sync'
 import { loadChaseData, loadChaseView, loadNotResolving } from '../lib/orders/chase'
 import { getOrderStatus } from '../lib/orders/status'
-import { runReport } from '../lib/orders/reports'
+import { loadStuckOnStock, runReport } from '../lib/orders/reports'
 import type { ShopifyOrderNode, ShopifyOrdersPage } from '../lib/orders/shopify'
 
 const URL_ = process.env.NEXT_PUBLIC_SUPABASE_URL ?? ''
@@ -232,6 +232,32 @@ async function main() {
     const o = await orderBy('#27801')
     const { error } = await db.from('cases').insert({ case_no: 'C-9999', order_tracking_id: o.id, order_name: '#27801', type: 'not_shipped', status: 'open', source: 'tracker', summary: 'dup' })
     assert.equal(error?.code, '23505')
+  })
+
+  await step('Seller SKUs from the real two-row Delivery Order page: stock case + "Stuck on stock"; an older SKU-less case is filled in', async () => {
+    const stockCase = async () => {
+      const { data } = await db.from('cases').select('id, summary').eq('order_name', '#27804').eq('type', 'insufficient_stock').in('status', ['open', 'acknowledged']).single()
+      return data as { id: string; summary: string }
+    }
+    assert.match((await stockCase()).summary, /^Flexship says insufficient stock: KB-8B ×1 · Stuck at: Flexship \(not packed\)/)
+    assert.deepEqual((await loadStuckOnStock(db)).map((r) => [r.sku, r.orders, r.qty]), [['KB-8B', 1, 1]])
+    // Like C-0067 (#28119) before this fix: the stock event has no SKUs and the summary names none.
+    const o4 = await orderBy('#27804')
+    const c = await stockCase()
+    await db.from('order_tracking_events').update({ raw_label: null }).eq('order_tracking_id', o4.id).eq('kind', 'insufficient_stock')
+    await db.from('cases').update({ summary: c.summary.replace(': KB-8B ×1', '') }).eq('id', c.id)
+    assert.deepEqual((await loadStuckOnStock(db)).map((r) => r.sku), ['SKU not read'])
+    // The next sync that re-reads it (25 min on) reads the SKU line from the detail row and fills
+    // both in (same case, no new alert).
+    const notes = await count('notifications')
+    await run('sync', '2026-12-15T03:12:00Z')
+    const after = await stockCase()
+    assert.equal(after.id, c.id)
+    assert.match(after.summary, /^Flexship says insufficient stock: KB-8B ×1 · /)
+    assert.deepEqual((await loadStuckOnStock(db)).map((r) => [r.sku, r.orders, r.qty]), [['KB-8B', 1, 1]])
+    const { data: ev } = await db.from('order_tracking_events').select('raw_label').eq('order_tracking_id', o4.id).eq('kind', 'insufficient_stock')
+    assert.deepEqual(ev, [{ raw_label: 'KB-8B ×1' }])
+    assert.equal(await count('notifications'), notes)
   })
 
   await step('cases auto-resolve when the order moves on', async () => {

@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import {
   itemDateTime, maskHref, mapScanLabel, pageSnapshot, parseErrorLog, parseLoginPage, parseOrderList, parseTracking, pickOrderRow,
-  signInResult, trackingFromShippingNote, skusFromText, fmtSkus, parseSkuText, type DeliveryOrderRow,
+  signInResult, trackingFromShippingNote, skusFromText, skusFromDetailHtml, referenceNoFromText, fmtSkus, parseSkuText, type DeliveryOrderRow,
 } from '../lib/flexship/parse'
 import { flexshipConcurrency, flexshipTimeoutMs, isLoginRoute, orderSearchPath, redactSecrets } from '../lib/flexship/config'
 import { FlexshipClient, FlexshipOutOfTime } from '../lib/flexship/client'
@@ -192,7 +192,7 @@ test('structure snapshot: shape only, no customer text, numbers as N', () => {
   assert.ok(snap.buttons.some((b) => b.id === 'button-filter'))
   const t0 = snap.tables[0]
   assert.deepEqual(t0.headers, ['Delivery Order ID', 'Shipping Note', 'Date Added', 'Shipping Deadline', 'No. of Products', 'Recipient', 'Delivery Method', 'Total(RM)', 'Order Status', 'Action'])
-  assert.equal(t0.rows, 4)
+  assert.equal(t0.rows, 8, 'each order is two <tr>: the columns and the one-cell detail row')
   assert.ok(t0.header_classes.includes('text-left'))
   assert.ok(snap.links.includes('/index.php?route=account/order/info&order_id=N'))
   assert.ok(snap.search_script.some((s) => s.includes('filter_reference_no')))
@@ -784,8 +784,8 @@ test('Seller SKU lines: parsed, and put in the stock case summary', () => {
   const p = pickOrderRow(r.data.rows, '27804')
   assert.ok(p.ok && p.data)
   if (p.ok && p.data) assert.deepEqual(p.data.skus, [{ sku: 'KB-8B', qty: 1 }, { sku: 'KB-5B', qty: 2 }])
-  // No SKU column and no "Seller SKU" text: none (the fixture page).
-  const plain = parseOrderList(fx('order-list.html'))
+  // No SKU column and no "Seller SKU" text: none.
+  const plain = parseOrderList(fx('order-list.html').replace(/<tr><td colspan="8">[\s\S]*?<\/tr>/g, ''))
   assert.ok(plain.ok && plain.data.rows.every((x) => (x.skus ?? []).length === 0))
   // The stock case says which SKUs.
   const c = expectedCases({ ...order({ flexship_status: 'Insufficient Stock', flexship_stock_issue: true }), skus: 'KB-8B ×1' }, new Date('2026-12-14T05:00:00Z'), t)
@@ -794,6 +794,62 @@ test('Seller SKU lines: parsed, and put in the stock case summary', () => {
   const a = applyFlexshipRow(order(), { referenceNo: '27804', deliveryOrderId: 'DO-1', status: 'Insufficient Stock', statusText: 'Insufficient Stock', trackingNo: null, courier: null, dateAdded: null, stockOutDate: null, deliveredDate: null, marketplace: null, skus: [{ sku: 'KB-8B', qty: 1 }] }, new Date('2026-12-14T05:00:00Z'))
   assert.equal(a.events.find((e) => e.kind === 'insufficient_stock')?.raw_label, 'KB-8B ×1')
   assert.equal(a.events.find((e) => e.kind === 'imported')?.raw_label, 'Delivery Order DO-1')
+})
+
+test('Seller SKU: the real two-row Delivery Order layout (21 Dec 2026, #28119)', () => {
+  // The live text of row 2, and the multi-SKU shapes seen on the portal.
+  const live = 'Reference No: #28119 Marketplace Order ID: #7091000000119 Marketplace Status : Open MYR 76.9 Seller SKU - KB-8B (1)'
+  assert.deepEqual(skusFromText(live), [{ sku: 'KB-8B', qty: 1 }])
+  assert.equal(referenceNoFromText(live), '28119')
+  assert.deepEqual(skusFromText('Seller SKU - H6 (1) H10 (1) H34 (1)'), [{ sku: 'H6', qty: 1 }, { sku: 'H10', qty: 1 }, { sku: 'H34', qty: 1 }])
+  assert.deepEqual(skusFromText('Seller SKU - C27 (1) M1 (1) M6 (1)'), [{ sku: 'C27', qty: 1 }, { sku: 'M1', qty: 1 }, { sku: 'M6', qty: 1 }])
+  // Any case, with or without a dash, kept as Flexship writes it; the same SKU twice adds up.
+  assert.deepEqual(skusFromText('Seller SKU - KB-8B (1) C26 (2) H12 (1) PKOLOMEE (1) CBlack3P (3) AForest5P (1) MX25 (1) GX (4) C26 (1)'), [
+    { sku: 'KB-8B', qty: 1 }, { sku: 'C26', qty: 3 }, { sku: 'H12', qty: 1 }, { sku: 'PKOLOMEE', qty: 1 },
+    { sku: 'CBlack3P', qty: 3 }, { sku: 'AForest5P', qty: 1 }, { sku: 'MX25', qty: 1 }, { sku: 'GX', qty: 4 },
+  ])
+  assert.deepEqual(skusFromText('Reference No: #1 MYR 76.9 Seller SKU -'), [], '"Seller SKU -" with nothing after it')
+  assert.deepEqual(skusFromText('Reference No: #1 Marketplace Status : Open MYR 76.9'), [], 'no Seller SKU line: MYR / numbers are not SKUs')
+  assert.equal(referenceNoFromText('Marketplace Status : Open'), null)
+  // Each SKU span read on its own (the label colour does not matter).
+  const spans = '<span>Reference No: #28119</span> <span class="label label-default">Seller SKU -</span> <span class="label label-danger">KB-8B (1)</span> <span class="label label-success">CBlack3P (2)</span>'
+  assert.deepEqual(skusFromDetailHtml(spans), [{ sku: 'KB-8B', qty: 1 }, { sku: 'CBlack3P', qty: 2 }])
+  // A span that does not read as "CODE (qty)": fall back to the text.
+  assert.deepEqual(skusFromDetailHtml('<span class="label label-default">Seller SKU -</span> <span class="label label-danger">KB-8B</span> (1)'), [{ sku: 'KB-8B', qty: 1 }])
+  // fmtSkus/parseSkuText round-trip keeps mixed case ("Stuck on stock" reads it back).
+  assert.deepEqual(parseSkuText(fmtSkus([{ sku: 'CBlack3P', qty: 1 }, { sku: 'GX', qty: 2 }])), [{ sku: 'CBlack3P', qty: 1 }, { sku: 'GX', qty: 2 }])
+
+  // The fixture page: each order row gets the detail row under it (Reference No + SKUs).
+  const r = parseOrderList(fx('order-list.html'))
+  assert.ok(r.ok, r.ok ? '' : r.reason)
+  if (!r.ok) return
+  assert.equal(r.data.rows.length, 4, 'detail rows are not orders')
+  const by = (ref: string) => r.data.rows.find((x) => x.referenceNo === ref)!
+  assert.deepEqual(by('27801').skus, [], 'no Seller SKU line')
+  assert.deepEqual(by('27802').skus, [{ sku: 'H6', qty: 1 }, { sku: 'H10', qty: 1 }, { sku: 'H34', qty: 1 }])
+  assert.deepEqual(by('27803').skus, [{ sku: 'CBlack3P', qty: 1 }, { sku: 'AForest5P', qty: 2 }, { sku: 'PKOLOMEE', qty: 1 }])
+  assert.deepEqual(by('27804').skus, [{ sku: 'KB-8B', qty: 1 }])
+  assert.equal(by('27804').statusText, 'Insufficient Stock', 'status inside <span class="order_status order_status_6">')
+  assert.equal(by('27804').deliveryOrderId, 'DO-90004')
+  const p = pickOrderRow([by('27804')], '#27804')
+  assert.ok(p.ok && p.data)
+  if (p.ok && p.data) {
+    assert.deepEqual(p.data.skus, [{ sku: 'KB-8B', qty: 1 }])
+    assert.equal(p.data.status, 'Insufficient Stock')
+    assert.equal(fmtSkus(p.data.skus ?? []), 'KB-8B ×1', "C-0067's summary text")
+  }
+
+  // The Reference No confirms the row is the searched order's: another order's row is dropped.
+  const other = pickOrderRow([by('27804')], '2780')
+  assert.deepEqual(other, { ok: true, data: null }, 'a search for #2780 that only finds #27804 is not #2780')
+  const two = pickOrderRow([by('27802'), by('27804')], '27804')
+  assert.ok(two.ok && two.data?.deliveryOrderId === 'DO-90004', 'two rows back: the one whose Reference No matches')
+
+  // A detail row with no order row above it is ignored; an order row with no detail row still reads.
+  const loose = parseOrderList(`<table><thead><tr><td>Delivery Order ID</td><td>Shipping Note</td><td>Order Status</td></tr></thead><tbody>
+    <tr><td colspan="8">Reference No: #1 Seller SKU - KB-8B (1)</td></tr>
+    <tr><td>DO-2</td><td></td><td>Pending</td></tr></tbody></table>`)
+  assert.ok(loose.ok && loose.data.rows.length === 1 && loose.data.rows[0].deliveryOrderId === 'DO-2' && !loose.data.rows[0].referenceNo && (loose.data.rows[0].skus ?? []).length === 0)
 })
 
 // ── Chase Flexship (pure) ───────────────────────────────────────────────────────────────────

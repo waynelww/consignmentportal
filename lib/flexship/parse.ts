@@ -173,9 +173,11 @@ export interface DeliveryOrderRow {
   shippingNote: string
   deliveryMethod: string | null
   dateAdded: string | null
-  /** Seller SKU lines read from the row (a "Seller SKU"/"SKU" column, or "Seller SKU: X" text). */
+  /** Seller SKU lines read from the row (the detail row's "Seller SKU -" labels, a "Seller SKU" column, or "Seller SKU: X" text). */
   skus?: SkuLine[]
-  /** The row's raw HTML (to match the exact "#<no>" when several rows come back). Never stored. */
+  /** "Reference No: #28119" from the row's detail row (no "#"); null/absent when there is none. */
+  referenceNo?: string | null
+  /** The row's raw HTML, plus its detail row's (to match the exact "#<no>" when several rows come back). Never stored. */
   html: string
 }
 
@@ -255,29 +257,80 @@ export function trackingFromShippingNote(text: string): string | null {
   return null
 }
 
+/** One SKU code as Flexship shows it: letters, digits and dashes, any case ("KB-8B", "C26", "CBlack3P", "GX"). */
+const SKU_CODE = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}[A-Za-z0-9])?'
+/** The real Delivery Order detail row (21 Dec 2026): "… Seller SKU - KB-8B (1) H10 (2)". */
+const SELLER_SKU_DASH_RE = /seller\s*skus?\s*[-–—]/i
+const SKU_QTY_RE = new RegExp(`^(${SKU_CODE})\\s*\\(\\s*(\\d{1,4})\\s*\\)$`)
+
+function addSku(out: Map<string, number>, code: string, qty: number) {
+  out.set(code, (out.get(code) ?? 0) + qty)
+}
+const skuList = (out: Map<string, number>): SkuLine[] => [...out].map(([sku, qty]) => ({ sku, qty }))
+
 /**
- * Seller SKU lines in a cell or row text. UNVERIFIED against the live portal (no snapshot of a
- * row with SKUs yet), so this is tolerant: "Seller SKU: KB-8B x 1", "KB-8B ×2", "KB-8B (Qty: 2)",
- * "KB-8B * 2", or a bare SKU code (qty 1). SKU codes look like our Xocks codes: letters, a dash,
- * then letters/digits ("KB-8B", "KB-12B", "XS-RED-M"). Returns [] when nothing matches.
+ * Seller SKU lines in a cell or row text.
+ *
+ * The live format (checked 21 Dec 2026 on #28119): everything after "Seller SKU -", as tokens
+ * "CODE (qty)", e.g. "Seller SKU - KB-8B (1)" or "Seller SKU - H6 (1) H10 (1) H34 (1)". CODE is
+ * letters/digits/dashes, any case, with or without a dash, and is kept as Flexship writes it.
+ *
+ * Older guesses still read (no "Seller SKU -" in the text): "Seller SKU: KB-8B x 1", "KB-8B ×2",
+ * "KB-8B (Qty: 2)", "KB-8B * 2", or a bare dashed code (qty 1); those codes are upper-cased.
+ * The same SKU twice adds up. Returns [] when nothing matches.
  */
 export function skusFromText(text: string): SkuLine[] {
   const t = text.replace(/\s+/g, ' ').trim()
   if (!t) return []
   const out = new Map<string, number>()
+  const dash = t.match(SELLER_SKU_DASH_RE)
+  if (dash) {
+    const after = t.slice(dash.index! + dash[0].length)
+    const tok = new RegExp(`(?<![A-Za-z0-9-])(${SKU_CODE})\\s*\\(\\s*(\\d{1,4})\\s*\\)`, 'g')
+    for (const m of after.matchAll(tok)) addSku(out, m[1], Number(m[2]))
+    return skuList(out)
+  }
   const CODE = '([A-Z][A-Z0-9]{0,5}(?:-[A-Z0-9]{1,8}){1,3})'
   const QTY = '(?:\\s*\\(?\\s*(?:[xX×*]|[Qq][Tt][Yy]\\s*:?)\\s*(\\d{1,3})\\)?)?'
   const labelled = new RegExp(`seller\\s*sku\\s*:?\\s*${CODE}${QTY}`, 'gi')
   const bare = new RegExp(`(?<![A-Za-z0-9-])${CODE}${QTY}(?![A-Za-z0-9-])`, 'g')
-  const add = (code: string, q: string | undefined) => {
-    const sku = code.toUpperCase()
-    out.set(sku, (out.get(sku) ?? 0) + (q ? Number(q) : 1))
-  }
+  const add = (code: string, q: string | undefined) => addSku(out, code.toUpperCase(), q ? Number(q) : 1)
   let any = false
   for (const m of t.matchAll(labelled)) { add(m[1], m[2]); any = true }
   if (!any) for (const m of t.matchAll(bare)) add(m[1], m[2])
-  return [...out].map(([sku, qty]) => ({ sku, qty }))
+  return skuList(out)
 }
+
+/**
+ * Seller SKU lines from a Delivery Order detail row's HTML: each <span class="label …"> after the
+ * <span class="label label-default">Seller SKU -</span> is one line ("KB-8B (1)"). Falls back to
+ * skusFromText on the row's text when a span does not read as "CODE (qty)".
+ */
+export function skusFromDetailHtml(html: string): SkuLine[] {
+  const spans = [...html.matchAll(/<span\b([^>]*)>([\s\S]*?)<\/span>/gi)].map((m) => ({ cls: attr(`<x ${m[1]}>`, 'class') ?? '', text: textOf(m[2]) }))
+  const at = spans.findIndex((sp) => /\blabel\b/.test(sp.cls) && SELLER_SKU_DASH_RE.test(sp.text))
+  if (at >= 0) {
+    const lines = spans.slice(at + 1).filter((sp) => /\blabel\b/.test(sp.cls) && sp.text)
+    const out = new Map<string, number>()
+    let clean = true
+    for (const sp of lines) {
+      const m = sp.text.match(SKU_QTY_RE)
+      if (!m) { clean = false; break }
+      addSku(out, m[1], Number(m[2]))
+    }
+    if (clean) return skuList(out)
+  }
+  return skusFromText(textOf(html))
+}
+
+/** "Reference No: #28119" in a detail row's text → "28119" (null when absent). */
+export function referenceNoFromText(text: string): string | null {
+  const m = text.match(/reference\s*no\.?\s*:?\s*#?\s*([A-Za-z0-9][A-Za-z0-9-]*)/i)
+  return m ? m[1] : null
+}
+
+/** A Delivery Order detail row: ONE cell (colspan) under the order row, with Reference No / Seller SKU. */
+const DETAIL_ROW_RE = /reference\s*no|seller\s*skus?|marketplace\s*(order|status)/i
 
 /** "KB-8B ×1, KB-12B ×2" */
 export function fmtSkus(skus: SkuLine[]): string {
@@ -287,7 +340,7 @@ export function fmtSkus(skus: SkuLine[]): string {
 /** Back from fmtSkus. */
 export function parseSkuText(text: string | null | undefined): SkuLine[] {
   const out: SkuLine[] = []
-  for (const m of String(text ?? '').matchAll(/([A-Z0-9][A-Z0-9-]*)\s*×\s*(\d+)/g)) out.push({ sku: m[1], qty: Number(m[2]) })
+  for (const m of String(text ?? '').matchAll(/([A-Za-z0-9][A-Za-z0-9-]*)\s*×\s*(\d+)/g)) out.push({ sku: m[1], qty: Number(m[2]) })
   return out
 }
 
@@ -327,13 +380,27 @@ export function parseOrderList(html: string): Parsed<OrderListResult> {
   const cell = (r: RawCell[], k: string) => (col[k] !== undefined ? (r[col[k]]?.text ?? '').trim() : '')
   const rows: DeliveryOrderRow[] = []
   let empty = false
+  // The live page (21 Dec 2026) shows each order as TWO <tr>: the columns, then ONE <td colspan>
+  // with "Reference No: #28119 … Seller SKU - KB-8B (1)". `prev` is the order row just above.
+  let prev: DeliveryOrderRow | null = null
   for (const r of table.rows) {
+    if (r.cells.length === 1 && DETAIL_ROW_RE.test(r.cells[0].text)) {
+      if (prev) {
+        prev.html += r.html
+        prev.referenceNo = referenceNoFromText(r.cells[0].text)
+        const skus = skusFromDetailHtml(r.cells[0].html)
+        if (skus.length || !prev.skus?.length) prev.skus = skus
+      }
+      prev = null
+      continue
+    }
+    prev = null
     if (r.cells.length === 1 && (EMPTY_RE.test(r.cells[0].text) || NO_ORDERS_RE.test(r.cells[0].text))) { empty = true; continue }
     if (r.cells.length < Object.keys(DELIVERY_ORDER_COLUMNS.required).length) continue
     const statusText = cell(r.cells, 'orderStatus')
     const id = cell(r.cells, 'deliveryOrderId')
     if (!id && !statusText) continue
-    rows.push({
+    rows.push(prev = {
       deliveryOrderId: id || null,
       statusText,
       shippingNote: cell(r.cells, 'shippingNote'),
@@ -350,12 +417,15 @@ export function parseOrderList(html: string): Parsed<OrderListResult> {
 }
 
 /**
- * The row for one Shopify order out of a search by its reference no. No row = not in Flexship
- * yet (null, not an error). Several rows: the one whose HTML shows the exact "#<no>", else the
+ * The row for one Shopify order out of a search by its reference no. No row (or only rows whose
+ * Reference No is another order's) = not in Flexship yet (null, not an error). Several rows: the one whose HTML shows the exact "#<no>", else the
  * only one that is not Cancelled; otherwise the order is skipped with a reason (never guessed).
  */
 export function pickOrderRow(rows: DeliveryOrderRow[], orderNo: string): Parsed<FlexshipOrderRow | null> {
   const ref = orderNo.replace(/^#/, '')
+  // A row whose detail row names another Reference No is another order (the search can match a
+  // longer number): drop it. Rows with no Reference No shown are kept as before.
+  rows = rows.filter((r) => !r.referenceNo || r.referenceNo.toLowerCase() === ref.toLowerCase())
   if (!rows.length) return { ok: true, data: null }
   let pick: DeliveryOrderRow | undefined
   if (rows.length === 1) pick = rows[0]
