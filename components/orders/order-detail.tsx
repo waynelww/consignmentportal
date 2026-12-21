@@ -26,6 +26,7 @@ interface Status {
   tracking_no: string | null
   courier: string | null
   sent_by_hand: boolean
+  hand_label: string | null
   tracking_link: string | null
   flexship_link: string | null
   flexship_status: string | null
@@ -164,7 +165,7 @@ export function OrderDetail({ orderName }: { orderName: string }) {
           <h1 className="text-2xl font-bold text-[#0A0A0A]">{s.order_name}</h1>
           <StagePill stage={s.stage} label={s.stage_label} />
           {s.is_test && <span className="text-xs text-gray-400">(Shopify test order)</span>}
-          {s.sent_by_hand && <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800" data-testid="sent-by-hand">Sent by hand (Office)</span>}
+          {s.sent_by_hand && <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800" data-testid="sent-by-hand">{s.hand_label ?? 'Sent by hand (Office)'}</span>}
         </div>
         <p className="text-sm text-gray-800" data-testid="team-line">{s.team_line}</p>
         <div className="rounded-lg bg-gray-50 px-3 py-2">

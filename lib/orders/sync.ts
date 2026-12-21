@@ -11,10 +11,10 @@ import { FlexshipClient, isOutOfTime, type FlexshipReader } from '@/lib/flexship
 import { flexshipConcurrency, flexshipConfigured, redactSecrets } from '@/lib/flexship/config'
 import { fmtSkus, type FlexshipOrderRow, type Scan } from '@/lib/flexship/parse'
 import { notifyCaseInApp } from '@/lib/notify'
-import { BACKFILL_DAYS, SHOPIFY_CURSOR_KEY, decideShopifyOrder, fetchShopifyPage, type FetchShopifyPage } from './shopify'
+import { BACKFILL_DAYS, SHOPIFY_CURSOR_KEY, SHOPIFY_SKUS_PREFIX, decideShopifyOrder, fetchShopifyPage, fetchShopifySkus, type FetchShopifyPage, type FetchShopifySkus } from './shopify'
 import { caseStuckAt, caseSummary, computeStage, courierFor, dueForStage, expectedCases, flexshipRank, sentByHand } from './stages'
 import { loadTargets } from './targets'
-import { addHoursSkippingSundays, fmtDayTime } from './time'
+import { addHoursSkippingSundays, dispatchHoursBetween, fmtDayTime } from './time'
 import { runFlexshipChase, type ChaseSummary, type SendWa } from './chase'
 import { COURIER_READ_MARKER, NO_FACTS, loadOrderFacts } from './facts'
 
@@ -35,6 +35,8 @@ export interface SyncDeps {
   budgetMs?: number
   /** Orders read side by side (default FLEXSHIP_CONCURRENCY, 3). The client spaces request starts. */
   flexshipConcurrency?: number
+  /** Shopify SKUs by order id, for refused orders tracked before SKUs were kept. null = skip. */
+  fetchShopifySkus?: FetchShopifySkus | null
   /** The WhatsApp send for the Flexship chase (tests). Default: the Cloud API when configured. */
   sendWa?: SendWa | null
 }
@@ -117,7 +119,14 @@ async function shopifyPass(db: Db, fetchPage: FetchShopifyPage, now: Date, deadl
         .select('id')
         .single()
       if (error || !up) throw new Error(`order upsert: ${error?.message ?? 'no row'}`)
-      await insertEvents(db, d.events.map((e) => ({ order_tracking_id: (up as { id: string }).id, at: e.at, source: 'shopify' as const, kind: e.kind })))
+      const upId = (up as { id: string }).id
+      await insertEvents(db, d.events.map((e) => ({ order_tracking_id: upId, at: e.at, source: 'shopify' as const, kind: e.kind, raw_label: e.raw_label ?? null })))
+      // Orders tracked before the SKUs were kept: fill them in on the 'placed' event.
+      const skuLabel = d.events.find((e) => e.kind === 'placed')?.raw_label
+      if (skuLabel) {
+        await db.from('order_tracking_events').update({ raw_label: skuLabel })
+          .eq('order_tracking_id', upId).eq('source', 'shopify').eq('kind', 'placed').is('raw_label', null)
+      }
       s.tracked++
     }
 
@@ -510,7 +519,7 @@ export async function recomputeOrders(db: Db, now: Date, t: Targets, s: SyncSumm
     const f = facts.get(o.id) ?? NO_FACTS
     const courierRead = f.courierMarker || !!(o.last_scan_at || o.picked_up_at || o.delivered_at)
     // Every case says where the parcel is stuck, since when, and who to chase.
-    const expected = expectedCases({ ...o, courier_read: courierRead, skus: f.skus }, now, t)
+    const expected = expectedCases({ ...o, courier_read: courierRead, skus: f.skus, shopify_skus: f.shopifySkus }, now, t)
       .map((e) => ({ ...e, summary: caseSummary(e.summary, caseStuckAt(e.type, o, { importedAt: f.importedAt }), now) }))
     const open = casesByOrder.get(o.id) ?? []
     for (const c of open) {
@@ -561,28 +570,64 @@ export async function recomputeOrders(db: Db, now: Date, t: Targets, s: SyncSumm
 export const LINK_DOWN_HOURS = 3
 /** At most one "link down" alert this often. */
 export const LINK_ALERT_EVERY_H = 6
+/** Only orders paid in the last 48 h count as "missing" (older ones are that order's own case). */
+export const LINK_RECENT_HOURS = 48
+/** Link down needs at least this many missing orders… */
+export const LINK_MIN_MISSING = 2
+/** …or one order missing this many dispatch hours (Mon–Sat 09:00–19:00 MYT). */
+export const LINK_SINGLE_DISPATCH_HOURS = 6
+/** Cases that already cover one missing order. One older than LINK_RECENT_HOURS keeps it out. */
+const OWN_CASE_TYPES = ['not_shipped', 'refused_by_flexship']
 
 /**
- * Link down: Shopify has paid web orders older than 3 h (Mon–Sat) that are not in Flexship, AND
+ * The orders that count as "missing" for the link check, and whether that is enough for "down"
+ * (pure, pinned by scripts/test-order-tracker.ts). A candidate counts when it was paid in the
+ * last 48 h, more than 3 working hours ago, is not sent/placed by hand, and has no own
+ * not_shipped / refused_by_flexship case older than 48 h. Enough: at least 2 such orders, or 1
+ * missing for 6 dispatch hours or more. 18 Dec 2026: case C-0052 stayed open on old November
+ * orders after the link had worked again since ~15:25.
+ */
+export function linkMissing(cands: OrderRow[], now: Date, oldCaseOrderIds: Set<string> = new Set()): { missing: OrderRow[]; enough: boolean } {
+  const nowMs = now.getTime()
+  const missing = cands.filter((o) => {
+    const paid = o.paid_at ?? o.placed_at
+    if (!paid || sentByHand(o) || oldCaseOrderIds.has(o.id)) return false
+    if (nowMs - new Date(paid).getTime() > LINK_RECENT_HOURS * 3600_000) return false
+    return addHoursSkippingSundays(new Date(paid), LINK_DOWN_HOURS).getTime() < nowMs
+  })
+  const enough = missing.length >= LINK_MIN_MISSING ||
+    missing.some((o) => dispatchHoursBetween(o.paid_at ?? o.placed_at!, now) >= LINK_SINGLE_DISPATCH_HOURS)
+  return { missing, enough }
+}
+
+/**
+ * Link down: Shopify has recent paid web orders that are not in Flexship (see linkMissing), AND
  * no Shopify order has newly appeared in Flexship for 3 h. One shop-wide case
  * ('flexship_link_down') on the oldest missing order; one team alert, again at most every 6 h,
- * and an alert when it recovers. Seen 17 Dec 2026 from about 13:15.
+ * and an alert when it recovers. Recomputed every sync: an open case auto-resolves as soon as
+ * the rule no longer holds. Seen 17 Dec 2026 from about 13:15.
  */
 export async function checkFlexshipLink(db: Db, now: Date, s: NonNullable<SyncSummary['link']>) {
   const nowMs = now.getTime()
+  const recentFrom = new Date(nowMs - LINK_RECENT_HOURS * 3600_000).toISOString()
   const { data: cand } = await db.from('order_tracking').select('*')
     .is('flexship_status', null).not('flexship_read_at', 'is', null).is('flexship_refused_reason', null)
     .eq('shopify_cancelled', false).eq('is_test', false).not('stage', 'in', `(${FINISHED.join(',')})`)
+    .gte('paid_at', recentFrom)
     .order('paid_at', { ascending: true }).limit(500)
-  const missing = ((cand ?? []) as OrderRow[]).filter((o) => {
-    const paid = o.paid_at ?? o.placed_at
-    return paid && !sentByHand(o) && addHoursSkippingSundays(new Date(paid), LINK_DOWN_HOURS).getTime() < nowMs
-  })
+  const cands = (cand ?? []) as OrderRow[]
+  const oldCaseOrderIds = new Set<string>()
+  if (cands.length) {
+    const { data: own } = await db.from('cases').select('order_tracking_id')
+      .in('order_tracking_id', cands.map((o) => o.id)).in('type', OWN_CASE_TYPES).lt('opened_at', recentFrom)
+    for (const c of (own ?? []) as { order_tracking_id: string | null }[]) if (c.order_tracking_id) oldCaseOrderIds.add(c.order_tracking_id)
+  }
+  const { missing, enough } = linkMissing(cands, now, oldCaseOrderIds)
   const { data: last } = await db.from('order_tracking_events').select('at').eq('source', 'flexship').eq('kind', 'imported')
     .lte('at', now.toISOString()).order('at', { ascending: false }).limit(1)
   const lastImportAt = ((last ?? []) as { at: string }[])[0]?.at ?? null
   const quiet = !lastImportAt || addHoursSkippingSundays(new Date(lastImportAt), LINK_DOWN_HOURS).getTime() < nowMs
-  s.down = missing.length > 0 && quiet
+  s.down = enough && quiet
   s.missing = missing.length
   s.lastImportAt = lastImportAt
 
@@ -624,6 +669,40 @@ export async function checkFlexshipLink(db: Db, now: Date, s: NonNullable<SyncSu
   if (!lastAt || nowMs - new Date(lastAt).getTime() >= LINK_ALERT_EVERY_H * 3600_000) {
     s.alerted = await notifyCaseInApp(db, { id: open.id, case_no: open.case_no, order_name: open.order_name, title: `${title} (still)`, message: `${open.case_no} · ${base}` }, now)
   }
+}
+
+// ── 3c. Shopify SKUs for refused orders ────────────────────────────────────────────────────
+
+/** Most refused orders whose Shopify SKUs one run reads. */
+const SKU_BACKFILL_MAX = 20
+
+/**
+ * Orders Flexship refused (and still not in Flexship) whose Shopify 'placed' event has no SKUs
+ * yet: read their line items by id and keep them on that event, so the refused case can name
+ * the SKUs ("Product not found": the Shopify SKU is not in Flexship).
+ */
+export async function backfillRefusedSkus(db: Db, fetchSkus: FetchShopifySkus): Promise<number> {
+  const { data: refused } = await db.from('order_tracking').select('id, shopify_order_id')
+    .not('flexship_refused_reason', 'is', null).is('flexship_status', null).eq('shopify_cancelled', false)
+    .not('stage', 'in', `(${FINISHED.join(',')})`).limit(200)
+  const rows = (refused ?? []) as { id: string; shopify_order_id: string }[]
+  if (!rows.length) return 0
+  const { data: ev } = await db.from('order_tracking_events').select('order_tracking_id, raw_label')
+    .in('order_tracking_id', rows.map((r) => r.id)).eq('source', 'shopify').eq('kind', 'placed')
+  const labelled = new Set(((ev ?? []) as { order_tracking_id: string; raw_label: string | null }[])
+    .filter((e) => e.raw_label?.startsWith(SHOPIFY_SKUS_PREFIX)).map((e) => e.order_tracking_id))
+  const todo = rows.filter((r) => !labelled.has(r.id)).slice(0, SKU_BACKFILL_MAX)
+  if (!todo.length) return 0
+  const skus = await fetchSkus(todo.map((r) => r.shopify_order_id))
+  let n = 0
+  for (const r of todo) {
+    const sku = skus.get(r.shopify_order_id)
+    if (!sku) continue
+    await db.from('order_tracking_events').update({ raw_label: SHOPIFY_SKUS_PREFIX + sku })
+      .eq('order_tracking_id', r.id).eq('source', 'shopify').eq('kind', 'placed')
+    n++
+  }
+  return n
 }
 
 // ── The run ─────────────────────────────────────────────────────────────────────────────────
@@ -678,6 +757,16 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
       if (summary.flexship.error) console.error('[order-tracker] Flexship read failed:', summary.flexship.error)
     } else {
       summary.flexship.ok = false
+    }
+
+    // Refused orders tracked before the Shopify SKUs were kept: read their SKUs (a few a run).
+    const fetchSkus = deps.fetchShopifySkus === undefined ? (shopifyConfigured() ? fetchShopifySkus : null) : deps.fetchShopifySkus
+    if (fetchSkus) {
+      try {
+        await backfillRefusedSkus(db, fetchSkus)
+      } catch (e) {
+        console.error('[order-tracker] Shopify SKU read failed:', redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 300))
+      }
     }
 
     phase = 'recompute'

@@ -2,6 +2,7 @@
 // the Flexship Delivery Order ID (on the 'imported' event), the Seller SKU lines (on the
 // 'insufficient_stock' event), and the courier-page-read marker.
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { shopifySkusFromLabel } from './shopify'
 
 /** The courier-page-read marker: a courier event written when the page was read with no scans. */
 export const COURIER_READ_MARKER = 'Courier page read (no scans yet)'
@@ -11,6 +12,8 @@ export interface OrderFacts {
   importedAt: string | null
   deliveryOrderId: string | null
   skus: string | null
+  /** The order's Shopify SKUs ("PKOLO MEE ×1, …", on the Shopify 'placed' event), or null. */
+  shopifySkus: string | null
   /** The courier page was read with no scans yet (the marker event). */
   courierMarker: boolean
 }
@@ -19,16 +22,18 @@ export async function loadOrderFacts(db: SupabaseClient, ids: string[]): Promise
   const out = new Map<string, OrderFacts>()
   const get = (id: string) => {
     let f = out.get(id)
-    if (!f) { f = { importedAt: null, deliveryOrderId: null, skus: null, courierMarker: false }; out.set(id, f) }
+    if (!f) { f = { ...NO_FACTS }; out.set(id, f) }
     return f
   }
   for (let i = 0; i < ids.length; i += 200) {
     const batch = ids.slice(i, i + 200)
-    const [fx, cr] = await Promise.all([
+    const [fx, cr, sh] = await Promise.all([
       db.from('order_tracking_events').select('order_tracking_id, kind, at, raw_label')
         .in('order_tracking_id', batch).eq('source', 'flexship').in('kind', ['imported', 'insufficient_stock']).order('at'),
       db.from('order_tracking_events').select('order_tracking_id')
         .in('order_tracking_id', batch).eq('source', 'courier').eq('raw_label', COURIER_READ_MARKER),
+      db.from('order_tracking_events').select('order_tracking_id, raw_label')
+        .in('order_tracking_id', batch).eq('source', 'shopify').eq('kind', 'placed').not('raw_label', 'is', null),
     ])
     for (const e of (fx.data ?? []) as { order_tracking_id: string; kind: string; at: string; raw_label: string | null }[]) {
       const f = get(e.order_tracking_id)
@@ -39,9 +44,13 @@ export async function loadOrderFacts(db: SupabaseClient, ids: string[]): Promise
       } else if (e.raw_label) f.skus = e.raw_label
     }
     for (const e of (cr.data ?? []) as { order_tracking_id: string }[]) get(e.order_tracking_id).courierMarker = true
+    for (const e of (sh.data ?? []) as { order_tracking_id: string; raw_label: string | null }[]) {
+      const skus = shopifySkusFromLabel(e.raw_label)
+      if (skus) get(e.order_tracking_id).shopifySkus = skus
+    }
   }
   return out
 }
 
-export const NO_FACTS: OrderFacts = { importedAt: null, deliveryOrderId: null, skus: null, courierMarker: false }
+export const NO_FACTS: OrderFacts = { importedAt: null, deliveryOrderId: null, skus: null, shopifySkus: null, courierMarker: false }
 

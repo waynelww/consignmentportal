@@ -29,7 +29,7 @@ import { normalizePhone } from '@/lib/gang/phone'
 import { notifyTeamInApp } from '@/lib/notify'
 import { sendText, waConfigured } from '@/lib/wa/client'
 import { loadOrderFacts, NO_FACTS } from './facts'
-import { caseStuckAt, fmtStuck, sentByHand } from './stages'
+import { caseStuckAt, fmtStuck, isProductNotFound, sentByHand } from './stages'
 import { DEFAULT_CHASE, loadChaseSettings, type ChaseSettings } from './targets'
 import { fmtDayTime, mytDayStart, mytDow } from './time'
 import { OPEN_CASE_STATUSES, type CaseRow, type OrderRow, type StuckAt } from './types'
@@ -73,6 +73,8 @@ export interface ChaseItem {
   flexshipStatus: string | null
   refusedReason: string | null
   skus: string | null
+  /** The order's Shopify SKUs (named when Flexship refused it with "Product not found"). */
+  shopifySkus?: string | null
 }
 
 export interface ChaseHistory {
@@ -248,6 +250,9 @@ export function orderLine(item: ChaseItem, now: Date): string {
   if (item.trackingNo) parts.push(`tracking ${item.trackingNo}`)
   parts.push(item.flexshipStatus ?? (item.refusedReason ? `refused: ${item.refusedReason}` : 'not in Flexship'))
   if (item.skus) parts.push(item.skus)
+  if (item.refusedReason && !item.flexshipStatus && item.shopifySkus) {
+    parts.push(`Shopify SKUs ${item.shopifySkus}${isProductNotFound(item.refusedReason) ? ' (not found in Flexship)' : ''}`)
+  }
   if (item.since) parts.push(`since ${fmtDayTime(item.since)} (stuck ${fmtStuck(now.getTime() - new Date(item.since).getTime())})`)
   return parts.join(' · ')
 }
@@ -347,6 +352,7 @@ export async function loadChaseData(db: Db): Promise<ChaseData> {
       flexshipStatus: o.flexship_status,
       refusedReason: o.flexship_refused_reason,
       skus: f.skus,
+      shopifySkus: f.shopifySkus,
     }
     out.cases.push({ item, caseType: c.type, summary: c.summary ?? '' })
     // One line per order: the first stuck point in message order.
