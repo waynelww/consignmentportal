@@ -1,0 +1,495 @@
+// Tests for customer service (email) pure rules and mocked AI / Flexship (no database).
+// Run: npx tsx scripts/test-cs.ts
+// The database half (poll, history resume, invalid_grant, reply seen, address cases, auto mode,
+// RLS) is scripts/test-cs-db.ts, which needs the local test stack.
+import assert from 'node:assert/strict'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { anthropicAi, AiError } from '../lib/cs/ai'
+import { codeCheck, datesIn, detectLanguage, runChecker, timesIn, type CheckContext } from '../lib/cs/checker'
+import { notCsReason, senderKind } from '../lib/cs/filter'
+import { orderNumbersIn } from '../lib/cs/link'
+import { buildReplyRaw, decodeRaw, parseGmailMessage, replySubject, stripQuoted, b64urlEncode } from '../lib/cs/mime'
+import { draftPrompt } from '../lib/cs/prompts'
+import { fmtAddress, missingParts, myState } from '../lib/cs/address'
+import { csSettingsFromRows, BANK_PLACEHOLDER } from '../lib/cs/settings'
+import { topicStats } from '../lib/cs/stats'
+import { addWorkingHours, nextBatches } from '../lib/cs/time'
+import { overdueReason } from '../lib/cs/escalate'
+import { signState, verifyState } from '../lib/cs/gmail'
+import { CS_MAILBOX, SIGN_OFF } from '../lib/cs/types'
+import { mytDow } from '../lib/orders/time'
+import { ADDRESS_FIELDS, changeFlexshipAddress, changedFields, matchZone, parseEditForm, type FlexshipEditClient } from '../lib/flexship/edit'
+
+let passed = 0
+const queue: [string, () => unknown][] = []
+function test(name: string, fn: () => unknown) { queue.push([name, fn]) }
+
+// Tuesday 22 Dec 2026, 10:00 MYT.
+const NOW = new Date('2026-12-22T02:00:00Z')
+const BATCH_2PM = new Date('2026-12-22T06:00:00Z') // 22 Dec 2pm MYT
+const BATCH_6PM = new Date('2026-12-22T10:00:00Z') // 22 Dec 6pm MYT
+const settings = csSettingsFromRows([])
+
+function ctx(body: string, over: Partial<CheckContext> = {}): CheckContext {
+  return {
+    body, language: 'en', topic: 'where_is_my_order', orderName: '#28123', orderCandidates: [],
+    allowedPromises: [], allowedInstants: [BATCH_2PM, BATCH_6PM], allowedText: '',
+    customerEmail: 'amy@example.test', customerPhone: '012-345 6789', trackingNo: '630012345678',
+    settings: { bank: settings.bank, companyPhones: [] }, now: NOW, ...over,
+  }
+}
+const END = `I'll always be here until this issue is solved.\n\n${SIGN_OFF}`
+const GOOD_EN = `Hi Amy! Thanks for your message 😊\n\nYour order #28123 is packed and will go out with the 2pm batch today, 22 Dec. You will get the tracking link once it is on the way.\n\n${END}`
+const GOOD_MS = `Hai Amy! Terima kasih kerana menghubungi kami 😊\n\nPesanan #28123 anda sudah siap dan akan dihantar pada 2pm hari ini, 22 Dis. Kami akan hantar pautan penjejakan untuk anda.\n\nSaya akan sentiasa ada di sini sehingga isu ini selesai.\n\n${SIGN_OFF}`
+const GOOD_ZH = `您好！谢谢您的来信 😊\n\n您的订单 #28123 已经包装好，将在今天下午2点发出。发货后我们会把追踪链接发给您。\n\n我会一直在这里，直到问题解决。\n\n${SIGN_OFF}`
+
+// ---------- checker: every rule ----------
+test('checker: good EN / BM / ZH drafts pass', () => {
+  assert.deepEqual(codeCheck(ctx(GOOD_EN)), [])
+  assert.deepEqual(codeCheck(ctx(GOOD_MS, { language: 'ms' })), [])
+  assert.deepEqual(codeCheck(ctx(GOOD_ZH, { language: 'zh' })), [])
+})
+test('checker: missing sign-off', () => {
+  const r = codeCheck(ctx(GOOD_EN.replace(SIGN_OFF, 'Cheers')))
+  assert.ok(r.some((x) => /sign-off/.test(x)), r.join('|'))
+})
+test('checker: forbidden words (warehouse / Flexship / courier / J&T / staff)', () => {
+  for (const w of ['warehouse', 'Flexship', 'courier', 'J&T', 'our staff']) {
+    const r = codeCheck(ctx(GOOD_EN.replace('is packed', `is at the ${w}`)))
+    assert.ok(r.some((x) => /Mentions/.test(x)), `${w}: ${r.join('|')}`)
+  }
+})
+test('checker: "Xocks Team" in the sign-off is not a forbidden word', () => {
+  assert.deepEqual(codeCheck(ctx(GOOD_EN)).filter((x) => /Mentions/.test(x)), [])
+})
+test('checker: promise not allowed (refund / free pair / pickup / cancel / voucher)', () => {
+  const cases: [string, string][] = [
+    ['We will refund you in full.', 'a refund'], ['We will send you a free pair.', 'free pairs'],
+    ['We will arrange a pickup tomorrow.', 'a pickup'], ['We will cancel the order for you.', 'cancelling'],
+    ['Here is a voucher for your next order.', 'a discount code'],
+  ]
+  for (const [s, label] of cases) {
+    const r = codeCheck(ctx(GOOD_EN.replace('You will get', `${s} You will get`)))
+    assert.ok(r.some((x) => x.includes(`Promises ${label}`)), `${s}: ${r.join('|')}`)
+    // Allowed by the SOP → passes.
+    const ok = codeCheck(ctx(GOOD_EN.replace('You will get', `${s} You will get`), { allowedPromises: ['refund', 'free pair', 'pickup', 'cancel', 'discount code'] }))
+    assert.ok(!ok.some((x) => x.includes('Promises')), `${s} allowed: ${ok.join('|')}`)
+  }
+  // Negated ("we cannot refund") is not a promise.
+  assert.ok(!codeCheck(ctx(GOOD_EN.replace('You will get', 'We cannot refund this one. You will get'))).some((x) => /Promises/.test(x)))
+})
+test('checker: a date not from status / batches is blocked; a Sunday is blocked', () => {
+  const r = codeCheck(ctx(GOOD_EN.replace('22 Dec', '24 Dec')))
+  assert.ok(r.some((x) => /date 24 Dec/.test(x)), r.join('|'))
+  const sunday = new Date('2026-12-27T06:00:00Z')
+  assert.equal(mytDow(sunday), 0)
+  const s = codeCheck(ctx(GOOD_EN.replace('22 Dec', '27 Dec'), { allowedInstants: [BATCH_2PM, sunday] }))
+  assert.ok(s.some((x) => /Sunday/.test(x)), s.join('|'))
+  const bm = codeCheck(ctx(GOOD_MS.replace('22 Dis', '24 Dis'), { language: 'ms' }))
+  assert.ok(bm.some((x) => /date 24/.test(x)), bm.join('|'))
+  const zh = codeCheck(ctx(GOOD_ZH.replace('今天下午2点', '12月24日'), { language: 'zh' }))
+  assert.ok(zh.some((x) => /date 24/.test(x)), zh.join('|'))
+})
+test('checker: a time that is not a batch / update time is blocked', () => {
+  const r = codeCheck(ctx(GOOD_EN.replace('2pm', '4pm')))
+  assert.ok(r.some((x) => /time 16:00/.test(x)), r.join('|'))
+  const zh = codeCheck(ctx(GOOD_ZH.replace('下午2点', '下午4点'), { language: 'zh' }))
+  assert.ok(zh.some((x) => /time 16:00/.test(x)), zh.join('|'))
+  // A date the customer wrote themselves is allowed.
+  assert.ok(!codeCheck(ctx(GOOD_EN.replace('22 Dec', '30 Dec'), { allowedText: 'I need it by 30 Dec' })).some((x) => /date/.test(x)))
+})
+test('checker: wrong or missing order number', () => {
+  const wrong = codeCheck(ctx(GOOD_EN.replace('#28123', '#28999')))
+  assert.ok(wrong.some((x) => /Names order #28999/.test(x)), wrong.join('|'))
+  const missing = codeCheck(ctx(GOOD_EN.replace('order #28123', 'order')))
+  assert.ok(missing.some((x) => /Doesn't name the order/.test(x)), missing.join('|'))
+  const unknown = codeCheck(ctx(GOOD_EN.replace(' #28123', ''), { orderName: null }))
+  assert.ok(unknown.some((x) => /doesn't ask for the order number/.test(x)), unknown.join('|'))
+  const asks = codeCheck(ctx(GOOD_EN.replace(' #28123', '').replace('You will get', 'Could you share your order number? You will get'), { orderName: null }))
+  assert.ok(!asks.some((x) => /order/i.test(x)), asks.join('|'))
+  const stranger = codeCheck(ctx(GOOD_EN.replace('#28123', '#27001'), { orderName: null, orderCandidates: ['#28123'] }))
+  assert.ok(stranger.some((x) => /isn't this customer's/.test(x)), stranger.join('|'))
+})
+test("checker: another customer's email / phone", () => {
+  const e = codeCheck(ctx(GOOD_EN.replace('You will get', 'Email bob@other.test. You will get')))
+  assert.ok(e.some((x) => /another email/.test(x)), e.join('|'))
+  assert.ok(!codeCheck(ctx(GOOD_EN.replace('You will get', `Email ${CS_MAILBOX}. You will get`))).some((x) => /email/.test(x)))
+  const p = codeCheck(ctx(GOOD_EN.replace('You will get', 'Call 013-999 8888. You will get')))
+  assert.ok(p.some((x) => /phone number/.test(x)), p.join('|'))
+  assert.ok(!codeCheck(ctx(GOOD_EN.replace('You will get', 'We will call 0123456789. You will get'))).some((x) => /phone/.test(x)))
+})
+test('checker: asking for OTP / password / card is blocked; "never share your OTP" is fine', () => {
+  for (const s of ['Please send us the OTP.', 'Sila beri kata laluan anda.', '请提供验证码。', 'Send your card number.']) {
+    const r = codeCheck(ctx(GOOD_EN.replace('You will get', `${s} You will get`)))
+    assert.ok(r.some((x) => /OTP/.test(x)), `${s}: ${r.join('|')}`)
+  }
+  assert.ok(!codeCheck(ctx(GOOD_EN.replace('You will get', 'We will never ask for your OTP. You will get'))).some((x) => /OTP/.test(x)))
+})
+test('checker: bank details must match Settings; placeholder must be filled', () => {
+  const okBank = `Please transfer to:\n${settings.bank.bankName}\nAccount no: ${settings.bank.accountNo}`
+  assert.ok(!codeCheck(ctx(GOOD_EN.replace('You will get', `${okBank}\nYou will get`))).some((x) => /bank|long number/i.test(x)))
+  const wrongNo = codeCheck(ctx(GOOD_EN.replace('You will get', `Please transfer to account number 1234567890123.\nYou will get`)))
+  assert.ok(wrongNo.some((x) => /Bank account number|long number/.test(x)), wrongNo.join('|'))
+  const wrongBank = codeCheck(ctx(GOOD_EN.replace('You will get', 'Please pay to Maybank. You will get')))
+  assert.ok(wrongBank.some((x) => /Names a bank \(Maybank\)/.test(x)), wrongBank.join('|'))
+  const ph = codeCheck(ctx(GOOD_EN.replace('You will get', `${BANK_PLACEHOLDER}\nYou will get`)))
+  assert.ok(ph.some((x) => /placeholder/.test(x)), ph.join('|'))
+  // The tracking number is not a bank number.
+  assert.ok(!codeCheck(ctx(GOOD_EN.replace('You will get', 'Tracking: 630012345678. You will get'))).some((x) => /long number/.test(x)))
+})
+test('checker: wrong language', () => {
+  const r = codeCheck(ctx(GOOD_EN, { language: 'ms' }))
+  assert.ok(r.some((x) => /Written in EN/.test(x)), r.join('|'))
+  const z = codeCheck(ctx(GOOD_ZH, { language: 'en' }))
+  assert.ok(z.some((x) => /Written in ZH/.test(x)), z.join('|'))
+  assert.equal(detectLanguage(GOOD_MS), 'ms')
+  assert.equal(detectLanguage(GOOD_EN), 'en')
+  assert.equal(detectLanguage(GOOD_ZH), 'zh')
+})
+test('checker: datesIn / timesIn read EN, BM and ZH', () => {
+  assert.deepEqual(datesIn('on 3rd January and 22 Dis').map((d) => d.key), ['3 jan', '22 dec'])
+  assert.deepEqual(datesIn('12月24日').map((d) => d.key), ['24 dec'])
+  assert.deepEqual(timesIn('2pm, 6:30pm, 9 pagi, 下午2点'), ['14:00', '18:30', '9:00', '14:00'])
+})
+
+// ---------- classifier / drafter / checker through a mock Anthropic ----------
+type Handler = (body: { system: string; messages: { content: string }[]; output_config?: unknown; model: string }) => { status?: number; json: unknown }
+async function withMockAnthropic(handler: Handler, fn: (calls: () => number) => Promise<void>) {
+  let n = 0
+  const srv = createServer((req: IncomingMessage, res: ServerResponse) => {
+    let raw = ''
+    req.on('data', (c) => (raw += c))
+    req.on('end', () => {
+      n++
+      const out = handler(JSON.parse(raw))
+      res.writeHead(out.status ?? 200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(out.json))
+    })
+  })
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r))
+  const prev = { base: process.env.ANTHROPIC_BASE_URL, key: process.env.ANTHROPIC_API_KEY }
+  process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`
+  process.env.ANTHROPIC_API_KEY = 'test-key-not-real'
+  try { await fn(() => n) } finally {
+    if (prev.base === undefined) delete process.env.ANTHROPIC_BASE_URL; else process.env.ANTHROPIC_BASE_URL = prev.base
+    if (prev.key === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = prev.key
+    await new Promise((r) => srv.close(r))
+  }
+}
+const msg = (obj: unknown, stop = 'end_turn') => ({
+  json: { id: 'msg_test', type: 'message', role: 'assistant', model: 'm', stop_reason: stop, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 }, content: [{ type: 'text', text: JSON.stringify(obj) }] },
+})
+const TOPICS = [{ key: 'where_is_my_order', title: 'Where is my order', when_to_use: 'asks where the parcel is' }, { key: 'change_address', title: 'Change address', when_to_use: 'wants a new address' }]
+const FIXTURES = [
+  { lang: 'en', text: 'Hi, where is my order #28123? It has been 5 days.', reply: GOOD_EN },
+  { lang: 'ms', text: 'Hai, mana pesanan saya #28123? Sudah 5 hari tak sampai lagi.', reply: GOOD_MS },
+  { lang: 'zh', text: '你好，我的订单 #28123 到哪里了？已经五天了。', reply: GOOD_ZH },
+] as const
+
+test('AI: classifier returns topic + language for EN / BM / ZH (mock Anthropic)', async () => {
+  await withMockAnthropic((b) => {
+    const c = b.messages[0].content
+    const f = FIXTURES.find((x) => c.includes(x.text))!
+    assert.ok(b.system.includes('Xocks'))
+    assert.ok(JSON.stringify(b.output_config).includes('json_schema'))
+    return msg({ topic: 'where_is_my_order', language: f.lang, is_angry: false, asks_for_human: false, confidence: 'high', order_numbers: ['#28123'], summary: 'Asks where the order is' })
+  }, async () => {
+    const ai = anthropicAi('claude-sonnet-5-5')
+    for (const f of FIXTURES) {
+      const r = await ai.classify({ topics: TOPICS, subject: 'Order', conversation: f.text })
+      assert.equal(r.topic, 'where_is_my_order')
+      assert.equal(r.language, f.lang)
+    }
+  })
+})
+test('AI: drafter output passes the checker in EN / BM / ZH (mock Anthropic)', async () => {
+  await withMockAnthropic((b) => {
+    const c = b.messages[0].content
+    const f = FIXTURES.find((x) => c.includes(x.text))!
+    if (b.system.includes('You check')) return msg({ ok: true, reasons: [] })
+    assert.ok(c.includes('SOP (where_is_my_order)'), 'prompt carries the SOP')
+    assert.ok(c.includes('customer_line: Packed'), 'prompt carries the customer_line')
+    return msg({ body: f.reply, facts: [{ label: 'Stage', value: 'Packed' }], actions: [], promised_update_at: null, needs_person: false, needs_person_reason: null, address: null, missing_address_fields: [] })
+  }, async () => {
+    const ai = anthropicAi('claude-sonnet-5-5')
+    for (const f of FIXTURES) {
+      const prompt = draftPrompt({
+        mode: 'reply', language: f.lang, sop: { key: 'where_is_my_order', title: 'Where is my order', steps: '1. Give the status.', allowed_promises: [] },
+        conversation: [{ direction: 'in', at: '22 Dec 9am', text: f.text }], customerName: 'Amy Tan',
+        order: { order_name: '#28123', channel: 'web', customer_line: 'Packed, going out with the 2pm batch', tracking_no: null, tracking_link: null, expected_ship: '22 Dec, 2pm', expected_delivery: null, delivered_on: null, delivery_late: false, can_change_address: false, ship_state: 'Selangor' },
+        orderCandidates: [], allowedDates: ['22 Dec, 2pm', '22 Dec, 6pm'], firmUpdate: '22 Dec, 2pm', note: null, extra: null,
+      })
+      const d = await ai.draft(prompt)
+      const r = await runChecker(ai, ctx(d.body, { language: f.lang }), f.text, ['22 Dec, 2pm'])
+      assert.deepEqual(r, { ok: true, reasons: [] }, f.lang)
+    }
+  })
+})
+test('AI: the AI check blocking adds "AI check:" reasons; a failing check blocks', async () => {
+  let mode: 'block' | 'error' = 'block'
+  await withMockAnthropic(() => (mode === 'block' ? msg({ ok: false, reasons: ['sounds rude'] }) : { status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: 'bad' } } }), async () => {
+    const ai = anthropicAi('m')
+    const r = await runChecker(ai, ctx(GOOD_EN), 'x', [])
+    assert.deepEqual(r, { ok: false, reasons: ['AI check: sounds rude'] })
+    mode = 'error'
+    const e = await runChecker(ai, ctx(GOOD_EN), 'x', [])
+    assert.equal(e.ok, false)
+    assert.ok(/AI check couldn't run/.test(e.reasons[0]))
+  })
+})
+test('AI: retries once on a 500, then succeeds', async () => {
+  let n = 0
+  await withMockAnthropic(() => (++n === 1 ? { status: 500, json: { type: 'error', error: { type: 'api_error', message: 'boom' } } } : msg({ ok: true, reasons: [] })), async (calls) => {
+    const r = await anthropicAi('m').check({ body: 'x', language: 'en', orderName: null, allowedPromises: [], allowedDates: [], conversation: '' })
+    assert.equal(r.ok, true)
+    assert.equal(calls(), 2)
+  })
+})
+test('AI: two failures → AiError with a short reason (shown as "AI couldn\'t draft this")', async () => {
+  await withMockAnthropic(() => ({ status: 529, json: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } }), async (calls) => {
+    await assert.rejects(anthropicAi('m').draft('x'), (e) => e instanceof AiError && /529|Overloaded/.test(e.message))
+    assert.equal(calls(), 2)
+  })
+})
+test('AI: 401 is not retried; refusal / max_tokens / bad JSON / empty body are AiErrors', async () => {
+  await withMockAnthropic(() => ({ status: 401, json: { type: 'error', error: { type: 'authentication_error', message: 'invalid key' } } }), async (calls) => {
+    await assert.rejects(anthropicAi('m').draft('x'), AiError)
+    assert.equal(calls(), 1)
+  })
+  for (const [res, re] of [
+    [msg({}, 'refusal'), /declined/], [msg({}, 'max_tokens'), /too long/],
+    [{ json: { ...msg({}).json, content: [{ type: 'text', text: 'not json' }] } }, /not valid JSON/],
+    [msg({ body: '  ', facts: [], actions: [], promised_update_at: null, needs_person: false, needs_person_reason: null, address: null, missing_address_fields: [] }), /empty reply/],
+  ] as const) {
+    await withMockAnthropic(() => res, async () => {
+      await assert.rejects(anthropicAi('m').draft('x'), (e) => e instanceof AiError && re.test(e.message))
+    })
+  }
+})
+test('AI: no API key → a named AiError, no network call', async () => {
+  const prev = process.env.ANTHROPIC_API_KEY
+  delete process.env.ANTHROPIC_API_KEY
+  try {
+    await assert.rejects(anthropicAi('m').draft('x'), (e) => e instanceof AiError && /ANTHROPIC_API_KEY/.test(e.message))
+  } finally { if (prev !== undefined) process.env.ANTHROPIC_API_KEY = prev }
+})
+test('prompts: unknown order asks for the number; candidates → ask which', () => {
+  const base = { mode: 'reply' as const, language: 'en' as const, sop: { key: 'x', title: 'X', steps: 's', allowed_promises: [] }, conversation: [], customerName: null, order: null, allowedDates: [], firmUpdate: 'f', note: null, extra: null }
+  assert.ok(draftPrompt({ ...base, orderCandidates: [] }).includes('ORDER: unknown. Ask for the order number'))
+  assert.ok(draftPrompt({ ...base, orderCandidates: ['#1', '#2'] }).includes('#1, #2. Ask which order'))
+})
+
+// ---------- Not-CS filter ----------
+test('filter: Not CS senders and pitches', () => {
+  const n = (fromEmail: string, subject = 'Hello', body = '', bulk = false) => notCsReason({ fromEmail, subject, body, bulk })
+  assert.equal(n(CS_MAILBOX), `From ${CS_MAILBOX}`)
+  assert.equal(n('no-reply@anything.com'), 'No-reply sender')
+  assert.equal(n('mailer@shopify.com'), 'From Shopify')
+  assert.equal(n('ops@flexship.com.my'), 'From Flexship')
+  assert.equal(n('hi@klaviyomail.com'), 'From Klaviyo')
+  assert.equal(n('ads@facebookmail.com'), 'From Meta')
+  assert.equal(n('seller@tiktokshop.com'), 'From TikTok')
+  assert.equal(n('x@shopee.com.my'), 'From Shopee')
+  assert.equal(n('track@gdexpress.com'), 'From GDEX')
+  assert.equal(n('cs@jtexpress.my'), 'From J&T')
+  assert.equal(n('alerts@cimb.com'), 'No-reply sender')
+  assert.equal(n('statements@maybank2u.com.my'), 'From a bank')
+  assert.equal(n('a@gmail.com', 'Job application – Sales Assistant'), 'Job application')
+  assert.equal(n('a@gmail.com', 'Collab', 'Here is our media kit and rate card'), 'Sponsorship / collaboration pitch')
+  assert.equal(n('sales@factory.cn', 'Socks', 'We are a leading sock factory with OEM service'), 'Vendor / OEM supplier pitch')
+  assert.equal(n('news@brand.com', 'Sale', '', true), 'Newsletter / bulk mail')
+  assert.equal(n('amy@gmail.com', 'Where is my order', 'Hi, order #28123?'), null)
+  assert.equal(senderKind({ fromEmail: 'x@shopee.com.my', bulk: false }), 'marketplace')
+  assert.equal(senderKind({ fromEmail: 'noreply@a.com', bulk: false }), 'no_reply')
+  assert.equal(senderKind({ fromEmail: 'amy@gmail.com', bulk: true }), 'bulk')
+  assert.equal(senderKind({ fromEmail: 'amy@gmail.com', bulk: false }), 'person')
+})
+
+// ---------- order numbers ----------
+test('link: order numbers from text (hash first, bare 2xxxx)', () => {
+  assert.deepEqual(orderNumbersIn('Order #28123 and # 28124'), { hashed: ['#28123', '#28124'], bare: [] })
+  assert.deepEqual(orderNumbersIn('my order 28123 pls, call 0123456789'), { hashed: [], bare: ['#28123'] })
+  assert.deepEqual(orderNumbersIn('#28123 also 28123'), { hashed: ['#28123'], bare: [] })
+})
+
+// ---------- MIME ----------
+test('mime: parse a Gmail message, strip quotes, detect bulk', () => {
+  const m = parseGmailMessage({
+    id: 'g1', threadId: 't1', internalDate: String(NOW.getTime()),
+    payload: {
+      mimeType: 'multipart/alternative',
+      headers: [{ name: 'From', value: 'Amy Tan <Amy@Example.test>' }, { name: 'Subject', value: 'Order' }, { name: 'Message-ID', value: '<m1@x>' }, { name: 'List-Unsubscribe', value: '<x>' }],
+      parts: [{ mimeType: 'text/plain', body: { data: b64urlEncode('Where is it?\n\nOn Mon, X wrote:\n> old') } }],
+    },
+  })
+  assert.equal(m.fromEmail, 'amy@example.test')
+  assert.equal(m.fromName, 'Amy Tan')
+  assert.equal(m.body, 'Where is it?')
+  assert.equal(m.bulk, true)
+  assert.equal(m.rfcMessageId, '<m1@x>')
+  assert.equal(stripQuoted('Hi\n-----Original Message-----\nold'), 'Hi')
+})
+test('mime: a reply is in the thread, from the CS mailbox, UTF-8 safe', () => {
+  const raw = buildReplyRaw({ from: CS_MAILBOX, to: 'amy@example.test', subject: '订单', inReplyTo: '<m1@x>', references: '<m0@x>', body: '您好 😊\n— Xocks Team' })
+  const d = decodeRaw(raw)
+  assert.equal(d.headers['in-reply-to'], '<m1@x>')
+  assert.equal(d.headers.references, '<m0@x> <m1@x>')
+  assert.ok(d.headers.from.includes(CS_MAILBOX))
+  assert.equal(d.body, '您好 😊\n— Xocks Team')
+  assert.equal(replySubject('Re: x'), 'Re: x')
+  assert.equal(replySubject(''), 'Re: Your Xocks order')
+})
+
+// ---------- OAuth state ----------
+test('gmail: OAuth state is signed and bound to the cookie', () => {
+  process.env.CRON_SECRET ||= 'test-secret'
+  const s = signState('nonce123')
+  assert.equal(verifyState(s, s), true)
+  assert.equal(verifyState(s, 'other'), false)
+  const forged = 'nonce123.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+  assert.equal(verifyState(forged, forged), false)
+  assert.equal(verifyState(null, s), false)
+})
+
+// ---------- times, overdue, stats ----------
+test('time: next batches skip Sunday; firm time is in working hours', () => {
+  const sat5pm = new Date('2026-12-26T09:00:00Z') // Sat 26 Dec 5pm MYT
+  const b = nextBatches(sat5pm, ['14:00', '18:00'], 3)
+  assert.ok(b.length > 0 && b.every((d) => mytDow(d) !== 0))
+  const f = addWorkingHours(sat5pm, 4) // 2h Sat, skip Sunday, 2h Monday → 11am Mon
+  assert.equal(f.toISOString(), '2026-12-28T03:00:00.000Z')
+})
+test('escalate: overdue when the promised update time has passed', () => {
+  const r = overdueReason({ status: 'needs_person', promised_update_at: '2026-12-22T01:00:00Z', last_customer_at: '2026-12-22T00:00:00Z', last_reply_at: null }, NOW, { firstReplyHours: 4 })
+  assert.ok(r)
+  assert.equal(overdueReason({ status: 'done', promised_update_at: '2026-12-22T01:00:00Z', last_customer_at: null, last_reply_at: null }, NOW, { firstReplyHours: 4 }), null)
+})
+test('stats: ready for auto = ≥20 decided, ≥95% unchanged, 0 blocked in 7 days', () => {
+  const row = (status: string, edited = false, ok = true, daysAgo = 1) => ({ topic: 'where_is_my_order', kind: 'reply', status, edited, checker_ok: ok, created_at: new Date(NOW.getTime() - daysAgo * 86400_000).toISOString() })
+  const ready = Array.from({ length: 20 }, () => row('approved'))
+  assert.equal(topicStats(ready, {}, NOW)[0].readyForAuto, true)
+  assert.match(topicStats(ready.slice(0, 19), {}, NOW)[0].whyNot!, /19\/20/)
+  assert.match(topicStats([...ready.slice(0, 18), row('approved', true), row('approved', true)], {}, NOW)[0].whyNot!, /90% approved unchanged/)
+  assert.match(topicStats([...ready, row('blocked', false, false, 2)], {}, NOW)[0].whyNot!, /1 blocked/)
+  assert.equal(topicStats([...ready, row('blocked', false, false, 9)], {}, NOW)[0].readyForAuto, true)
+})
+test('settings: defaults (testing mode, enabled, not paused, 4h, Sonnet 5.5)', () => {
+  assert.deepEqual({ ...settings, bank: undefined }, { enabled: true, sendMode: 'gmail_draft', paused: false, escalationEmails: [], model: 'claude-sonnet-5-5', firstReplyHours: 4, bank: undefined, companyPhones: [] })
+  assert.equal(csSettingsFromRows([{ key: 'cs_send_mode', value: 'weird' }]).sendMode, 'gmail_draft')
+  assert.equal(csSettingsFromRows([{ key: 'cs_first_reply_hours', value: '500' }]).firstReplyHours, 4)
+})
+
+// ---------- address ----------
+test('address: states and missing parts', () => {
+  assert.deepEqual(myState('WP Kuala Lumpur'), { code: 'KUL', name: 'Kuala Lumpur' })
+  assert.deepEqual(myState('Pulau Pinang'), { code: 'PNG', name: 'Penang' })
+  assert.equal(myState('Bangkok'), null)
+  assert.deepEqual(missingParts({ name: 'A', phone: '012', address1: '', address2: '', city: 'PJ', zip: '4', province: 'Narnia' }), ['unit/house no.', 'street', 'postcode', 'state'])
+  assert.ok(fmtAddress({ name: 'Amy', phone: '0123', address1: '1 Jalan A', address2: '', city: 'PJ', zip: '47300', province: 'Selangor' }).includes('47300'))
+})
+
+// ---------- Flexship edit form (mock page) ----------
+const EDIT_PAGE = `<html><body>
+<form action="https://flexship.example/index.php?route=account/order/edit" method="post">
+  <input type="hidden" name="order_id" value="555">
+  <input type="hidden" name="transaction_type" value="0">
+  <input name="shipping_name" value="Amy Tan">
+  <input name="shipping_telephone" value="0123456789">
+  <textarea name="shipping_address">9 Jalan Lama</textarea>
+  <input name="shipping_postcode" value="50000">
+  <input name="shipping_city" value="Kuala Lumpur">
+  <select name="shipping_country_id"><option value="">--</option><option value="129" selected>Malaysia</option><option value="188">Singapore</option></select>
+  <select name="shipping_zone_id"><option value="0">--</option><option value="1971" selected>Kuala Lumpur</option><option value="1978">Selangor</option></select>
+  <input name="product[0][product_id]" value="SKU-RED-M">
+  <input name="product[0][quantity]" value="2">
+  <input name="product[1][product_id]" value="SKU-BLU-L">
+  <input name="product[1][quantity]" value="1">
+  <select name="order_status_id"><option value="1" selected>Pending</option><option value="2">Processing</option></select>
+  <input type="checkbox" name="cod" value="1">
+  <input type="submit" value="Save">
+</form>
+<script>$.ajax({url:'index.php?route=account/account/country&country_id=' + v})</script>
+</body></html>`
+const ZONES = JSON.stringify({ zone: [{ zone_id: 1971, name: 'W.P. Kuala Lumpur' }, { zone_id: 1978, name: 'Selangor' }, { zone_id: 1980, name: 'Pulau Pinang' }] })
+const NEW = { name: 'Amy Tan', phone: '0129998888', address: '12 Jalan Baru 3, Taman Indah', postcode: '47300', city: 'Petaling Jaya', state: 'Selangor' }
+
+function mockFlexship(opts: { zones?: string; infoShowsNew?: boolean } = {}) {
+  const submitted: [string, string][][] = []
+  const client: FlexshipEditClient = {
+    openPage: async (path) => {
+      if (path.includes('account/order/edit')) return { url: path, html: EDIT_PAGE }
+      if (path.includes('country_id=')) return { url: path, html: opts.zones ?? ZONES }
+      if (path.includes('account/order/info')) return { url: path, html: opts.infoShowsNew === false || !submitted.length ? '<p>9 Jalan Lama 50000</p>' : `<p>${NEW.address} ${NEW.postcode} ${NEW.city}</p>` }
+      throw new Error(`unexpected ${path}`)
+    },
+    submitForm: async (p, pairs) => { submitted.push(pairs); return { url: p, html: 'ok' } },
+  }
+  return { client, submitted }
+}
+
+test('flexship edit: parse the whole form (products, qty, status kept; checkbox off skipped)', () => {
+  const p = parseEditForm(EDIT_PAGE)
+  assert.ok(p.ok)
+  if (!p.ok) return
+  const names = p.data.pairs.map(([n]) => n)
+  assert.ok(names.includes('product[1][quantity]'))
+  assert.ok(!names.includes('cod'))
+  assert.equal(p.data.zoneRoute, 'account/account/country')
+  assert.ok(!parseEditForm('<form action="x"><input name="a"></form>').ok)
+})
+test('flexship edit: Pending → saved; ONLY shipping_* change; products/qty unchanged; verified', async () => {
+  const { client, submitted } = mockFlexship()
+  const r = await changeFlexshipAddress(client, 'DO-555', NEW)
+  assert.deepEqual(r, { ok: true, old: { name: 'Amy Tan', phone: '0123456789', address: '9 Jalan Lama', postcode: '50000', city: 'Kuala Lumpur' } })
+  assert.equal(submitted.length, 1)
+  const before = (parseEditForm(EDIT_PAGE) as { ok: true; data: { pairs: [string, string][] } }).data.pairs
+  const changed = changedFields(before, submitted[0])
+  assert.ok(changed.length > 0 && changed.every((n) => ADDRESS_FIELDS.has(n)), changed.join(','))
+  const get = (n: string) => submitted[0].find(([k]) => k === n)?.[1]
+  assert.equal(get('product[0][product_id]'), 'SKU-RED-M')
+  assert.equal(get('product[0][quantity]'), '2')
+  assert.equal(get('product[1][quantity]'), '1')
+  assert.equal(get('order_status_id'), '1')
+  assert.equal(get('shipping_zone_id'), '1978')
+  assert.equal(get('shipping_country_id'), '129')
+  assert.equal(get('shipping_address'), NEW.address)
+})
+test('flexship edit: state not matched → nothing submitted', async () => {
+  const { client, submitted } = mockFlexship()
+  const r = await changeFlexshipAddress(client, '555', { ...NEW, state: 'Narnia' })
+  assert.equal(r.ok, false)
+  assert.equal(submitted.length, 0)
+  if (!r.ok) assert.equal(r.submitted, false)
+  // Two zones with the same name → no exact match → no submit.
+  const dup = mockFlexship({ zones: JSON.stringify({ zone: [{ zone_id: 1, name: 'Selangor' }, { zone_id: 2, name: 'Selangor' }] }) })
+  const r2 = await changeFlexshipAddress(dup.client, '555', NEW)
+  assert.equal(r2.ok, false)
+  assert.equal(dup.submitted.length, 0)
+})
+test('flexship edit: a different order id on the page / no DO id → nothing submitted', async () => {
+  const { client, submitted } = mockFlexship()
+  assert.equal((await changeFlexshipAddress(client, '999', NEW)).ok, false)
+  assert.equal((await changeFlexshipAddress(client, 'abc', NEW)).ok, false)
+  assert.equal(submitted.length, 0)
+})
+test('flexship edit: saved but the info page does not show it → submitted, not verified', async () => {
+  const { client, submitted } = mockFlexship({ infoShowsNew: false })
+  const r = await changeFlexshipAddress(client, '555', NEW)
+  assert.equal(r.ok, false)
+  if (!r.ok) assert.equal(r.submitted, true)
+  assert.equal(submitted.length, 1)
+})
+test('flexship edit: zone matching uses state aliases', () => {
+  const z = [{ id: '1', name: 'W.P. Kuala Lumpur' }, { id: '2', name: 'Pulau Pinang' }]
+  assert.equal(matchZone(z, 'Kuala Lumpur')?.id, '1')
+  assert.equal(matchZone(z, 'Penang')?.id, '2')
+  assert.equal(matchZone(z, 'Johor'), null)
+})
+
+;(async () => {
+  for (const [name, fn] of queue) {
+    try { await fn(); passed++ } catch (e) { console.error(`FAIL ${name}`); throw e }
+  }
+  console.log(`customer service: ${passed} tests passed`)
+})().catch((e) => { console.error(e); process.exit(1) })

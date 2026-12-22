@@ -1255,6 +1255,151 @@ emails and WhatsApp to Flexship are later steps.
     inputs and a GET search that only finds `#<no>`, and modes `changed`,
     `captcha` and `bounce` (sign-in that is not kept).
 
+## Customer service (email)
+
+XCMS reads the customer service mailbox (`CS_MAILBOX` in `lib/cs/types.ts`), sorts each email, drafts a reply with AI, checks it, and shows it at **/admin/cs** (admin + ops_manager only). A person approves the reply. The goal is replies that go out on their own, with a person only for real problems.
+
+**Testing mode is the default.** For the first 1–2 weeks, an approved reply becomes a **Gmail draft** in the customer's thread. A person opens Gmail, checks it and presses Send. Auto-send is built but switched off.
+
+### Hard rules (code enforces them; keep them)
+
+- **Sending.** XCMS sends to a customer only when all three are true:
+  - `cs_send_mode` = `send`;
+  - that topic's Auto is on (`cs_sops.auto_send`);
+  - the checker passed.
+
+  `cs_paused` = true stops all sending; drafts are still made.
+- **Testing mode writes very little to Gmail.** It only creates, updates and deletes **drafts XCMS made** (ids in `cs_drafts.gmail_draft_id`), and adds or removes the `XCMS/*` labels.
+  - It never deletes, archives, trashes or marks read a customer email.
+  - It never touches a draft XCMS didn't make.
+  - The E2E checks that no Gmail system label (INBOX, UNREAD, TRASH…) is ever changed.
+- **No writes to Shopify, Flexship or GDEX**, except the address change (below). Refunds, reships, order edits, GDEX pickups and Shopify tags show as a **checklist** for the person. Each tick is logged with the person's name.
+- **Customer data stays private.**
+  - The `cs_*` tables have RLS on, service role only, and no anon/authenticated grants.
+  - Email bodies, names, phones and addresses never go to logs, run summaries or alert subjects.
+- **The Gmail refresh token** lives in `hr_secrets` (`google_gmail_refresh_token`), server-only like Drive. It is never sent to the browser and never logged.
+- **Bank details** come from the settings `company_bank_*` (`lib/pdf/bank-details.ts`). The AI writes a placeholder line; the system fills it in. The checker blocks any other account number or bank name.
+
+### Setup (once, before the first real use)
+
+1. Apply `supabase/migrations/20261225_cs_email.sql` through the usual migration path, never psql on prod. It creates:
+   - the 5 tables;
+   - the settings rows, insert-if-missing, starting in Testing mode;
+   - the seed SOPs, all with Auto off;
+   - the pg_cron job `xcms-cs-poll`, every 5 min, via `run_cs_job()` → `/api/cron/cs-poll`.
+2. Set these Vercel env vars:
+   - `GOOGLE_GMAIL_CLIENT_ID` and `GOOGLE_GMAIL_CLIENT_SECRET`: a Google OAuth web client. Its redirect URI is `${NEXT_PUBLIC_APP_URL}/api/cs/gmail/callback`.
+   - `ANTHROPIC_API_KEY`.
+   - Optional: `CS_OAUTH_STATE_SECRET`. Without it, `CRON_SECRET` signs the OAuth state.
+
+   A missing env var is named on the Settings page.
+3. **/admin/cs/settings → Connect Gmail.** Sign in as the CS mailbox and tick the Gmail box.
+   - Sign in as the wrong account, or leave the box unticked, and the page refuses it with a Retry.
+   - **Test** shows the 3 newest subjects and writes nothing.
+4. Fill in the **escalation emails**. While the list is empty, the inbox shows a red banner.
+5. The address change needs the Shopify `write_orders` scope.
+
+### How a conversation moves
+
+- **Inbox.** The poll uses the Gmail History API; the first run backfills 7 days.
+  - One Gmail thread = one conversation. Messages dedupe on the Gmail id.
+  - Shop, marketplace, bulk and no-reply senders go to **Not CS**, with "Move back" for a wrong guess.
+  - **Check now** on the inbox runs the same poll.
+- **Order link**, tried in this order:
+  1. the order number in the email;
+  2. the Shopify customer found by email (a picker if there are several);
+  3. if neither works, the draft asks the customer for the order number.
+- **AI.** Three steps: **classifier → drafter → checker** (`lib/cs/ai.ts`, `prompts.ts`, `checker.ts`).
+  - The checker has rule checks (forbidden words, promises the SOP doesn't allow, dates and times, the order number, another customer's data, OTP/password/card, bank details, language, sign-off) plus an AI check.
+  - **Blocked** → Needs person, with the reasons shown and the reply editable. "Approve anyway" is logged as an override.
+  - An AI error is retried once. After that the page shows "AI couldn't draft this: …" with **Retry** and **Write it myself**.
+- **Tabs:** Ready to approve, Needs person, Waiting on customer, Done, Not CS.
+- **Buttons:** Approve, Save and check, Redraft (with a note), Reject (a reason is required), Hand to person, Mark done, Not CS, Move back.
+- **Reply seen.**
+  - When the thread has a SENT message from the mailbox, the conversation becomes **Replied**.
+  - If the Gmail draft was deleted and not sent for 24 h, it goes back to **Ready**.
+- **Escalation** (Needs person) does three things:
+  - sends a holding reply with a firm update time;
+  - raises an in-app alert;
+  - emails the escalation list. The subject has no addresses or phones.
+
+  Overdue conversations get a badge and an alert, and a list in the daily digest (`lib/orders/reports.ts`).
+- **Gmail disconnected** (`invalid_grant`) triggers four things:
+  - the status becomes "Disconnected — reconnect";
+  - **one** admin alert is raised;
+  - the poll stops;
+  - every page shows the way out (Settings → Connect Gmail).
+- **Every change is logged** in `cs_events`, with actor and time. Open it on the conversation page under **History**. Settings and SOP edits are logged too.
+
+### Auto mode (switched OFF; turn on per topic later)
+
+- **Turning it on.** Settings → Sending → **Auto** asks for a confirmation.
+  - A topic's Auto switch needs "Ready for auto": in the last 14 days, ≥20 drafts, ≥95% approved unchanged, and 0 blocked in the last 7 days.
+  - If a topic isn't ready, turning it on asks for an override, which is logged.
+- **Safety limits.** At most 1 auto reply per thread per 10 min and 3 per day. Never to no-reply or bulk senders. If a send fails, it retries once, then goes to Needs person and an alert is sent.
+- **An auto topic that needs a person** gets an automatic holding reply.
+- The daily digest lists auto-sent replies.
+
+### Address change (the one write to Shopify / Flexship)
+
+1. It runs only if the sender's email matches the order.
+2. **Live re-check:** is the parcel still not packed?
+3. Shopify `orderUpdate`, then a read-back to confirm.
+4. The Flexship edit form (`lib/flexship/edit.ts`).
+
+Outcomes:
+- **Partial** (Shopify done, Flexship not) → Needs person, with a "Message Flexship" card and a "Flexship updated" tick. Mark done is refused until it's ticked.
+- **Too late** → a "can't change now" draft with the rider tip.
+- The old → new address is logged in `cs_events` only.
+
+When it runs:
+- **Testing mode:** it runs on **Approve**.
+- **Automatically:** only when `change_address` is on Auto **and** the mode is `send`.
+
+### Settings (`settings` table)
+
+| Key | Default | What it does |
+|---|---|---|
+| `cs_enabled` | `true` | `false` = the poll reads nothing (amber banner) |
+| `cs_send_mode` | `gmail_draft` | `gmail_draft` = testing; `send` = Auto mode |
+| `cs_paused` | `false` | `true` = nothing is sent (drafts still made) |
+| `cs_escalation_emails` | `''` | comma-separated list for alerts |
+| `cs_ai_model` | `claude-sonnet-5-5` | model for all three AI steps |
+| `cs_first_reply_hours` | `4` | overdue after this many hours without a reply |
+
+### Tests (local only; test data only)
+
+`cs_drafts.approved_by` is **text** (the person's name, as in `cs_events.actor`), not a uuid. The DB tests found that a uuid column made the approve update fail silently, and every Approve made a new Gmail draft. The approve update now checks that a row was saved.
+
+1. Start the local stack and export its env:
+```bash
+scripts/e2e/order-tracker/local-stack.sh start
+```
+```bash
+eval "$(scripts/e2e/order-tracker/local-stack.sh env | sed 's/^/export /')"
+```
+2. Apply the CS migration locally (the `cron.schedule` line errors locally; that is expected):
+```bash
+scripts/e2e/order-tracker/local-stack.sh sql < supabase/migrations/20261225_cs_email.sql
+```
+3. Unit tests (MIME, filter, checker, prompts, time):
+```bash
+npx tsx scripts/test-cs.ts
+```
+4. DB tests (poll, statuses, actions, address paths, auto mode, invalid_grant):
+```bash
+scripts/mobile/with-local-env.sh npx tsx scripts/test-cs-db.ts
+```
+5. Browser E2E. It uses mock Google sign-in, Gmail, Anthropic and Resend (`scripts/e2e/cs/mock-cs.mjs`, port 8601) and presses every button on the four pages at 1280 and 390 px. Results go to `scripts/e2e/cs/last-run.txt`. `E2E_ONLY=desktop|phone` runs one size.
+```bash
+scripts/mobile/with-local-env.sh npx next build
+```
+```bash
+node scripts/e2e/cs/run.mjs
+```
+
+The app reads these overrides only for the mocks: `GOOGLE_OAUTH_AUTH_URL`, `GOOGLE_OAUTH_TOKEN_URL`, `GMAIL_API_BASE`, `ANTHROPIC_BASE_URL` and `RESEND_BASE_URL`. Never set them on Vercel.
+
 ## Automation inventory (GitHub Actions + webhooks)
 
 - Vercel cron `/api/cron/event-history-import` — daily 04:30 MYT (20:30 UTC): read-only Shopify import for event history (see Event history).

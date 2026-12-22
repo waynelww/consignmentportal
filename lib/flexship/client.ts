@@ -1,5 +1,8 @@
-// Read-only Flexship portal reader. It only ever: signs in, searches, opens pages, and signs out.
-// It never submits anything else (no create, change or cancel). With a session store (the runs
+// Flexship portal reader. It signs in, searches, opens pages, and signs out. The ONE exception to
+// read-only is the customer service address change (lib/flexship/edit.ts, Approve or auto for the
+// change_address topic only, never in cron): openPage() + submitForm() re-post a Pending Delivery
+// Order's edit form with only the shipping_* address fields changed. Nothing else is ever
+// submitted (no create, cancel, product, quantity or status change). With a session store (the runs
 // and the connection test, 21 Dec 2026) the session cookie is kept between runs, server-side only
 // (lib/flexship/session.ts): signIn() reuses the saved cookie without any request, and the reader
 // signs in again only when a page goes to the sign-in route; keepSession() saves the cookie at
@@ -140,7 +143,7 @@ export class FlexshipClient implements FlexshipReader {
    */
   private async request(
     url: string,
-    init: { method?: 'GET' | 'POST'; form?: Record<string, string>; final?: boolean; anonymous?: boolean } = {},
+    init: { method?: 'GET' | 'POST'; form?: Record<string, string> | [string, string][]; final?: boolean; anonymous?: boolean } = {},
   ): Promise<{ url: string; html: string }> {
     let current = new URL(url, this.base + '/').toString()
     if (!current.startsWith(this.base)) throw new FlexshipError('refused to leave the Flexship site')
@@ -179,7 +182,7 @@ export class FlexshipClient implements FlexshipReader {
             cache: 'no-store',
             signal: AbortSignal.timeout(timeout),
             headers: {
-              'User-Agent': 'XCMS order tracker (read-only)',
+              'User-Agent': method === 'POST' && init.form && Array.isArray(init.form) ? 'XCMS customer service (address change)' : 'XCMS order tracker (read-only)',
               Accept: 'text/html,application/xhtml+xml',
               ...(this.cookies.size && !init.anonymous ? { Cookie: this.cookieHeader() } : {}),
               ...(body ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
@@ -321,6 +324,22 @@ export class FlexshipClient implements FlexshipReader {
     this.cookies.clear()
     await this.store.save(null)
     throw new FlexshipError('sign-in refused or not kept: Flexship went back to the sign-in page right after signing in (check FLEXSHIP_USERNAME / FLEXSHIP_PASSWORD in Vercel)')
+  }
+
+  /** A signed-in page, raw (customer service address change: the edit form, the zone list, the info page). */
+  async openPage(path: string): Promise<{ url: string; html: string }> {
+    return this.page(path)
+  }
+
+  /**
+   * POST a form (customer service address change ONLY: lib/flexship/edit.ts). The pairs are sent
+   * in order, exactly as given; a POST is never retried. Throws on a bounce to sign-in.
+   */
+  async submitForm(path: string, pairs: [string, string][]): Promise<{ url: string; html: string }> {
+    if (!this.signedIn && !this.reSignIn) throw new FlexshipError('not signed in')
+    const res = await this.request(path, { method: 'POST', form: pairs })
+    if (isLoginRoute(res.url)) throw new FlexshipError('the edit form went to sign-in (session lost): nothing was saved')
+    return res
   }
 
   /** The Delivery Order page filtered by one order's reference no ("#" + number). Raw page. */

@@ -1,4 +1,5 @@
 // Daily 9am digest and Monday 9am weekly report (team only), plus the dashboard data.
+import { csDigestSection } from '@/lib/cs/digest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { emailTeam, type SendEmail } from '@/lib/notify'
@@ -112,7 +113,7 @@ export async function loadStuckOnStock(db: SupabaseClient): Promise<{ sku: strin
 
 export type NotResolving = Awaited<ReturnType<typeof loadNotResolving>>
 
-export function digestEmail(items: NeedsActionItem[], now: Date, notResolving: NotResolving = []): { subject: string; bodyHtml: string; caseIds: string[] } {
+export function digestEmail(items: NeedsActionItem[], now: Date, notResolving: NotResolving = [], csHtml = ''): { subject: string; bodyHtml: string; caseIds: string[] } {
   // Top of the digest: Flexship chased (and followed up) and still stuck 24 h on.
   const stuckCs = notResolving.length ? `
     <h3 style="margin:0 0 6px;font-size:16px;color:#b91c1c;">Flexship not resolving (${notResolving.length})</h3>
@@ -140,7 +141,8 @@ export function digestEmail(items: NeedsActionItem[], now: Date, notResolving: N
     ${stuckCs}
     <p style="margin:${stuckCs ? '20px' : '0'} 0 12px;font-size:15px;color:#333;">${items.length ? 'Oldest first, grouped by type.' : 'Nothing needs action today.'}</p>
     ${sections}
-    <a href="${APP_URL}/admin/orders" style="display:inline-block;margin-top:20px;padding:12px 28px;background:#000;color:#D4AC3A;font-size:14px;font-weight:bold;text-decoration:none;border-radius:4px;">Open Orders</a>`
+    <a href="${APP_URL}/admin/orders" style="display:inline-block;margin-top:20px;padding:12px 28px;background:#000;color:#D4AC3A;font-size:14px;font-weight:bold;text-decoration:none;border-radius:4px;">Open Orders</a>
+    ${csHtml}`
   return { subject: `Orders: ${items.length} open case${items.length === 1 ? '' : 's'} · ${fmtDay(now)}`, bodyHtml, caseIds: items.map((i) => i.case.id) }
 }
 
@@ -178,7 +180,9 @@ export async function runReport(
   if (kind === 'daily') {
     const items = await loadOpenCases(db, now, t)
     const notResolving = await loadNotResolving(db).catch(() => [] as NotResolving)
-    const mail = digestEmail(items, now, notResolving)
+    // Customer service (email): needs a person / overdue / auto-sent (order no + topic only).
+    const csHtml = await csDigestSection(db, now).catch(() => '')
+    const mail = digestEmail(items, now, notResolving, csHtml)
     const r = await emailTeam(db, mail, send, now)
     result = { ...r, cases: items.length }
   } else {
