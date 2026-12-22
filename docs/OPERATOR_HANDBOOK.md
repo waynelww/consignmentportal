@@ -1336,7 +1336,7 @@ XCMS reads the customer service mailbox (`CS_MAILBOX` in `lib/cs/types.ts`), sor
 - **Turning it on.** Settings → Sending → **Auto** asks for a confirmation.
   - A topic's Auto switch needs "Ready for auto": in the last 14 days, ≥20 drafts, ≥95% approved unchanged, and 0 blocked in the last 7 days.
   - If a topic isn't ready, turning it on asks for an override, which is logged.
-- **Safety limits.** At most 1 auto reply per thread per 10 min and 3 per day. Never to no-reply or bulk senders. If a send fails, it retries once, then goes to Needs person and an alert is sent.
+- **Safety limits.** At most 1 auto reply per thread per 10 min and 3 per day. Never to no-reply or bulk senders. If a send fails, it never sends twice. A clear refusal (401/429) is retried once. On a timeout, network error or 5xx it first looks in the thread for our message (by our `Message-ID`, else the same text): if it's there, it counts as sent; if not, it retries once. If the thread can't be read, it doesn't resend. Any failure that's left goes to Needs person and an alert is sent.
 - **An auto topic that needs a person** gets an automatic holding reply.
 - The daily digest lists auto-sent replies.
 
@@ -1345,7 +1345,7 @@ XCMS reads the customer service mailbox (`CS_MAILBOX` in `lib/cs/types.ts`), sor
 1. It runs only if the sender's email matches the order.
 2. **Live re-check:** is the parcel still not packed?
 3. Shopify `orderUpdate`, then a read-back to confirm.
-4. The Flexship edit form (`lib/flexship/edit.ts`).
+4. The Flexship edit form (`lib/flexship/edit.ts`). The page is `account/order/edit&order_id=<N>`, where N is the digits after the last "-" of the Delivery Order id (`elg1-3388622` → `3388622`; checked on live Flexship). Every DO id the tracker has read so far is `elg1-<digits>`.
 
 Outcomes:
 - **Partial** (Shopify done, Flexship not) → Needs person, with a "Message Flexship" card and a "Flexship updated" tick. Mark done is refused until it's ticked.

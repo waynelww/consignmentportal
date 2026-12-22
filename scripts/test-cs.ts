@@ -9,17 +9,18 @@ import { anthropicAi, AiError } from '../lib/cs/ai'
 import { codeCheck, datesIn, detectLanguage, runChecker, timesIn, type CheckContext } from '../lib/cs/checker'
 import { notCsReason, senderKind } from '../lib/cs/filter'
 import { orderNumbersIn } from '../lib/cs/link'
-import { buildReplyRaw, decodeRaw, parseGmailMessage, replySubject, stripQuoted, b64urlEncode } from '../lib/cs/mime'
+import { buildReplyRaw, decodeRaw, parseGmailMessage, type GmailMessage, replySubject, stripQuoted, b64urlEncode } from '../lib/cs/mime'
 import { draftPrompt } from '../lib/cs/prompts'
 import { fmtAddress, missingParts, myState } from '../lib/cs/address'
 import { csSettingsFromRows, BANK_PLACEHOLDER } from '../lib/cs/settings'
 import { topicStats } from '../lib/cs/stats'
 import { addWorkingHours, nextBatches } from '../lib/cs/time'
 import { overdueReason } from '../lib/cs/escalate'
-import { signState, verifyState } from '../lib/cs/gmail'
-import { CS_MAILBOX, SIGN_OFF } from '../lib/cs/types'
+import { GmailError, signState, verifyState, type GmailApi } from '../lib/cs/gmail'
+import { sendFailureKind, sendReply } from '../lib/cs/core'
+import { CS_MAILBOX, SIGN_OFF, type CsConversation, type CsMessage } from '../lib/cs/types'
 import { mytDow } from '../lib/orders/time'
-import { ADDRESS_FIELDS, changeFlexshipAddress, changedFields, matchZone, parseEditForm, type FlexshipEditClient } from '../lib/flexship/edit'
+import { ADDRESS_FIELDS, changeFlexshipAddress, changedFields, flexshipEditOrderId, matchZone, parseEditForm, type FlexshipEditClient } from '../lib/flexship/edit'
 
 let passed = 0
 const queue: [string, () => unknown][] = []
@@ -414,20 +415,48 @@ const EDIT_PAGE = `<html><body>
 const ZONES = JSON.stringify({ zone: [{ zone_id: 1971, name: 'W.P. Kuala Lumpur' }, { zone_id: 1978, name: 'Selangor' }, { zone_id: 1980, name: 'Pulau Pinang' }] })
 const NEW = { name: 'Amy Tan', phone: '0129998888', address: '12 Jalan Baru 3, Taman Indah', postcode: '47300', city: 'Petaling Jaya', state: 'Selangor' }
 
-function mockFlexship(opts: { zones?: string; infoShowsNew?: boolean } = {}) {
+function mockFlexship(opts: { zones?: string; infoShowsNew?: boolean; orderId?: string } = {}) {
   const submitted: [string, string][][] = []
+  const opened: string[] = []
   const client: FlexshipEditClient = {
     openPage: async (path) => {
-      if (path.includes('account/order/edit')) return { url: path, html: EDIT_PAGE }
+      opened.push(path)
+      if (path.includes('account/order/edit')) return { url: path, html: opts.orderId ? EDIT_PAGE.replace('name="order_id" value="555"', `name="order_id" value="${opts.orderId}"`) : EDIT_PAGE }
       if (path.includes('country_id=')) return { url: path, html: opts.zones ?? ZONES }
       if (path.includes('account/order/info')) return { url: path, html: opts.infoShowsNew === false || !submitted.length ? '<p>9 Jalan Lama 50000</p>' : `<p>${NEW.address} ${NEW.postcode} ${NEW.city}</p>` }
       throw new Error(`unexpected ${path}`)
     },
     submitForm: async (p, pairs) => { submitted.push(pairs); return { url: p, html: 'ok' } },
   }
-  return { client, submitted }
+  return { client, submitted, opened }
 }
 
+test('flexship edit: the edit page order_id is the digits after the last "-" of the DO id', () => {
+  // Checked on live Flexship: DO elg1-3388622 → account/order/edit&order_id=3388622.
+  assert.equal(flexshipEditOrderId('elg1-3388622'), '3388622')
+  // Real DO ids read by the order tracker (prod order_tracking_events, 2026-12-22; all 315 are elg1-<digits>).
+  for (const [doId, id] of [
+    ['elg1-3314678', '3314678'], ['elg1-3271142', '3271142'], ['elg1-3314354', '3314354'], ['elg1-3380307', '3380307'],
+    ['elg1-3387241', '3387241'], ['elg1-3343178', '3343178'], ['elg1-3326070', '3326070'], ['elg1-3365676', '3365676'],
+    ['elg1-3363293', '3363293'], ['elg1-3328712', '3328712'], ['elg1-3387111', '3387111'], ['elg1-3381793', '3381793'],
+  ]) assert.equal(flexshipEditOrderId(doId), id, doId)
+  // Test fixtures and edge cases.
+  assert.equal(flexshipEditOrderId('DO-90001'), '90001')
+  assert.equal(flexshipEditOrderId(' elg1-3388622 '), '3388622')
+  assert.equal(flexshipEditOrderId('3388622'), '3388622')
+  assert.equal(flexshipEditOrderId('#3388622'), '3388622')
+  assert.equal(flexshipEditOrderId('elg1-'), '')
+  assert.equal(flexshipEditOrderId('abc'), '')
+})
+test('flexship edit: elg1-3388622 opens order_id=3388622 (not 13388622) and saves', async () => {
+  const { client, submitted, opened } = mockFlexship({ orderId: '3388622' })
+  const r = await changeFlexshipAddress(client, 'elg1-3388622', NEW)
+  assert.equal(r.ok, true)
+  assert.ok(opened[0].includes('account/order/edit&order_id=3388622&'), opened[0])
+  assert.ok(!opened.some((p) => p.includes('13388622')))
+  assert.equal(submitted.length, 1)
+  assert.equal(submitted[0].find(([k]) => k === 'order_id')?.[1], '3388622')
+})
 test('flexship edit: parse the whole form (products, qty, status kept; checkbox off skipped)', () => {
   const p = parseEditForm(EDIT_PAGE)
   assert.ok(p.ok)
@@ -485,6 +514,107 @@ test('flexship edit: zone matching uses state aliases', () => {
   assert.equal(matchZone(z, 'Kuala Lumpur')?.id, '1')
   assert.equal(matchZone(z, 'Penang')?.id, '2')
   assert.equal(matchZone(z, 'Johor'), null)
+})
+
+// ── sendReply: never send twice ───────────────────────────────────────────────────────────
+function fakeSendGmail(opts: {
+  /** What each send attempt does: 'ok', 'timeout_sent' (delivered, then the request times out), 'timeout', 'e429', 'e500', 'e500_sent', 'e400'. */
+  attempts: string[]
+  /** Gmail replaces our Message-ID on the stored copy. */
+  replaceMessageId?: boolean
+  threadFails?: boolean
+}) {
+  const sends: string[] = []
+  const thread: GmailMessage[] = [{ id: 'm-in', threadId: 't1', labelIds: ['INBOX'], internalDate: '1', payload: { headers: [{ name: 'Message-ID', value: '<in@x>' }] } }]
+  const full = new Map<string, GmailMessage>()
+  let n = 0
+  const deliver = (raw: string) => {
+    const d = decodeRaw(raw)
+    const id = `sent-${++n}`
+    const mid = opts.replaceMessageId ? `<gmail-${n}@mail.gmail.com>` : d.headers['message-id']
+    const m: GmailMessage = { id, threadId: 't1', labelIds: ['SENT'], internalDate: String(Date.now()), payload: { mimeType: 'text/plain', headers: [{ name: 'Message-ID', value: mid }], body: { data: b64urlEncode(d.body) } } }
+    thread.push({ ...m, payload: { headers: m.payload!.headers } })
+    full.set(id, m)
+    return id
+  }
+  const gmail = {
+    async send(_t: string, raw: string) {
+      const a = opts.attempts[sends.length] ?? 'ok'
+      sends.push(raw)
+      if (a === 'ok') return { id: deliver(raw), threadId: 't1' }
+      if (a === 'timeout_sent') { deliver(raw); throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }) }
+      if (a === 'timeout') throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+      if (a === 'e500_sent') { deliver(raw); throw new GmailError(500, 'Gmail 500: Backend Error') }
+      if (a === 'e500') throw new GmailError(500, 'Gmail 500: Backend Error')
+      if (a === 'e429') throw new GmailError(429, 'Gmail 429: Rate limit')
+      throw new GmailError(400, 'Gmail 400: Invalid To header')
+    },
+    async getThread(id: string) {
+      if (opts.threadFails) throw new Error('Gmail 503')
+      return { id, messages: thread }
+    },
+    async getMessage(id: string) { const m = full.get(id); if (!m) throw new Error('no message'); return m },
+  } as unknown as GmailApi
+  return { gmail, sends }
+}
+const SEND_CONV = { gmail_thread_id: 't1', customer_email: 'buyer@example.com', subject: 'Sizes?' } as unknown as CsConversation
+const SEND_MSGS = [{ gmail_message_id: 'm-in', direction: 'in', rfc_message_id: '<in@x>' }] as unknown as CsMessage[]
+const SEND_BODY = 'Hi! Our socks fit EU 39–44.\n\n— Xocks Team'
+
+test('sendReply: first send "times out" but was sent → found by Message-ID, NO second send', async () => {
+  const f = fakeSendGmail({ attempts: ['timeout_sent'] })
+  const r = await sendReply(f.gmail, SEND_CONV, SEND_MSGS, SEND_BODY)
+  assert.equal(f.sends.length, 1)
+  assert.equal(r.id, 'sent-1')
+  assert.match(decodeRaw(f.sends[0]).headers['message-id'], /^<xcms-[0-9a-f-]{36}@[^>]+>$/)
+})
+test('sendReply: timed out and sent, Gmail replaced the Message-ID → found by body, NO second send', async () => {
+  const f = fakeSendGmail({ attempts: ['timeout_sent'], replaceMessageId: true })
+  const r = await sendReply(f.gmail, SEND_CONV, SEND_MSGS, SEND_BODY)
+  assert.equal(f.sends.length, 1)
+  assert.equal(r.id, 'sent-1')
+})
+test('sendReply: 5xx but the message was created → NO second send', async () => {
+  const f = fakeSendGmail({ attempts: ['e500_sent'] })
+  assert.equal((await sendReply(f.gmail, SEND_CONV, SEND_MSGS, SEND_BODY)).id, 'sent-1')
+  assert.equal(f.sends.length, 1)
+})
+test('sendReply: timed out and NOT in the thread → one retry, same Message-ID', async () => {
+  const f = fakeSendGmail({ attempts: ['timeout', 'ok'] })
+  const r = await sendReply(f.gmail, SEND_CONV, SEND_MSGS, SEND_BODY)
+  assert.equal(f.sends.length, 2)
+  assert.equal(r.id, 'sent-1')
+  assert.equal(decodeRaw(f.sends[0]).headers['message-id'], decodeRaw(f.sends[1]).headers['message-id'])
+})
+test('sendReply: 429 / 500 with nothing created → one retry; a second failure throws (no third send)', async () => {
+  const a = fakeSendGmail({ attempts: ['e429', 'ok'] })
+  await sendReply(a.gmail, SEND_CONV, SEND_MSGS, SEND_BODY)
+  assert.equal(a.sends.length, 2)
+  const b = fakeSendGmail({ attempts: ['e500', 'e500', 'ok'] })
+  await assert.rejects(sendReply(b.gmail, SEND_CONV, SEND_MSGS, SEND_BODY), /500/)
+  assert.equal(b.sends.length, 2)
+})
+test('sendReply: a clear refusal (400) is not retried', async () => {
+  const f = fakeSendGmail({ attempts: ['e400', 'ok'] })
+  await assert.rejects(sendReply(f.gmail, SEND_CONV, SEND_MSGS, SEND_BODY), /400/)
+  assert.equal(f.sends.length, 1)
+})
+test('sendReply: timed out and the thread cannot be read → not resent, says it may have been sent', async () => {
+  const f = fakeSendGmail({ attempts: ['timeout', 'ok'], threadFails: true })
+  await assert.rejects(sendReply(f.gmail, SEND_CONV, SEND_MSGS, SEND_BODY), /may have been sent/)
+  assert.equal(f.sends.length, 1)
+})
+test('sendReply: an older SENT message with the same text is not mistaken for this send', async () => {
+  const f = fakeSendGmail({ attempts: ['ok', 'timeout', 'ok'], replaceMessageId: true })
+  await sendReply(f.gmail, SEND_CONV, SEND_MSGS, SEND_BODY) // sent-1, now in the thread but known below
+  const known = [...SEND_MSGS, { gmail_message_id: 'sent-1', direction: 'out', rfc_message_id: null }] as unknown as CsMessage[]
+  const r = await sendReply(f.gmail, SEND_CONV, known, SEND_BODY)
+  assert.equal(f.sends.length, 3)
+  assert.equal(r.id, 'sent-2')
+  assert.equal(sendFailureKind(new Error('fetch failed')), 'check')
+  assert.equal(sendFailureKind(new GmailError(503, 'x')), 'check')
+  assert.equal(sendFailureKind(new GmailError(401, 'x')), 'retry')
+  assert.equal(sendFailureKind(new GmailError(403, 'x')), 'stop')
 })
 
 ;(async () => {

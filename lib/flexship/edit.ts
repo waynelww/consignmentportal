@@ -127,8 +127,18 @@ export type FlexshipEditResult =
   | { ok: true; old: Partial<FlexshipAddress> }
   | { ok: false; submitted: boolean; reason: string; old?: Partial<FlexshipAddress> }
 
+/**
+ * The edit page's order_id from a Delivery Order id: the digits after the last "-"
+ * ("elg1-3388622" → "3388622"; the "1" in "elg1" is not part of it). With no "-", the digits only.
+ */
+export function flexshipEditOrderId(doId: string): string {
+  const s = doId.trim()
+  const i = s.lastIndexOf('-')
+  return (i >= 0 ? s.slice(i + 1) : s).replace(/\D/g, '')
+}
+
 export async function changeFlexshipAddress(client: FlexshipEditClient, doId: string, a: FlexshipAddress): Promise<FlexshipEditResult> {
-  const id = doId.replace(/\D/g, '')
+  const id = flexshipEditOrderId(doId)
   if (!id) return { ok: false, submitted: false, reason: 'no numeric Delivery Order id' }
   const page = await client.openPage(`/index.php?route=account/order/edit&order_id=${id}&transaction_type=0`)
   const parsed = parseEditForm(page.html)

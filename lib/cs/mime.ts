@@ -156,9 +156,10 @@ export function replySubject(subject: string): string {
 }
 
 /** A reply in the customer's thread (In-Reply-To / References), from info@xocks.co. base64url. */
-export function buildReplyRaw(p: { from: string; to: string; subject: string; inReplyTo: string | null; references: string | null; body: string }): string {
+export function buildReplyRaw(p: { from: string; to: string; subject: string; inReplyTo: string | null; references: string | null; body: string; messageId?: string | null }): string {
   const refs = [p.references, p.inReplyTo].filter(Boolean).join(' ').trim()
   const lines = [
+    ...(p.messageId ? [`Message-ID: ${p.messageId}`] : []),
     `From: Xocks <${p.from}>`,
     `To: ${p.to}`,
     `Subject: ${encodeHeader(replySubject(p.subject))}`,

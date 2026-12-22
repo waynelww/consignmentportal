@@ -1,12 +1,13 @@
 // Shared plumbing for the customer service pipeline: deps, events, labels, loading a
 // conversation, and putting a reply into Gmail (draft or send).
+import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Targets } from '@/lib/orders/types'
 import type { CsAi } from './ai'
 import type { AddressDeps } from './address'
 import { ensureLabels, setThreadLabel, type GmailApi, GmailError } from './gmail'
 import type { ShopifyOrdersByEmail } from './link'
-import { buildReplyRaw } from './mime'
+import { buildReplyRaw, parseGmailMessage } from './mime'
 import { CS_MAILBOX, type CsConversation, type CsDraft, type CsLabelKey, type CsMessage, type CsSettings, type CsSop } from './types'
 
 export interface CsDeps {
@@ -77,7 +78,7 @@ export function currentDraft(drafts: CsDraft[]): CsDraft | null {
   return live.length ? live[live.length - 1] : null
 }
 
-function replyRaw(conv: CsConversation, messages: CsMessage[], body: string): string {
+function replyRaw(conv: CsConversation, messages: CsMessage[], body: string, messageId: string | null = null): string {
   const lastIn = [...messages].reverse().find((m) => m.direction === 'in' && m.rfc_message_id)
   const refs = messages.map((m) => m.rfc_message_id).filter(Boolean).slice(-10).join(' ')
   return buildReplyRaw({
@@ -87,6 +88,7 @@ function replyRaw(conv: CsConversation, messages: CsMessage[], body: string): st
     inReplyTo: lastIn?.rfc_message_id ?? null,
     references: refs || null,
     body,
+    messageId,
   })
 }
 
@@ -104,12 +106,67 @@ export async function putGmailDraft(gmail: GmailApi, conv: CsConversation, messa
   return (await gmail.createDraft(conv.gmail_thread_id, raw)).id
 }
 
-/** Send a reply in the thread (auto mode only). One retry. Returns the sent message id. */
-export async function sendReply(gmail: GmailApi, conv: CsConversation, messages: CsMessage[], body: string): Promise<{ id: string }> {
-  const raw = replyRaw(conv, messages, body)
+/**
+ * How a failed send attempt is handled:
+ *  - 'retry': Gmail clearly refused the request, so nothing was sent (401 token, 429 rate limit).
+ *  - 'check': unclear (timeout, network error, 5xx): the message may have been sent. Look in the thread first.
+ *  - 'stop':  any other refusal (400/403/404…): sending the same request again won't help.
+ */
+export function sendFailureKind(e: unknown): 'retry' | 'check' | 'stop' {
+  if (e instanceof GmailError) {
+    if (e.status === 401 || e.status === 429) return 'retry'
+    if (e.status >= 500) return 'check'
+    return 'stop'
+  }
+  return 'check'
+}
+
+const normBody = (t: string) => t.replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').trim()
+
+/**
+ * Was our reply sent after all? A SENT message in the thread that XCMS doesn't know yet, with our
+ * Message-ID, or (if Gmail replaced the Message-ID) our exact body and sent after `since`.
+ */
+export async function findOurSent(gmail: GmailApi, threadId: string, known: Set<string>, messageId: string, body: string, since: number): Promise<{ id: string } | null> {
+  const t = await gmail.getThread(threadId)
+  const fresh = (t.messages ?? []).filter((m) => !known.has(m.id) && (m.labelIds ?? []).includes('SENT'))
+  for (const m of fresh) {
+    const mid = (m.payload?.headers ?? []).find((h) => h.name.toLowerCase() === 'message-id')?.value?.trim()
+    if (mid && mid === messageId) return { id: m.id }
+  }
+  const want = normBody(body)
+  for (const m of fresh) {
+    if (m.internalDate && Number(m.internalDate) < since - 120_000) continue
+    const p = parseGmailMessage(await gmail.getMessage(m.id))
+    if (normBody(p.body) === want) return { id: m.id }
+  }
+  return null
+}
+
+/**
+ * Send a reply in the thread (auto mode only). Returns the sent message id.
+ * Never sends twice: a clear refusal (401/429) is retried once; an unclear failure (timeout, network,
+ * 5xx) first looks in the thread for our message (Message-ID, else the same body) and counts it as sent
+ * if found, else retries once. If the thread can't be read, it stops (it can't tell if it was sent).
+ */
+export async function sendReply(gmail: GmailApi, conv: CsConversation, messages: CsMessage[], body: string, now: () => number = Date.now): Promise<{ id: string }> {
+  const messageId = `<xcms-${randomUUID()}@${CS_MAILBOX.split('@')[1] ?? 'xcms.local'}>`
+  const raw = replyRaw(conv, messages, body, messageId)
+  const since = now()
   try {
     return await gmail.send(conv.gmail_thread_id, raw)
-  } catch {
+  } catch (e) {
+    const kind = sendFailureKind(e)
+    if (kind === 'stop') throw e
+    if (kind === 'check') {
+      let found: { id: string } | null
+      try {
+        found = await findOurSent(gmail, conv.gmail_thread_id, new Set(messages.map((m) => m.gmail_message_id)), messageId, body, since)
+      } catch (checkErr) {
+        throw new Error(`send failed (${(e as Error).message.slice(0, 80)}) and the thread could not be checked (${(checkErr as Error).message.slice(0, 80)}): not resent, it may have been sent — check Gmail`)
+      }
+      if (found) return found
+    }
     return await gmail.send(conv.gmail_thread_id, raw)
   }
 }

@@ -53,6 +53,8 @@ interface FakeGmail extends GmailApi {
   sent: { threadId: string; raw: string }[]
   threadLabels: Map<string, Set<string>>
   failSend: number
+  /** Send attempts that are delivered but whose request then times out. */
+  timeoutAfterSend: number
   calls: string[]
   deliver(m: { from: string; threadId: string; subject: string; body: string; at: string; labels?: string[]; headers?: Record<string, string> }): string
 }
@@ -60,12 +62,13 @@ function fakeGmail(): FakeGmail {
   let seq = 0
   const labels: { id: string; name: string }[] = [{ id: 'INBOX', name: 'INBOX' }]
   const g: FakeGmail = {
-    msgs: new Map(), historyAdds: [], historyId: 1000, expired: false, drafts: new Map(), sent: [], threadLabels: new Map(), failSend: 0, calls: [],
+    msgs: new Map(), historyAdds: [], historyId: 1000, expired: false, drafts: new Map(), sent: [], threadLabels: new Map(), failSend: 0, timeoutAfterSend: 0, calls: [],
     deliver(m) {
       const id = `m${++seq}`
       const headers = [
         { name: 'From', value: m.from }, { name: 'To', value: CS_MAILBOX }, { name: 'Subject', value: m.subject },
-        { name: 'Date', value: new Date(m.at).toUTCString() }, { name: 'Message-ID', value: `<${id}@mail.example.test>` },
+        { name: 'Date', value: new Date(m.at).toUTCString() },
+        ...(m.headers?.['Message-ID'] ? [] : [{ name: 'Message-ID', value: `<${id}@mail.example.test>` }]),
         ...Object.entries(m.headers ?? {}).map(([name, value]) => ({ name, value })),
       ]
       g.msgs.set(id, {
@@ -108,7 +111,15 @@ function fakeGmail(): FakeGmail {
     async deleteDraft(id) { g.drafts.delete(id) },
     async send(threadId, raw) {
       if (g.failSend > 0) { g.failSend--; throw new Error('Gmail 500') }
-      g.sent.push({ threadId, raw }); return { id: `s${++seq}`, threadId }
+      g.sent.push({ threadId, raw })
+      if (g.timeoutAfterSend > 0) {
+        // Gmail sent it (it is in the thread with SENT), but our request timed out.
+        g.timeoutAfterSend--
+        const d = decodeRaw(raw)
+        g.deliver({ from: `Xocks <${CS_MAILBOX}>`, threadId, subject: d.headers.subject ?? '', body: d.body, at: new Date().toISOString(), labels: ['SENT'], headers: { 'Message-ID': d.headers['message-id'] } })
+        throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+      }
+      return { id: `s${++seq}`, threadId }
     },
   }
   return g
@@ -613,6 +624,27 @@ async function main() {
     assert.ok((await events(c.id)).some((e) => e.kind === 'auto_send_failed'))
     assert.equal(d.emails.length, 1)
     assert.ok(!/@/.test(d.emails[0].subject), 'the alert subject holds no email address')
+  })
+  await step('auto: first send "times out" but was sent → no second send, counted as sent', async () => {
+    g.timeoutAfterSend = 1
+    g.deliver({ from: 'Quin <quin@example.test>', threadId: 't-timeout', subject: 'Size?', body: 'Size L?', at: at(0) })
+    const before = g.sent.length
+    await pollInbox(await deps(g, ai, { settings: settings({ sendMode: 'send' }) }))
+    g.timeoutAfterSend = 0
+    assert.equal(g.sent.length, before + 1, 'exactly one send')
+    const c = await convByThread('t-timeout')
+    assert.equal(c.status, 'replied')
+    const ev = await events(c.id)
+    assert.ok(ev.some((e) => e.kind === 'auto_sent'))
+    assert.ok(!ev.some((e) => e.kind === 'auto_send_failed'))
+    const L = (await loadConversation(db, c.id))!
+    const sentMsg = [...g.msgs.values()].find((m) => m.threadId === 't-timeout' && m.labelIds?.includes('SENT'))!
+    assert.equal(L.messages.filter((m) => m.direction === 'out').length, 1, 'one outgoing message stored')
+    assert.equal(L.messages.find((m) => m.direction === 'out')!.gmail_message_id, sentMsg.id)
+    // The next poll sees the sent message in history: still one outgoing message, no new reply.
+    await pollInbox(await deps(g, ai, { settings: settings({ sendMode: 'send' }) }))
+    assert.equal(g.sent.length, before + 1)
+    assert.equal(((await loadConversation(db, c.id))!).messages.filter((m) => m.direction === 'out').length, 1)
   })
   await step('auto: topic on auto that needs a person → an automatic HOLDING reply, stays Needs person', async () => {
     ai.cls = { asks_for_human: true }
