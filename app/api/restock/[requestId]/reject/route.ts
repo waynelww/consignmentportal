@@ -54,7 +54,7 @@ export async function PATCH(
     return Response.json({ error: `Cannot reject request with status: ${restockRequest.status}` }, { status: 400 })
   }
 
-  const { error: updateErr } = await supabase
+  const { data: rejectedRows, error: updateErr } = await supabase
     .from('restock_requests')
     .update({
       status: 'rejected',
@@ -62,9 +62,13 @@ export async function PATCH(
       updated_at: new Date().toISOString(),
     })
     .eq('id', requestId)
+    .select('id')
 
   if (updateErr) {
     return Response.json({ error: 'Failed to reject request', details: updateErr.message }, { status: 500 })
+  }
+  if (!rejectedRows || rejectedRows.length === 0) {
+    return Response.json({ error: 'Restock request not updated' }, { status: 500 })
   }
 
   await supabase.from('notifications').insert({

@@ -197,7 +197,8 @@ export async function POST(request: NextRequest) {
 
   if (authErr || !authUser.user) {
     // Rollback store
-    await supabase.from('stores').delete().eq('id', newStore.id)
+    const { data: rolledBack } = await supabase.from('stores').delete().eq('id', newStore.id).select('id')
+    if (!rolledBack || rolledBack.length === 0) console.error('[stores/create] rollback did not delete store', newStore.id)
     return Response.json({ error: 'Failed to create auth user', details: authErr?.message }, { status: 500 })
   }
 

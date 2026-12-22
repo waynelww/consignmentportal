@@ -2,11 +2,7 @@ import { type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
-
-function calcCommission(totalAmount: number, commissionRate: number) {
-  const commission = Number((totalAmount * commissionRate / 100).toFixed(2))
-  return { commission_amount: commission, xocks_revenue: Number((totalAmount - commission).toFixed(2)) }
-}
+import { editSaleQuantity, SALE_FOR_EDIT_COLUMNS, type SaleForEdit } from '@/lib/sales/edit-sale'
 
 const EditSaleSchema = z.object({
   quantity: z.number().int().positive(),
@@ -43,10 +39,12 @@ export async function PATCH(
 
   const { quantity: newQuantity } = parsed.data
 
-  // Fetch the existing sale
-  const { data: sale, error: saleErr } = await supabase
+  // Every read/write below uses the admin client: `sales` has no UPDATE policy for store_owner, so
+  // the user client silently changed 0 rows. Access is decided by the checks right after this read.
+  const adminClient = createAdminClient()
+  const { data: sale, error: saleErr } = await adminClient
     .from('sales')
-    .select('id, store_id, product_id, quantity, unit_price')
+    .select(SALE_FOR_EDIT_COLUMNS)
     .eq('id', saleId)
     .single()
 
@@ -62,92 +60,8 @@ export async function PATCH(
     return Response.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const adminClient = createAdminClient()
-
-  // Fetch store commission rate
-  const { data: store, error: storeErr } = await adminClient
-    .from('stores')
-    .select('commission_rate')
-    .eq('id', sale.store_id)
-    .single()
-
-  if (storeErr || !store) {
-    return Response.json({ error: 'Store not found' }, { status: 404 })
-  }
-
-  // Fetch current inventory
-  const { data: inv, error: invErr } = await supabase
-    .from('store_inventory')
-    .select('id, quantity_on_hand')
-    .eq('store_id', sale.store_id)
-    .eq('product_id', sale.product_id)
-    .single()
-
-  if (invErr || !inv) {
-    return Response.json({ error: 'Inventory not found' }, { status: 404 })
-  }
-
-  const oldQuantity = sale.quantity
-  const delta = newQuantity - oldQuantity // positive = more sold, negative = returned
-
-  // If selling more, check stock availability
-  if (delta > 0 && inv.quantity_on_hand < delta) {
-    return Response.json({
-      error: 'Insufficient stock for quantity increase',
-      available: inv.quantity_on_hand,
-      delta,
-    }, { status: 400 })
-  }
-
-  // Recalculate totals
-  const total_amount = Number((newQuantity * sale.unit_price).toFixed(2))
-  const { commission_amount, xocks_revenue } = calcCommission(total_amount, store.commission_rate)
-
-  // UPDATE sale record
-  const { error: updateSaleErr } = await supabase
-    .from('sales')
-    .update({ quantity: newQuantity, total_amount, commission_amount, xocks_revenue })
-    .eq('id', saleId)
-
-  if (updateSaleErr) {
-    return Response.json({ error: 'Failed to update sale', details: updateSaleErr.message }, { status: 500 })
-  }
-
-  const new_quantity_on_hand = inv.quantity_on_hand - delta
-
-  // UPDATE inventory via adminClient
-  const { error: updateInvErr } = await adminClient
-    .from('store_inventory')
-    .update({ quantity_on_hand: new_quantity_on_hand, updated_at: new Date().toISOString() })
-    .eq('id', inv.id)
-
-  if (updateInvErr) {
-    return Response.json({ error: 'Failed to update inventory', details: updateInvErr.message }, { status: 500 })
-  }
-
-  // Log stock adjustment movement
-  // delta > 0 = more stock taken (adjustment_remove); delta < 0 = stock returned (adjustment_add)
-  if (delta !== 0) {
-    await adminClient.from('stock_movements').insert({
-      store_id: sale.store_id,
-      product_id: sale.product_id,
-      movement_type: delta > 0 ? 'adjustment_remove' : 'adjustment_add',
-      quantity: -delta, // negative in stock terms for remove, positive for add
-      reference_id: saleId,
-      notes: `Edit sale ${saleId}: qty ${oldQuantity} → ${newQuantity}`,
-      created_by: user.id,
-    })
-  }
-
-  return Response.json({
-    success: true,
-    sale_id: saleId,
-    old_quantity: oldQuantity,
-    new_quantity: newQuantity,
-    total_amount,
-    commission_amount,
-    new_stock: new_quantity_on_hand,
-  })
+  const result = await editSaleQuantity(adminClient, sale as SaleForEdit, newQuantity, user.id)
+  return Response.json(result.body, { status: result.status })
 }
 
 // DELETE — remove a sale entirely and return its stock to inventory

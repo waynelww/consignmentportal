@@ -56,7 +56,7 @@ export async function PATCH(
 
   const ref = parsed.data.payment_reference?.trim() || null
 
-  const { error: updateErr } = await supabase
+  const { data: paidRows, error: updateErr } = await supabase
     .from('commission_periods')
     .update({
       status: 'paid',
@@ -66,9 +66,13 @@ export async function PATCH(
       approved_at: new Date().toISOString(),
     })
     .eq('id', periodId)
+    .select('id')
 
   if (updateErr) {
     return Response.json({ error: 'Failed to mark commission as paid', details: updateErr.message }, { status: 500 })
+  }
+  if (!paidRows || paidRows.length === 0) {
+    return Response.json({ error: 'Commission period not updated' }, { status: 500 })
   }
 
   const xocksAmt = Number(period.xocks_revenue).toFixed(2)
