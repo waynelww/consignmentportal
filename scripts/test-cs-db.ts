@@ -1,0 +1,756 @@
+// Customer service (email) against the LOCAL test database (scripts/e2e/order-tracker/local-stack.sh).
+// A fake in-memory Gmail, a fake AI and a fake Shopify/Flexship: nothing leaves this machine.
+// Refuses to run unless NEXT_PUBLIC_SUPABASE_URL is 127.0.0.1 / localhost.
+//
+// Run:
+//   scripts/e2e/order-tracker/local-stack.sh start
+//   scripts/e2e/order-tracker/local-stack.sh sql -f supabase/migrations/20261225_cs_email.sql   (LOCAL only)
+//   scripts/mobile/with-local-env.sh npx tsx scripts/test-cs-db.ts
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { createClient } from '@supabase/supabase-js'
+import type { CsAi, ClassifyResult, DraftResult } from '../lib/cs/ai'
+import { runAction } from '../lib/cs/actions'
+import { runAddressChange, type AddressDeps, type ShopifyOrderLive } from '../lib/cs/address'
+import { loadConversation, type CsDeps } from '../lib/cs/core'
+import { connectGmail, gmailStatus, GmailScopeMissing, GmailWrongAccount, GMAIL_SECRET_KEYS, HistoryExpired, httpGmail, type GmailApi, type GmailHistory } from '../lib/cs/gmail'
+import { b64urlEncode, decodeRaw, type GmailMessage } from '../lib/cs/mime'
+import { BACKFILL_QUERY, pollInbox } from '../lib/cs/poll'
+import { csSettingsFromRows } from '../lib/cs/settings'
+import { CS_LABELS, CS_MAILBOX, SIGN_OFF, type CsConversation, type CsSettings, type NewAddress } from '../lib/cs/types'
+import type { FlexshipEditClient } from '../lib/flexship/edit'
+import type { FlexshipReader } from '../lib/flexship/client'
+import { loadTargets } from '../lib/orders/targets'
+
+const URL_ = process.env.NEXT_PUBLIC_SUPABASE_URL ?? ''
+if (!/^http:\/\/(127\.0\.0\.1|localhost):/.test(URL_)) {
+  console.error('Refusing: NEXT_PUBLIC_SUPABASE_URL is not a local address. This test only runs on the local test stack.')
+  process.exit(1)
+}
+process.env.CRON_SECRET ??= 'local-test-only-cron-secret'
+const db = createClient(URL_, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false } })
+const anon = createClient(URL_, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, { auth: { persistSession: false } })
+
+let passed = 0
+async function step(name: string, fn: () => Promise<void>) {
+  try { await fn(); passed++; console.log(`PASS ${name}`) } catch (e) { console.error(`FAIL ${name}`); throw e }
+}
+
+const NOW = new Date('2026-12-22T02:00:00Z') // Tue 10:00 MYT
+const END = `I'll always be here until this issue is solved.\n\n${SIGN_OFF}`
+const SIZES_BODY = `Hi there! Thanks for writing to us 😊\n\nOur socks come in sizes S, M and L, and M fits most feet.\n\n${END}`
+const ASK_ORDER_BODY = `Hi there! Thanks for writing to us 😊\n\nCould you share your order number so we can check it for you?\n\n${END}`
+const HOLD_BODY = `Hi there! Thanks for your patience 🙏\n\nA teammate is checking this for you now and will update you soon.\n\n${END}`
+
+// ── Fake Gmail ──────────────────────────────────────────────────────────────────────────────
+interface FakeGmail extends GmailApi {
+  msgs: Map<string, GmailMessage>
+  historyAdds: { id: string; threadId: string }[]
+  historyId: number
+  expired: boolean
+  drafts: Map<string, { threadId: string; raw: string }>
+  sent: { threadId: string; raw: string }[]
+  threadLabels: Map<string, Set<string>>
+  failSend: number
+  /** Send attempts that are delivered but whose request then times out. */
+  timeoutAfterSend: number
+  calls: string[]
+  deliver(m: { from: string; threadId: string; subject: string; body: string; at: string; labels?: string[]; headers?: Record<string, string> }): string
+}
+function fakeGmail(): FakeGmail {
+  let seq = 0
+  const labels: { id: string; name: string }[] = [{ id: 'INBOX', name: 'INBOX' }]
+  const g: FakeGmail = {
+    msgs: new Map(), historyAdds: [], historyId: 1000, expired: false, drafts: new Map(), sent: [], threadLabels: new Map(), failSend: 0, timeoutAfterSend: 0, calls: [],
+    deliver(m) {
+      const id = `m${++seq}`
+      const headers = [
+        { name: 'From', value: m.from }, { name: 'To', value: CS_MAILBOX }, { name: 'Subject', value: m.subject },
+        { name: 'Date', value: new Date(m.at).toUTCString() },
+        ...(m.headers?.['Message-ID'] ? [] : [{ name: 'Message-ID', value: `<${id}@mail.example.test>` }]),
+        ...Object.entries(m.headers ?? {}).map(([name, value]) => ({ name, value })),
+      ]
+      g.msgs.set(id, {
+        id, threadId: m.threadId, labelIds: m.labels ?? ['INBOX', 'UNREAD'], internalDate: String(new Date(m.at).getTime()),
+        payload: { mimeType: 'text/plain', headers, body: { data: b64urlEncode(m.body) } },
+      })
+      g.historyAdds.push({ id, threadId: m.threadId })
+      g.historyId += 1
+      return id
+    },
+    async profile() { g.calls.push('profile'); return { emailAddress: CS_MAILBOX, historyId: String(g.historyId) } },
+    async listMessages(q) {
+      g.calls.push(`list:${q}`)
+      return { messages: [...g.msgs.values()].map((m) => ({ id: m.id, threadId: m.threadId })) }
+    },
+    async history(start): Promise<GmailHistory> {
+      g.calls.push(`history:${start}`)
+      if (g.expired) throw new HistoryExpired()
+      const from = Number(start) - 1000
+      const adds = g.historyAdds.slice(Math.max(0, from))
+      return { history: adds.map((a) => ({ messagesAdded: [{ message: a }] })), historyId: String(g.historyId) }
+    },
+    async getMessage(id) { const m = g.msgs.get(id); if (!m) throw new Error('no message'); return m },
+    async getThread(id) { return { id, messages: [...g.msgs.values()].filter((m) => m.threadId === id) } },
+    async listLabels() { return labels },
+    async createLabel(name) { const l = { id: `Label_${labels.length}`, name }; labels.push(l); return l },
+    async modifyThread(threadId, add, remove) {
+      for (const l of [...add, ...remove]) assert.ok(!/^(INBOX|UNREAD|TRASH|SPAM|SENT|DRAFT)$/.test(l), `touched a system label ${l}`)
+      const s = g.threadLabels.get(threadId) ?? new Set<string>()
+      for (const r of remove) s.delete(r)
+      for (const a of add) s.add(a)
+      g.threadLabels.set(threadId, s)
+    },
+    async createDraft(threadId, raw) { const id = `d${++seq}`; g.drafts.set(id, { threadId, raw }); g.calls.push(`createDraft:${threadId}`); return { id } },
+    async updateDraft(draftId, threadId, raw) {
+      if (!g.drafts.has(draftId)) throw new Error('draft gone')
+      g.drafts.set(draftId, { threadId, raw }); g.calls.push(`updateDraft:${draftId}`); return { id: draftId }
+    },
+    async getDraft(id) { return g.drafts.has(id) ? { id } : null },
+    async deleteDraft(id) { g.drafts.delete(id) },
+    async send(threadId, raw) {
+      if (g.failSend > 0) { g.failSend--; throw new Error('Gmail 500') }
+      g.sent.push({ threadId, raw })
+      if (g.timeoutAfterSend > 0) {
+        // Gmail sent it (it is in the thread with SENT), but our request timed out.
+        g.timeoutAfterSend--
+        const d = decodeRaw(raw)
+        g.deliver({ from: `Xocks <${CS_MAILBOX}>`, threadId, subject: d.headers.subject ?? '', body: d.body, at: new Date().toISOString(), labels: ['SENT'], headers: { 'Message-ID': d.headers['message-id'] } })
+        throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+      }
+      return { id: `s${++seq}`, threadId }
+    },
+  }
+  return g
+}
+
+// ── Fake AI ─────────────────────────────────────────────────────────────────────────────────
+interface FakeAi extends CsAi { cls: Partial<ClassifyResult>; body: string; extra: Partial<DraftResult>; fail: number; prompts: string[] }
+function fakeAi(): FakeAi {
+  const ai: FakeAi = {
+    cls: {}, body: SIZES_BODY, extra: {}, fail: 0, prompts: [],
+    async classify() {
+      if (ai.fail > 0) { ai.fail--; throw new Error('AI is down') }
+      return { topic: 'sizes', language: 'en', is_angry: false, asks_for_human: false, confidence: 'high', order_numbers: [], summary: 'Asks about sizes', ...ai.cls }
+    },
+    async draft(prompt) {
+      ai.prompts.push(prompt)
+      const holding = prompt.includes("TASK: A person must handle this")
+      return { body: holding ? HOLD_BODY : ai.body, facts: [], actions: [], promised_update_at: null, needs_person: false, needs_person_reason: null, address: null, missing_address_fields: [], ...ai.extra }
+    },
+    async check() { return { ok: true, reasons: [] } },
+  }
+  return ai
+}
+
+let settingsRows: { key: string; value: string }[] = []
+const settings = (over: Partial<CsSettings> = {}): CsSettings => ({ ...csSettingsFromRows(settingsRows), ...over })
+
+async function deps(g: GmailApi | null, ai: FakeAi, over: Partial<CsDeps> = {}): Promise<CsDeps & { emails: { to: string[]; subject: string }[] }> {
+  const emails: { to: string[]; subject: string }[] = []
+  return {
+    db, ai, gmail: g, now: NOW, settings: settings(), targets: await loadTargets(db), shopifyByEmail: null, address: null,
+    sendEmail: async (p) => { emails.push({ to: p.to, subject: p.subject }); return { ok: true } },
+    emails, ...over,
+  }
+}
+
+async function reset() {
+  await db.from('cs_events').delete().neq('kind', '__none__')
+  await db.from('cs_drafts').delete().neq('kind', '__none__')
+  await db.from('cs_messages').delete().neq('direction', '__none__')
+  await db.from('cs_conversations').delete().neq('status', '__none__')
+  await db.from('hr_secrets').delete().in('key', Object.values(GMAIL_SECRET_KEYS))
+  await db.from('notifications').delete().in('reference_type', ['cs_conversation', 'cs_settings'])
+  await db.from('order_tracking').delete().like('order_name', '#913%')
+  await db.from('cs_sops').update({ auto_send: false }).neq('key', '__none__')
+}
+const convByThread = async (t: string) => (await db.from('cs_conversations').select('*').eq('gmail_thread_id', t).single()).data as CsConversation
+const events = async (convId: string | null, kind?: string) => {
+  let q = db.from('cs_events').select('kind, body, actor').order('at', { ascending: true })
+  q = convId ? q.eq('conversation_id', convId) : q.is('conversation_id', null)
+  if (kind) q = q.eq('kind', kind)
+  return (await q).data ?? []
+}
+const at = (minAgo: number) => new Date(NOW.getTime() - minAgo * 60_000).toISOString()
+
+async function main() {
+  settingsRows = ((await db.from('settings').select('key, value').like('key', 'cs_%')).data ?? []) as typeof settingsRows
+  await reset()
+
+  // ── Poll ─────────────────────────────────────────────────────────────────────────────────
+  const g = fakeGmail()
+  const ai = fakeAi()
+  g.deliver({ from: 'Amy Tan <amy@example.test>', threadId: 't-sizes', subject: 'Which size?', body: 'Hi, which size fits a UK 8 foot?', at: at(60) })
+  g.deliver({ from: 'Shopify <mailer@shopify.com>', threadId: 't-shopify', subject: 'Order #9999 placed', body: 'You have a new order', at: at(50) })
+  g.deliver({ from: 'Ben <ben@example.test>', threadId: 't-job', subject: 'Job application: designer', body: 'Please find my resume attached for the vacancy', at: at(40) })
+  g.deliver({ from: 'News <news@brand.example.test>', threadId: 't-bulk', subject: 'Big sale', body: 'Sale now', at: at(30), headers: { 'List-Unsubscribe': '<mailto:x@example.test>' } })
+  g.deliver({ from: 'Wayne <draft@example.test>', threadId: 't-draft', subject: 'test draft', body: 'a draft', at: at(20), labels: ['DRAFT'] })
+
+  await step('poll: first run backfills 7 days and saves the history id', async () => {
+    const d = await deps(g, ai)
+    const s = await pollInbox(d, { actor: 'test' })
+    assert.equal(s.ok, true, s.stopped)
+    assert.equal(s.mode, 'backfill')
+    assert.ok(g.calls.includes(`list:${BACKFILL_QUERY}`))
+    assert.ok(BACKFILL_QUERY.includes('newer_than:7d'))
+    assert.equal(s.fetched, 4, 'the DRAFT message is skipped')
+    assert.equal(s.newConversations, 4)
+    const hid = (await db.from('hr_secrets').select('value').eq('key', GMAIL_SECRET_KEYS.historyId).single()).data!.value
+    assert.equal(hid, String(g.historyId))
+  })
+
+  await step('poll: Not-CS filter keeps Shopify / job application / bulk mail as Not CS (with the reason)', async () => {
+    for (const t of ['t-shopify', 't-job', 't-bulk']) {
+      const c = await convByThread(t)
+      assert.equal(c.status, 'not_cs', t)
+      assert.ok(c.not_cs_reason, t)
+    }
+    assert.equal((await convByThread('t-bulk')).sender_kind, 'bulk')
+    assert.equal((await db.from('cs_conversations').select('id').eq('gmail_thread_id', 't-draft')).data!.length, 0, 'drafts in the mailbox are never read in')
+  })
+
+  await step('poll: a CS email is drafted (checker passed) → Ready, labelled XCMS/Draft ready', async () => {
+    const c = await convByThread('t-sizes')
+    assert.equal(c.status, 'draft_ready', c.needs_reason ?? '')
+    assert.equal(c.topic, 'sizes')
+    const L = (await loadConversation(db, c.id))!
+    assert.equal(L.drafts.length, 1)
+    assert.equal(L.drafts[0].status, 'ready')
+    assert.equal(L.drafts[0].checker_ok, true)
+    const names = (await g.listLabels()).filter((l) => (g.threadLabels.get('t-sizes') ?? new Set()).has(l.id)).map((l) => l.name)
+    assert.deepEqual(names, [CS_LABELS.draftReady])
+    assert.equal(g.drafts.size, 0, 'testing mode: nothing goes to Gmail until Approve')
+    assert.equal(g.sent.length, 0)
+  })
+
+  await step('poll: idempotent (same messages again → nothing new, no extra draft)', async () => {
+    await db.from('hr_secrets').delete().eq('key', GMAIL_SECRET_KEYS.historyId) // force a second backfill of the same mail
+    const s = await pollInbox(await deps(g, ai), { actor: 'test' })
+    assert.equal(s.fetched, 0)
+    assert.equal(s.newConversations, 0)
+    assert.equal((await db.from('cs_messages').select('id')).data!.length, 4)
+    const c = await convByThread('t-sizes')
+    assert.equal((await loadConversation(db, c.id))!.drafts.length, 1)
+  })
+
+  await step('poll: resumes from the history id; a new message in the thread re-drafts', async () => {
+    g.calls.length = 0
+    const saved = (await db.from('hr_secrets').select('value').eq('key', GMAIL_SECRET_KEYS.historyId).single()).data!.value
+    g.deliver({ from: 'Amy Tan <amy@example.test>', threadId: 't-sizes', subject: 'Re: Which size?', body: 'Also, do you have kids sizes?', at: at(10) })
+    const s = await pollInbox(await deps(g, ai), { actor: 'test' })
+    assert.equal(s.mode, 'history')
+    assert.ok(g.calls.includes(`history:${saved}`))
+    assert.equal(s.fetched, 1)
+    const c = await convByThread('t-sizes')
+    const L = (await loadConversation(db, c.id))!
+    assert.equal(L.messages.length, 2, 'one thread = one conversation')
+    assert.deepEqual(L.drafts.map((d) => d.status), ['superseded', 'ready'])
+  })
+
+  await step('poll: a too-old history id falls back to a 7-day backfill (dedupe keeps it safe)', async () => {
+    g.expired = true
+    g.calls.length = 0
+    const s = await pollInbox(await deps(g, ai), { actor: 'test' })
+    g.expired = false
+    assert.equal(s.ok, true)
+    assert.equal(s.mode, 'backfill')
+    assert.ok(g.calls.includes(`list:${BACKFILL_QUERY}`))
+    assert.equal(s.fetched, 0)
+  })
+
+  await step('poll: switched off (cs_enabled false) → nothing read', async () => {
+    const s = await pollInbox(await deps(g, ai, { settings: settings({ enabled: false }) }))
+    assert.match(s.stopped ?? '', /switched off/)
+  })
+
+  // ── Not CS → back ──
+  await step('Not CS → Move back drafts it; Not CS again labels it', async () => {
+    const c = await convByThread('t-job')
+    const d = await deps(g, ai)
+    const r = await runAction(d, c.id, { action: 'back_to_cs' }, 'tester')
+    assert.equal(r.ok, true, r.message)
+    assert.equal((await convByThread('t-job')).status, 'draft_ready')
+    const r2 = await runAction(d, c.id, { action: 'not_cs' }, 'tester')
+    assert.equal(r2.ok, true)
+    assert.equal((await convByThread('t-job')).status, 'not_cs')
+    assert.ok((await events(c.id)).some((e) => e.kind === 'back_to_cs' && e.actor === 'tester'))
+  })
+
+  // ── Approve → Gmail draft; reply seen ──
+  await step('Approve → a Gmail draft in the thread (from the CS mailbox), status approved_draft_in_gmail', async () => {
+    const c = await convByThread('t-sizes')
+    const r = await runAction(await deps(g, ai), c.id, { action: 'approve' }, 'tester')
+    assert.equal(r.ok, true, r.message)
+    assert.ok(r.gmailLink?.includes('t-sizes'))
+    assert.equal(g.drafts.size, 1)
+    const [dr] = [...g.drafts.values()]
+    assert.equal(dr.threadId, 't-sizes')
+    const raw = decodeRaw(dr.raw)
+    assert.ok(raw.headers.from?.includes(CS_MAILBOX))
+    assert.ok(raw.body.includes('sizes S, M and L'))
+    assert.equal((await convByThread('t-sizes')).status, 'approved_draft_in_gmail')
+    assert.equal(g.sent.length, 0, 'testing mode never sends')
+  })
+
+  await step('Approve again after an edit → the SAME Gmail draft is updated (not a second one)', async () => {
+    const c = await convByThread('t-sizes')
+    await db.from('cs_conversations').update({ status: 'new' }).eq('id', c.id)
+    const d = await deps(g, ai)
+    await runAction(d, c.id, { action: 'redraft', note: 'mention kids sizes' }, 'tester')
+    const r = await runAction(d, c.id, { action: 'approve', body: SIZES_BODY.replace('M fits most feet', 'M fits most feet, and kids come in XS') }, 'tester')
+    assert.equal(r.ok, true, r.message)
+    assert.equal(g.drafts.size, 1)
+    assert.ok(g.calls.some((x) => x.startsWith('updateDraft:')))
+    assert.ok([...g.drafts.values()][0].raw.length > 0)
+    const L = (await loadConversation(db, c.id))!
+    assert.equal(L.drafts.at(-1)!.edited, true)
+  })
+
+  await step('Reply seen: the person sends it from Gmail → replied, labelled Done', async () => {
+    const id = [...g.drafts.keys()][0]
+    g.drafts.delete(id)
+    g.deliver({ from: `Xocks <${CS_MAILBOX}>`, threadId: 't-sizes', subject: 'Re: Which size?', body: 'Our socks come in…', at: at(5), labels: ['SENT'] })
+    const s = await pollInbox(await deps(g, ai), { actor: 'test' })
+    assert.equal(s.replies, 1)
+    const c = await convByThread('t-sizes')
+    assert.equal(c.status, 'replied')
+    assert.ok((await events(c.id)).some((e) => e.kind === 'reply_seen'))
+  })
+
+  await step('Reply seen: an approved draft deleted in Gmail for 24 h → back to Ready', async () => {
+    g.deliver({ from: 'Cara <cara@example.test>', threadId: 't-del', subject: 'Size question', body: 'Do you have size L?', at: at(4) })
+    const d = await deps(g, ai)
+    await pollInbox(d)
+    const c = await convByThread('t-del')
+    assert.equal((await runAction(d, c.id, { action: 'approve' }, 'tester')).ok, true)
+    const draftId = [...g.drafts.entries()].find(([, v]) => v.threadId === 't-del')![0]
+    g.drafts.delete(draftId)
+    await pollInbox(d)
+    assert.ok((await convByThread('t-del')).draft_missing_since, 'first seen missing: wait 24 h')
+    assert.equal((await convByThread('t-del')).status, 'approved_draft_in_gmail')
+    const later = await deps(g, ai, { now: new Date(NOW.getTime() + 25 * 3600_000) })
+    const s = await pollInbox(later)
+    assert.equal(s.backToReady, 1)
+    const after = await convByThread('t-del')
+    assert.equal(after.status, 'draft_ready')
+    assert.match(after.needs_reason ?? '', /deleted without sending/)
+  })
+
+  // ── Blocked / reject / hand / done / write myself / AI error ──
+  await step('Checker blocks → Needs person with reasons; edit fixes it → Ready; Approve works', async () => {
+    ai.body = 'Hi! Your parcel will come on 30 Dec. 😊'
+    g.deliver({ from: 'Dan <dan@example.test>', threadId: 't-block', subject: 'Sizes?', body: 'What sizes?', at: at(3) })
+    const d = await deps(g, ai)
+    await pollInbox(d)
+    ai.body = SIZES_BODY
+    const c = await convByThread('t-block')
+    assert.equal(c.status, 'needs_person')
+    const L = (await loadConversation(db, c.id))!
+    assert.equal(L.drafts.at(-1)!.status, 'blocked')
+    assert.ok(L.drafts.at(-1)!.checker_reasons.some((r) => /sign-off|always be here|30 Dec|date/i.test(r)), L.drafts.at(-1)!.checker_reasons.join(' | '))
+    const blocked = await runAction(d, c.id, { action: 'approve' }, 'tester')
+    assert.equal(blocked.ok, false)
+    assert.ok(blocked.reasons?.length)
+    const e = await runAction(d, c.id, { action: 'edit', body: SIZES_BODY }, 'tester')
+    assert.equal(e.ok, true)
+    assert.equal(e.reasons, undefined)
+    assert.equal((await convByThread('t-block')).status, 'draft_ready')
+    assert.equal((await runAction(d, c.id, { action: 'approve' }, 'tester')).ok, true)
+  })
+
+  await step('Reject needs a reason → Needs person; Hand to person; Mark done', async () => {
+    g.deliver({ from: 'Eve <eve@example.test>', threadId: 't-rej', subject: 'Size?', body: 'Size M ok?', at: at(2) })
+    const d = await deps(g, ai)
+    await pollInbox(d)
+    const c = await convByThread('t-rej')
+    assert.equal((await runAction(d, c.id, { action: 'reject', reason: '  ' }, 'tester')).ok, false)
+    assert.equal((await runAction(d, c.id, { action: 'reject', reason: 'Too vague' }, 'tester')).ok, true)
+    const r = await convByThread('t-rej')
+    assert.equal(r.status, 'needs_person')
+    assert.match(r.needs_reason ?? '', /Too vague/)
+    assert.equal((await runAction(d, c.id, { action: 'hand_to_person', note: 'Wayne' }, 'tester')).ok, true)
+    assert.equal((await runAction(d, c.id, { action: 'done' }, 'tester')).ok, true)
+    assert.equal((await convByThread('t-rej')).status, 'done')
+    const kinds = (await events(c.id)).map((e) => e.kind)
+    for (const k of ['rejected', 'handed', 'done']) assert.ok(kinds.includes(k), k)
+  })
+
+  await step('AI error → retried once inside the AI; error shown; Retry and Write it myself both work', async () => {
+    ai.fail = 1
+    g.deliver({ from: 'Fay <fay@example.test>', threadId: 't-aierr', subject: 'Size?', body: 'Size S?', at: at(1) })
+    const d = await deps(g, ai)
+    const s = await pollInbox(d)
+    assert.equal(s.aiErrors, 1)
+    const c = await convByThread('t-aierr')
+    assert.equal(c.status, 'needs_person')
+    assert.match(c.last_error ?? c.needs_reason ?? '', /AI couldn't draft this|AI is down/)
+    const retry = await runAction(d, c.id, { action: 'retry' }, 'tester')
+    assert.equal(retry.ok, true, retry.message)
+    assert.equal((await convByThread('t-aierr')).status, 'draft_ready')
+    const w = await runAction(d, c.id, { action: 'write_myself' }, 'tester')
+    assert.equal(w.ok, true, w.message)
+    assert.equal((await loadConversation(db, c.id))!.drafts.at(-1)!.kind, 'manual')
+  })
+
+  // ── Order linking ──
+  await db.from('order_tracking').insert([
+    { shopify_order_id: 'gid://shopify/Order/913001', order_name: '#91301', email: 'gil@example.test', paid_at: at(3000) },
+    { shopify_order_id: 'gid://shopify/Order/913002', order_name: '#91302', email: 'hui@example.test', paid_at: at(3000) },
+    { shopify_order_id: 'gid://shopify/Order/913003', order_name: '#91303', email: 'hui@example.test', paid_at: at(2000) },
+  ])
+  await step('Order linking: a named order number wins', async () => {
+    ai.cls = { topic: 'sizes' }
+    g.deliver({ from: 'Gil <gil@example.test>', threadId: 't-named', subject: 'About #91301', body: 'Order #91301: what size did I buy?', at: at(1) })
+    await pollInbox(await deps(g, ai))
+    assert.equal((await convByThread('t-named')).shopify_order_name, '#91301')
+  })
+  await step('Order linking: several orders by email → the picker; Pick order links it', async () => {
+    g.deliver({ from: 'Hui <hui@example.test>', threadId: 't-picker', subject: 'Sizes', body: 'Which size did I order?', at: at(1) })
+    const d = await deps(g, ai)
+    await pollInbox(d)
+    const c = await convByThread('t-picker')
+    assert.equal(c.shopify_order_name, null)
+    assert.deepEqual(c.order_candidates, ['#91303', '#91302'], 'newest first')
+    const r = await runAction(d, c.id, { action: 'pick_order', orderName: '#91302' }, 'tester')
+    assert.equal(r.ok, true, r.message)
+    assert.equal((await convByThread('t-picker')).shopify_order_name, '#91302')
+  })
+  await step('Order linking: no order anywhere → the draft asks for the order number (Shopify by email read-only)', async () => {
+    ai.cls = { topic: 'where_is_my_order' }
+    ai.body = ASK_ORDER_BODY
+    const looked: string[] = []
+    g.deliver({ from: 'Ivy <ivy@example.test>', threadId: 't-none', subject: 'Where is my parcel', body: 'Where is my parcel?', at: at(1) })
+    await pollInbox(await deps(g, ai, { shopifyByEmail: async (e) => { looked.push(e); return [] } }))
+    const c = await convByThread('t-none')
+    assert.deepEqual(looked, ['ivy@example.test'])
+    assert.equal(c.shopify_order_name, null)
+    const L = (await loadConversation(db, c.id))!
+    assert.equal(L.drafts.at(-1)!.checker_ok, true, L.drafts.at(-1)!.checker_reasons.join(' | '))
+    ai.cls = {}
+    ai.body = SIZES_BODY
+  })
+
+  // ── Address change ──
+  const NEWADDR: NewAddress = { name: 'Jay Lim', phone: '0129998888', address1: '12 Jalan Baru 3', address2: '', city: 'Petaling Jaya', zip: '47300', province: 'Selangor' }
+  function fakeAddress(o: { fulfillment?: string; doStatus?: string | null; doId?: string | null; email?: string; flexOk?: boolean } = {}) {
+    let order: ShopifyOrderLive = {
+      id: 'gid://shopify/Order/913009', name: '#91309', email: o.email ?? 'jay@example.test', phone: '0123334444',
+      fulfillmentStatus: o.fulfillment ?? 'UNFULFILLED', cancelled: false,
+      shipping: { name: 'Jay Lim', phone: '0123334444', address1: '9 Jalan Lama', address2: null, city: 'Kuala Lumpur', zip: '50000', provinceCode: 'KUL', countryCode: 'MY' },
+    }
+    const calls = { shopifyUpdates: 0, submitted: 0 }
+    const reader = {
+      findOrder: async () => ({ ok: true, data: o.doId === null ? null : { referenceNo: '91309', deliveryOrderId: o.doId ?? '555', status: o.doStatus ?? 'Pending', statusText: o.doStatus ?? 'Pending' } }),
+    } as unknown as FlexshipReader
+    const edit: FlexshipEditClient = {
+      openPage: async (path) => {
+        if (path.includes('account/order/edit')) {
+          return { url: path, html: `<form action="index.php?route=account/order/edit" method="post"><input type="hidden" name="order_id" value="555"><input name="shipping_name" value="Jay Lim"><input name="shipping_telephone" value="0123334444"><textarea name="shipping_address">9 Jalan Lama</textarea><input name="shipping_postcode" value="50000"><input name="shipping_city" value="Kuala Lumpur"><select name="shipping_country_id"><option value="129" selected>Malaysia</option></select><select name="shipping_zone_id"><option value="1971" selected>Kuala Lumpur</option><option value="1978">Selangor</option></select><input name="product[0][product_id]" value="SKU-1"><input name="product[0][quantity]" value="2"></form>` }
+        }
+        if (path.includes('country_id=')) return { url: path, html: JSON.stringify({ zone: [{ zone_id: 1971, name: 'Kuala Lumpur' }, { zone_id: 1978, name: 'Selangor' }] }) }
+        if (path.includes('account/order/info')) return { url: path, html: o.flexOk === false || !calls.submitted ? '<p>9 Jalan Lama</p>' : '<p>12 Jalan Baru 3 47300 Petaling Jaya</p>' }
+        throw new Error(`unexpected ${path}`)
+      },
+      submitForm: async (p) => { calls.submitted++; return { url: p, html: 'ok' } },
+    }
+    const dep: AddressDeps = {
+      shopifyOrder: async () => order,
+      shopifyUpdate: async (_id, a, province) => {
+        calls.shopifyUpdates++
+        order = { ...order, shipping: { ...order.shipping!, address1: a.address1, city: a.city, zip: a.zip, provinceCode: province } }
+        return { ok: true }
+      },
+      flexship: async () => ({ reader, edit, end: async () => {} }),
+    }
+    return { dep, calls }
+  }
+  const conv0 = (await db.from('cs_conversations').insert({ channel: 'email', gmail_thread_id: 't-addr0', status: 'new', customer_email: 'jay@example.test', sender_kind: 'person' }).select('id').single()).data!.id as string
+  const addr = (dep: AddressDeps, email = 'jay@example.test') =>
+    runAddressChange(db, dep, { conversationId: conv0, orderName: '#91309', address: NEWADDR, senderEmail: email, senderText: 'please change my address', actor: 'tester' })
+
+  await step('address: Flexship Pending → Shopify + Flexship changed (old → new logged in cs_events only)', async () => {
+    const f = fakeAddress()
+    const r = await addr(f.dep)
+    assert.deepEqual(r, { kind: 'ok', flexship: 'updated' })
+    assert.equal(f.calls.shopifyUpdates, 1)
+    assert.equal(f.calls.submitted, 1)
+    const ev = await events(conv0, 'address_flexship')
+    assert.match(ev.at(-1)!.body!, /9 Jalan Lama.*→.*12 Jalan Baru 3/)
+  })
+  await step('address: not in Flexship yet → Shopify alone is enough', async () => {
+    const f = fakeAddress({ doId: null })
+    assert.deepEqual(await addr(f.dep), { kind: 'ok', flexship: 'not_in_flexship' })
+    assert.equal(f.calls.submitted, 0)
+  })
+  await step('address: Flexship Picking Completed → too late, nothing changed', async () => {
+    const f = fakeAddress({ doStatus: 'Picking Completed' })
+    const r = await addr(f.dep)
+    assert.equal(r.kind, 'too_late')
+    assert.equal(f.calls.shopifyUpdates, 0)
+    assert.equal(f.calls.submitted, 0)
+  })
+  await step('address: Shopify fulfilled → too late, nothing changed', async () => {
+    const f = fakeAddress({ fulfillment: 'FULFILLED' })
+    const r = await addr(f.dep)
+    assert.equal(r.kind, 'too_late')
+    assert.equal(f.calls.shopifyUpdates, 0)
+  })
+  await step('address: sender does not match the order → mismatch, nothing changed', async () => {
+    const f = fakeAddress()
+    const r = await addr(f.dep, 'someone-else@example.test')
+    assert.equal(r.kind, 'mismatch')
+    assert.equal(f.calls.shopifyUpdates, 0)
+  })
+  await step('address: Flexship not verified → partial (Shopify changed)', async () => {
+    const f = fakeAddress({ flexOk: false })
+    const r = await addr(f.dep)
+    assert.equal(r.kind, 'partial')
+    assert.equal(f.calls.shopifyUpdates, 1)
+  })
+
+  async function addressConv(thread: string) {
+    const { data } = await db.from('cs_conversations').insert({
+      channel: 'email', gmail_thread_id: thread, subject: 'Change address #91309', status: 'draft_ready', topic: 'change_address',
+      customer_email: 'jay@example.test', sender_kind: 'person', shopify_order_name: '#91309', last_customer_at: at(5),
+    }).select('id').single()
+    const id = data!.id as string
+    await db.from('cs_messages').insert({ conversation_id: id, gmail_message_id: `${thread}-m1`, direction: 'in', from_email: 'jay@example.test', sent_at: at(5), subject: 'Change address #91309', body_text: 'Please change the address of #91309 to 12 Jalan Baru 3, 47300 Petaling Jaya, Selangor' })
+    await db.from('cs_drafts').insert({
+      conversation_id: id, version: 1, kind: 'reply', topic: 'change_address', sop_key: 'change_address', status: 'ready', checker_ok: true, checker_reasons: [], facts: [],
+      body: `Hi Jay! Done 😊 Order #91309 will now go to 12 Jalan Baru 3, 47300 Petaling Jaya, Selangor.\n\n${END}`,
+      actions: [{ key: 'change_address', label: 'Change the address', done: false, address: NEWADDR }],
+    })
+    return id
+  }
+  await step('Approve on an address change: change FIRST, then the confirmation goes to Gmail; checklist ticked', async () => {
+    const id = await addressConv('t-addr-ok')
+    const f = fakeAddress()
+    const r = await runAction(await deps(g, ai, { address: f.dep }), id, { action: 'approve' }, 'tester')
+    assert.equal(r.ok, true, r.message)
+    assert.equal(f.calls.shopifyUpdates, 1)
+    assert.ok([...g.drafts.values()].some((d) => d.threadId === 't-addr-ok'))
+    const L = (await loadConversation(db, id))!
+    const a = L.drafts.find((d) => d.version === 1)!.actions.find((x) => x.key === 'change_address')!
+    assert.equal(a.done, true)
+  })
+  await step('Approve on an address change that is too late → no confirmation; a "can\'t change now" draft instead', async () => {
+    const id = await addressConv('t-addr-late')
+    const f = fakeAddress({ doStatus: 'Picking Completed' })
+    ai.cls = { topic: 'change_address' }
+    ai.body = `Hi Jay! Sorry 🙏 order #91309 is already being packed, so we can't change the address now. You can ask the rider to deliver to the new address.\n\n${END}`
+    const r = await runAction(await deps(g, ai, { address: f.dep }), id, { action: 'approve' }, 'tester')
+    assert.equal(r.ok, false)
+    assert.match(r.message, /NOT changed/)
+    assert.ok(![...g.drafts.values()].some((d) => d.threadId === 't-addr-late'), 'the confirmation was not put in Gmail')
+    const L = (await loadConversation(db, id))!
+    assert.equal(L.drafts.at(-1)!.kind, 'too_late')
+    ai.cls = {}
+    ai.body = SIZES_BODY
+  })
+  await step('Approve on a partial change → Needs person + "Flexship updated" card; Done refused until ticked', async () => {
+    const id = await addressConv('t-addr-part')
+    const f = fakeAddress({ flexOk: false })
+    ai.cls = { topic: 'change_address' }
+    ai.body = `Hi Jay! We're updating the address of order #91309 to 12 Jalan Baru 3, 47300 Petaling Jaya, Selangor now 😊\n\n${END}`
+    const d = await deps(g, ai, { address: f.dep })
+    const r = await runAction(d, id, { action: 'approve' }, 'tester')
+    assert.equal(r.ok, false)
+    const c = (await loadConversation(db, id))!
+    assert.equal(c.conv.status, 'needs_person')
+    assert.equal(c.conv.flexship_pending, true)
+    assert.ok(c.drafts.at(-1)!.actions.some((a) => a.key === 'flexship_updated' && !a.done))
+    assert.equal((await runAction(d, id, { action: 'done' }, 'tester')).ok, false)
+    assert.equal((await runAction(d, id, { action: 'tick', key: 'flexship_updated', done: true }, 'tester')).ok, true)
+    assert.equal((await runAction(d, id, { action: 'done' }, 'tester')).ok, true)
+    assert.ok((await events(id)).some((e) => e.kind === 'ticked' || e.kind === 'tick'))
+    ai.cls = {}
+    ai.body = SIZES_BODY
+  })
+
+  // ── Auto mode ──
+  await step('auto: send mode + topic on auto → sent via Gmail, labelled, logged', async () => {
+    await db.from('cs_sops').update({ auto_send: true }).eq('key', 'sizes')
+    g.deliver({ from: 'Kim <kim@example.test>', threadId: 't-auto', subject: 'Size?', body: 'Size for UK 9?', at: at(1) })
+    const before = g.sent.length
+    await pollInbox(await deps(g, ai, { settings: settings({ sendMode: 'send' }) }))
+    assert.equal(g.sent.length, before + 1)
+    const c = await convByThread('t-auto')
+    assert.equal(c.status, 'replied')
+    assert.ok((await events(c.id)).some((e) => e.kind === 'auto_sent'))
+  })
+  await step('auto: 1 per thread per 10 min (a second message within 10 min → Needs person, not sent)', async () => {
+    g.deliver({ from: 'Kim <kim@example.test>', threadId: 't-auto', subject: 'Re: Size?', body: 'And for kids?', at: at(0) })
+    const before = g.sent.length
+    await pollInbox(await deps(g, ai, { settings: settings({ sendMode: 'send' }) }))
+    assert.equal(g.sent.length, before)
+    const c = await convByThread('t-auto')
+    assert.equal(c.status, 'needs_person')
+    assert.match(c.needs_reason ?? '', /1 per thread per 10 minutes/)
+  })
+  await step('auto: topic NOT on auto → a draft for review (nothing sent)', async () => {
+    await db.from('cs_sops').update({ auto_send: false }).eq('key', 'sizes')
+    g.deliver({ from: 'Lee <lee@example.test>', threadId: 't-noauto', subject: 'Size?', body: 'Size L?', at: at(0) })
+    const before = g.sent.length
+    await pollInbox(await deps(g, ai, { settings: settings({ sendMode: 'send' }) }))
+    assert.equal(g.sent.length, before)
+    assert.equal((await convByThread('t-noauto')).status, 'draft_ready')
+  })
+  await step('auto: Pause all → drafts only', async () => {
+    await db.from('cs_sops').update({ auto_send: true }).eq('key', 'sizes')
+    g.deliver({ from: 'May <may@example.test>', threadId: 't-paused', subject: 'Size?', body: 'Size XL?', at: at(0) })
+    const before = g.sent.length
+    await pollInbox(await deps(g, ai, { settings: settings({ sendMode: 'send', paused: true }) }))
+    assert.equal(g.sent.length, before)
+    assert.equal((await convByThread('t-paused')).status, 'draft_ready')
+  })
+  await step('auto: testing mode (gmail_draft) never sends even with the topic on auto', async () => {
+    g.deliver({ from: 'Ned <ned@example.test>', threadId: 't-testing', subject: 'Size?', body: 'Size XS?', at: at(0) })
+    const before = g.sent.length
+    await pollInbox(await deps(g, ai))
+    assert.equal(g.sent.length, before)
+    assert.equal((await convByThread('t-testing')).status, 'draft_ready')
+  })
+  await step('auto: send failure → retried once by the caller path, then Needs person + alert', async () => {
+    g.failSend = 5
+    g.deliver({ from: 'Oli <oli@example.test>', threadId: 't-sendfail', subject: 'Size?', body: 'Size S?', at: at(0) })
+    const d = await deps(g, ai, { settings: settings({ sendMode: 'send', escalationEmails: ['team@example.test'] }) })
+    await pollInbox(d)
+    g.failSend = 0
+    const c = await convByThread('t-sendfail')
+    assert.equal(c.status, 'needs_person')
+    assert.match(c.needs_reason ?? '', /Auto send failed/)
+    assert.ok((await events(c.id)).some((e) => e.kind === 'auto_send_failed'))
+    assert.equal(d.emails.length, 1)
+    assert.ok(!/@/.test(d.emails[0].subject), 'the alert subject holds no email address')
+  })
+  await step('auto: first send "times out" but was sent → no second send, counted as sent', async () => {
+    g.timeoutAfterSend = 1
+    g.deliver({ from: 'Quin <quin@example.test>', threadId: 't-timeout', subject: 'Size?', body: 'Size L?', at: at(0) })
+    const before = g.sent.length
+    await pollInbox(await deps(g, ai, { settings: settings({ sendMode: 'send' }) }))
+    g.timeoutAfterSend = 0
+    assert.equal(g.sent.length, before + 1, 'exactly one send')
+    const c = await convByThread('t-timeout')
+    assert.equal(c.status, 'replied')
+    const ev = await events(c.id)
+    assert.ok(ev.some((e) => e.kind === 'auto_sent'))
+    assert.ok(!ev.some((e) => e.kind === 'auto_send_failed'))
+    const L = (await loadConversation(db, c.id))!
+    const sentMsg = [...g.msgs.values()].find((m) => m.threadId === 't-timeout' && m.labelIds?.includes('SENT'))!
+    assert.equal(L.messages.filter((m) => m.direction === 'out').length, 1, 'one outgoing message stored')
+    assert.equal(L.messages.find((m) => m.direction === 'out')!.gmail_message_id, sentMsg.id)
+    // The next poll sees the sent message in history: still one outgoing message, no new reply.
+    await pollInbox(await deps(g, ai, { settings: settings({ sendMode: 'send' }) }))
+    assert.equal(g.sent.length, before + 1)
+    assert.equal(((await loadConversation(db, c.id))!).messages.filter((m) => m.direction === 'out').length, 1)
+  })
+  await step('auto: topic on auto that needs a person → an automatic HOLDING reply, stays Needs person', async () => {
+    ai.cls = { asks_for_human: true }
+    g.deliver({ from: 'Pat <pat@example.test>', threadId: 't-hold', subject: 'Size?', body: 'Let me talk to a person please, size M?', at: at(0) })
+    const before = g.sent.length
+    await pollInbox(await deps(g, ai, { settings: settings({ sendMode: 'send' }) }))
+    ai.cls = {}
+    const c = await convByThread('t-hold')
+    assert.equal(c.status, 'needs_person')
+    const L = (await loadConversation(db, c.id))!
+    assert.equal(L.drafts.at(-1)!.kind, 'holding')
+    assert.equal(g.sent.length, before + 1, 'the holding reply went out')
+    assert.ok(c.promised_update_at, 'a firm update time is set')
+  })
+  await step('auto: never to no-reply / bulk senders', async () => {
+    const c = await convByThread('t-bulk')
+    const d = await deps(g, ai, { settings: settings({ sendMode: 'send' }) })
+    await runAction(d, c.id, { action: 'back_to_cs' }, 'tester')
+    assert.ok(!g.sent.some((s) => s.threadId === 't-bulk'))
+    await db.from('cs_sops').update({ auto_send: false }).eq('key', 'sizes')
+  })
+
+  // ── Gmail connect / disconnect ──
+  const tokenReplies: Record<string, unknown>[] = []
+  const srv = createServer((req, res) => {
+    let b = ''
+    req.on('data', (c) => (b += c))
+    req.on('end', () => {
+      const r = tokenReplies.shift() ?? { error: 'invalid_grant' }
+      res.writeHead(r.error ? 400 : 200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(r))
+    })
+  })
+  await new Promise<void>((ok) => srv.listen(0, '127.0.0.1', ok))
+  process.env.GOOGLE_OAUTH_TOKEN_URL = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/token`
+  process.env.GMAIL_API_BASE = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`
+  const idToken = (email: string) => `x.${Buffer.from(JSON.stringify({ email })).toString('base64url')}.y`
+  const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.modify'
+
+  await step('connect: the wrong account is refused and nothing is saved', async () => {
+    tokenReplies.push({ access_token: 'a', refresh_token: 'r', scope: `openid email ${GMAIL_SCOPE}`, id_token: idToken('someone@example.test') })
+    await assert.rejects(connectGmail(db, 'code'), (e) => e instanceof GmailWrongAccount && e.account === 'someone@example.test')
+    assert.equal((await gmailStatus(db)).connected, false)
+  })
+  await step('connect: Gmail box not ticked (scope missing) is refused', async () => {
+    tokenReplies.push({ access_token: 'a', refresh_token: 'r', scope: 'openid email', id_token: idToken(CS_MAILBOX) })
+    await assert.rejects(connectGmail(db, 'code'), (e) => e instanceof GmailScopeMissing)
+    assert.equal((await gmailStatus(db)).connected, false)
+  })
+  await step('connect: the CS mailbox with Gmail ticked → Connected as … since …', async () => {
+    tokenReplies.push({ access_token: 'a', refresh_token: 'local-test-refresh', scope: `openid email ${GMAIL_SCOPE}`, id_token: idToken(CS_MAILBOX) })
+    assert.equal(await connectGmail(db, 'code'), CS_MAILBOX)
+    const s = await gmailStatus(db)
+    assert.equal(s.connected, true)
+    assert.equal(s.account, CS_MAILBOX)
+    assert.ok(s.connectedAt)
+  })
+  await step('invalid_grant → Disconnected, one admin alert, the poll stops', async () => {
+    const d = await deps(httpGmail(db), ai)
+    const s1 = await pollInbox(d)
+    assert.equal(s1.ok, false)
+    assert.match(s1.stopped ?? '', /disconnected/i)
+    const st = await gmailStatus(db)
+    assert.equal(st.status, 'disconnected')
+    assert.equal(st.connected, false)
+    const n1 = (await db.from('notifications').select('id').eq('reference_type', 'cs_settings')).data!.length
+    assert.ok(n1 > 0)
+    // A second run: still stopped, no second alert.
+    await pollInbox(await deps(httpGmail(db), ai))
+    const n2 = (await db.from('notifications').select('id').eq('reference_type', 'cs_settings')).data!.length
+    assert.equal(n2, n1)
+    assert.equal((await events(null, 'gmail_disconnected')).length, 1)
+  })
+  await step('Gmail disconnected: Approve shows a way out (reconnect)', async () => {
+    const c = await convByThread('t-noauto')
+    const r = await runAction(await deps(null, ai), c.id, { action: 'approve' }, 'tester')
+    assert.equal(r.ok, false)
+    assert.match(r.message, /Connect Gmail/)
+  })
+  srv.close()
+
+  // ── Privacy ──
+  await step('logs: run summaries and events never hold email text, names or addresses', async () => {
+    const all = ((await db.from('cs_events').select('kind, body')).data ?? []) as { kind: string; body: string | null }[]
+    const polls = all.filter((e) => e.kind === 'poll')
+    assert.ok(polls.length > 0)
+    for (const e of polls) assert.ok(!/@|Amy|which size/i.test(e.body ?? ''), e.body ?? '')
+    for (const e of all.filter((x) => x.kind !== 'address_flexship' && x.kind !== 'address_shopify')) {
+      assert.ok(!/12 Jalan Baru|UK 8 foot/.test(e.body ?? ''), `${e.kind}: ${e.body}`)
+    }
+  })
+
+  // ── RLS ──
+  await step('RLS: anon/no-login sees nothing in any CS table and cannot write', async () => {
+    for (const t of ['cs_conversations', 'cs_messages', 'cs_drafts', 'cs_sops', 'cs_events']) {
+      const { data } = await anon.from(t).select('*').limit(5)
+      assert.equal((data ?? []).length, 0, `${t} readable by anon`)
+    }
+    const { error } = await anon.from('cs_sops').insert({ key: 'x', title: 'x', when_to_use: 'x', steps: 'x' })
+    assert.ok(error, 'anon insert must fail')
+    const { data: secrets } = await anon.from('hr_secrets').select('*').limit(5)
+    assert.equal((secrets ?? []).length, 0, 'the Gmail token is not readable without the service role')
+  })
+
+  await reset()
+  console.log(`customer service DB: ${passed} tests passed`)
+}
+
+main().catch((e) => { console.error(e); process.exit(1) })

@@ -1,0 +1,388 @@
+Customer service E2E — 2026-12-22T09:40:38.979Z — 171/171 passed, 214 clicks
+PASS | access | signed-out: /admin/cs redirects to /login
+PASS | access | signed-out: /api/cs/conversations?tab=ready is 401
+PASS | access | store owner: /api/cs/conversations?tab=ready is 403
+PASS | access | signed-out: /api/cs/settings is 401
+PASS | access | store owner: /api/cs/settings is 403
+PASS | access | signed-out: /api/cs/sops is 401
+PASS | access | store owner: /api/cs/sops is 403
+PASS | access | store owner: /admin/cs redirects away
+PASS | access | store owner: Connect Gmail is refused
+PASS | access | ops manager: inbox API is 200
+PASS | access | cron poll without a token is 401
+PASS | access | anon key reads nothing from the CS tables
+PASS | desktop 1280 | inbox: red banners "Gmail is not connected" and "No escalation emails set"
+PASS | desktop 1280 | inbox (empty): no sideways scroll
+PASS | desktop 1280 | inbox (empty): taps ≥40px
+PASS | desktop 1280 | inbox: every tab opens
+PASS | desktop 1280 | inbox: Check now with no Gmail says what to do | Gmail is not connectedFix it in Settings, then Check now again.
+PASS | desktop 1280 | inbox → Settings link
+PASS | desktop 1280 | settings: wrong Google account is refused with a retry
+PASS | desktop 1280 | settings: Gmail box not ticked is refused
+PASS | desktop 1280 | settings: Connect as the CS mailbox → "Connected as … since …"
+PASS | desktop 1280 | settings: token stays server-side (not in the page or the API answer)
+PASS | desktop 1280 | settings: Test shows the 3 newest subjects and writes nothing
+PASS | desktop 1280 | settings: escalation emails, first-reply hours and AI model save (and are logged)
+PASS | desktop 1280 | settings: Read the inbox off → amber banner → on again
+PASS | desktop 1280 | settings: Pause all sending on → off
+PASS | desktop 1280 | settings: no sideways scroll
+PASS | desktop 1280 | settings: taps ≥40px
+PASS | desktop 1280 | settings: no console errors
+PASS | desktop 1280 | settings: no unexpected 4xx/5xx
+PASS | desktop 1280 | inbox: Check now reads the 13 emails (first run backfills) | Checked: 13 new email(s), 12 drafted, 4 AI error(s)
+PASS | desktop 1280 | inbox: tabs sort every email (ready / needs person / not CS) with badges | Ready to approve(5) · Needs person(7) · Waiting on customer(0) · Done(0) · Not CS(1)
+PASS | desktop 1280 | Gmail labels: each thread has exactly one XCMS label; no Gmail system label touched
+PASS | desktop 1280 | inbox: search finds a conversation
+PASS | desktop 1280 | inbox (full): no sideways scroll
+PASS | desktop 1280 | inbox (full): taps ≥40px
+PASS | desktop 1280 | testing: ready → edit → Save and check → Approve → Gmail draft in the thread
+PASS | desktop 1280 | conversation (approved): no sideways scroll
+PASS | desktop 1280 | conversation (approved): taps ≥40px
+PASS | desktop 1280 | testing: the person presses Send in Gmail → Check now → Replied (Waiting on customer)
+PASS | desktop 1280 | testing: Mark done → Done tab
+PASS | desktop 1280 | blocked: reasons shown; Approve asks first (Cancel); edit fixes it; Approve
+PASS | desktop 1280 | override dialog: no sideways scroll
+PASS | desktop 1280 | override dialog: taps ≥40px
+PASS | desktop 1280 | blocked: Approve anyway (override) makes the Gmail draft and logs the override
+PASS | desktop 1280 | holding: needs person, holding reply, checklist tick logged with the name
+PASS | desktop 1280 | escalation: in-app alert + email (subject has no address or phone) | [XCMS CS] no order · missing item | [XCMS CS] no order · sizes
+PASS | desktop 1280 | AI error: shown with the reason; Retry while down keeps the error; Retry when up drafts
+PASS | desktop 1280 | AI error: Write it myself → empty reply with the sign-off, blocked until typed
+PASS | desktop 1280 | AI error: "Draft it now" (no draft yet) drafts
+PASS | desktop 1280 | AI error: "Write it myself" in the empty reply box
+PASS | desktop 1280 | reject dialog: no sideways scroll
+PASS | desktop 1280 | reject dialog: taps ≥40px
+PASS | desktop 1280 | reject: reason required, then Needs person with the reason
+PASS | desktop 1280 | redraft with a note → v2
+PASS | desktop 1280 | hand to person (note) → Needs person → Mark done
+PASS | desktop 1280 | order: set an order number on the conversation → order card + Order page link
+PASS | desktop 1280 | not CS → Move back to CS (drafted) → Not CS again
+PASS | desktop 1280 | conversation (not CS): no sideways scroll
+PASS | desktop 1280 | conversation (not CS): taps ≥40px
+PASS | desktop 1280 | testing mode: no console errors
+PASS | desktop 1280 | testing mode: no unexpected 4xx/5xx
+PASS | desktop 1280 | invalid_grant: Check now stops with "Gmail disconnected — reconnect", one admin alert
+PASS | desktop 1280 | disconnected: a conversation says reconnect; Approve says "Connect Gmail"
+PASS | desktop 1280 | disconnected → Settings → Reconnect → connected; next Check now reads the new email
+PASS | desktop 1280 | settings: Disconnect asks first (Cancel), then disconnects; Connect again
+PASS | desktop 1280 | disconnect / reconnect: no console errors
+PASS | desktop 1280 | disconnect / reconnect: no unexpected 4xx/5xx
+PASS | desktop 1280 | auto confirm dialog: no sideways scroll
+PASS | desktop 1280 | auto confirm dialog: taps ≥40px
+PASS | desktop 1280 | auto: Auto mode asks first (Cancel keeps Testing), Confirm switches
+PASS | desktop 1280 | auto: a topic not "Ready for auto" needs an override (Cancel, then Confirm)
+PASS | desktop 1280 | settings (auto): no sideways scroll
+PASS | desktop 1280 | settings (auto): taps ≥40px
+PASS | desktop 1280 | auto: sizes → SENT by XCMS (Waiting on customer), labelled, logged
+PASS | desktop 1280 | auto: an auto topic that needs a person gets an automatic HOLDING reply (Needs person)
+PASS | desktop 1280 | auto: a topic not on Auto (refund, no order linked) is not sent; it waits for a person (Approve → Gmail draft)
+PASS | desktop 1280 | auto: max 1 reply per thread per 10 min (a second email in the thread → draft, not sent)
+PASS | desktop 1280 | auto: Pause all → replies go to drafts; un-pause
+PASS | desktop 1280 | auto: send failure → retry once → Needs person + alert email
+PASS | desktop 1280 | auto: back to Testing; topic Auto off
+PASS | desktop 1280 | auto mode: no console errors
+PASS | desktop 1280 | auto mode: no unexpected 4xx/5xx
+PASS | desktop 1280 | SOPs: no sideways scroll
+PASS | desktop 1280 | SOPs: taps ≥40px
+PASS | desktop 1280 | SOP editor: no sideways scroll
+PASS | desktop 1280 | SOP editor: taps ≥40px
+PASS | desktop 1280 | SOPs: inbox link → edit → Cancel; edit → Save (logged)
+PASS | desktop 1280 | SOPs: no console errors
+PASS | desktop 1280 | SOPs: no unexpected 4xx/5xx
+PASS | desktop 1280 | privacy: no email text, names or addresses in cs_events or the app log
+PASS | phone 390 | inbox: red banners "Gmail is not connected" and "No escalation emails set"
+PASS | phone 390 | inbox (empty): no sideways scroll
+PASS | phone 390 | inbox (empty): taps ≥40px
+PASS | phone 390 | inbox: every tab opens
+PASS | phone 390 | inbox: Check now with no Gmail says what to do | Gmail is not connectedFix it in Settings, then Check now again.
+PASS | phone 390 | inbox → Settings link
+PASS | phone 390 | settings: wrong Google account is refused with a retry
+PASS | phone 390 | settings: Gmail box not ticked is refused
+PASS | phone 390 | settings: Connect as the CS mailbox → "Connected as … since …"
+PASS | phone 390 | settings: token stays server-side (not in the page or the API answer)
+PASS | phone 390 | settings: Test shows the 3 newest subjects and writes nothing
+PASS | phone 390 | settings: escalation emails, first-reply hours and AI model save (and are logged)
+PASS | phone 390 | settings: Read the inbox off → amber banner → on again
+PASS | phone 390 | settings: Pause all sending on → off
+PASS | phone 390 | settings: no sideways scroll
+PASS | phone 390 | settings: taps ≥40px
+PASS | phone 390 | settings: no console errors
+PASS | phone 390 | settings: no unexpected 4xx/5xx
+PASS | phone 390 | inbox: Check now reads the 13 emails (first run backfills) | Checked: 13 new email(s), 12 drafted, 4 AI error(s)
+PASS | phone 390 | inbox: tabs sort every email (ready / needs person / not CS) with badges | Ready to approve(5) · Needs person(7) · Waiting on customer(0) · Done(0) · Not CS(1)
+PASS | phone 390 | Gmail labels: each thread has exactly one XCMS label; no Gmail system label touched
+PASS | phone 390 | inbox: search finds a conversation
+PASS | phone 390 | inbox (full): no sideways scroll
+PASS | phone 390 | inbox (full): taps ≥40px
+PASS | phone 390 | testing: ready → edit → Save and check → Approve → Gmail draft in the thread
+PASS | phone 390 | conversation (approved): no sideways scroll
+PASS | phone 390 | conversation (approved): taps ≥40px
+PASS | phone 390 | testing: the person presses Send in Gmail → Check now → Replied (Waiting on customer)
+PASS | phone 390 | testing: Mark done → Done tab
+PASS | phone 390 | blocked: reasons shown; Approve asks first (Cancel); edit fixes it; Approve
+PASS | phone 390 | override dialog: no sideways scroll
+PASS | phone 390 | override dialog: taps ≥40px
+PASS | phone 390 | blocked: Approve anyway (override) makes the Gmail draft and logs the override
+PASS | phone 390 | holding: needs person, holding reply, checklist tick logged with the name
+PASS | phone 390 | escalation: in-app alert + email (subject has no address or phone) | [XCMS CS] no order · missing item | [XCMS CS] no order · sizes
+PASS | phone 390 | AI error: shown with the reason; Retry while down keeps the error; Retry when up drafts
+PASS | phone 390 | AI error: Write it myself → empty reply with the sign-off, blocked until typed
+PASS | phone 390 | AI error: "Draft it now" (no draft yet) drafts
+PASS | phone 390 | AI error: "Write it myself" in the empty reply box
+PASS | phone 390 | reject dialog: no sideways scroll
+PASS | phone 390 | reject dialog: taps ≥40px
+PASS | phone 390 | reject: reason required, then Needs person with the reason
+PASS | phone 390 | redraft with a note → v2
+PASS | phone 390 | hand to person (note) → Needs person → Mark done
+PASS | phone 390 | order: set an order number on the conversation → order card + Order page link
+PASS | phone 390 | not CS → Move back to CS (drafted) → Not CS again
+PASS | phone 390 | conversation (not CS): no sideways scroll
+PASS | phone 390 | conversation (not CS): taps ≥40px
+PASS | phone 390 | testing mode: no console errors
+PASS | phone 390 | testing mode: no unexpected 4xx/5xx
+PASS | phone 390 | invalid_grant: Check now stops with "Gmail disconnected — reconnect", one admin alert
+PASS | phone 390 | disconnected: a conversation says reconnect; Approve says "Connect Gmail"
+PASS | phone 390 | disconnected → Settings → Reconnect → connected; next Check now reads the new email
+PASS | phone 390 | settings: Disconnect asks first (Cancel), then disconnects; Connect again
+PASS | phone 390 | disconnect / reconnect: no console errors
+PASS | phone 390 | disconnect / reconnect: no unexpected 4xx/5xx
+PASS | phone 390 | auto confirm dialog: no sideways scroll
+PASS | phone 390 | auto confirm dialog: taps ≥40px
+PASS | phone 390 | auto: Auto mode asks first (Cancel keeps Testing), Confirm switches
+PASS | phone 390 | auto: a topic not "Ready for auto" needs an override (Cancel, then Confirm)
+PASS | phone 390 | settings (auto): no sideways scroll
+PASS | phone 390 | settings (auto): taps ≥40px
+PASS | phone 390 | auto: sizes → SENT by XCMS (Waiting on customer), labelled, logged
+PASS | phone 390 | auto: an auto topic that needs a person gets an automatic HOLDING reply (Needs person)
+PASS | phone 390 | auto: a topic not on Auto (refund, no order linked) is not sent; it waits for a person (Approve → Gmail draft)
+PASS | phone 390 | auto: max 1 reply per thread per 10 min (a second email in the thread → draft, not sent)
+PASS | phone 390 | auto: Pause all → replies go to drafts; un-pause
+PASS | phone 390 | auto: send failure → retry once → Needs person + alert email
+PASS | phone 390 | auto: back to Testing; topic Auto off
+PASS | phone 390 | auto mode: no console errors
+PASS | phone 390 | auto mode: no unexpected 4xx/5xx
+PASS | phone 390 | SOPs: no sideways scroll
+PASS | phone 390 | SOPs: taps ≥40px
+PASS | phone 390 | SOP editor: no sideways scroll
+PASS | phone 390 | SOP editor: taps ≥40px
+PASS | phone 390 | SOPs: inbox link → edit → Cancel; edit → Save (logged)
+PASS | phone 390 | SOPs: no console errors
+PASS | phone 390 | SOPs: no unexpected 4xx/5xx
+PASS | phone 390 | privacy: no email text, names or addresses in cs_events or the app log
+PASS | logs | app log holds no email text, customer address or token
+
+Clicks:
+desktop 1280 · tab ready
+desktop 1280 · tab person
+desktop 1280 · tab waiting
+desktop 1280 · tab done
+desktop 1280 · tab notcs
+desktop 1280 · Check now
+desktop 1280 · Settings link
+desktop 1280 · Connect Gmail (wrong account)
+desktop 1280 · Connect Gmail again (box not ticked)
+desktop 1280 · Dismiss
+desktop 1280 · Connect Gmail
+desktop 1280 · Test
+desktop 1280 · Save emails
+desktop 1280 · Save hours
+desktop 1280 · Save AI model
+desktop 1280 · Save AI model back
+desktop 1280 · cs_enabled off
+desktop 1280 · cs_enabled on
+desktop 1280 · Pause on
+desktop 1280 · Pause off
+desktop 1280 · Check now
+desktop 1280 · tab person
+desktop 1280 · tab ready
+desktop 1280 · Search
+desktop 1280 · Search (clear)
+desktop 1280 · open "Which size fits a UK 8?" from ready
+desktop 1280 · History
+desktop 1280 · Save and check
+desktop 1280 · Approve
+desktop 1280 · Back to inbox
+desktop 1280 · Check now
+desktop 1280 · open "Which size fits a UK 8?" from waiting
+desktop 1280 · Mark done
+desktop 1280 · open "[blocked] Did my payment go through" from person
+desktop 1280 · Approve (blocked)
+desktop 1280 · Approve anyway → Cancel
+desktop 1280 · Save and check (fixed)
+desktop 1280 · Approve (fixed)
+desktop 1280 · open "[blocked] Payment question again" from person
+desktop 1280 · Approve (blocked 2)
+desktop 1280 · Approve anyway
+desktop 1280 · open "[holding] One pair missing" from person
+desktop 1280 · Tick checklist
+desktop 1280 · Approve holding
+desktop 1280 · open "[aierror] Socks question" from person
+desktop 1280 · Retry (AI down)
+desktop 1280 · Retry (AI up)
+desktop 1280 · open "[aierror] Another socks question" from person
+desktop 1280 · Write it myself
+desktop 1280 · Save and check (own reply)
+desktop 1280 · open "[aierror] Third socks question" from person
+desktop 1280 · Draft it now
+desktop 1280 · open "[aierror] Fourth socks question" from person
+desktop 1280 · Write it myself (empty box)
+desktop 1280 · open "Sizes for kids?" from ready
+desktop 1280 · Reject
+desktop 1280 · Reject (with reason)
+desktop 1280 · open "Do you have XL?" from ready
+desktop 1280 · Redraft
+desktop 1280 · Redraft → Cancel
+desktop 1280 · Redraft again
+desktop 1280 · Redraft (note)
+desktop 1280 · open "Can someone call me?" from ready
+desktop 1280 · Hand to person
+desktop 1280 · Hand over
+desktop 1280 · Mark done
+desktop 1280 · open "Ankle socks sizes?" from ready
+desktop 1280 · Set order
+desktop 1280 · Order page
+desktop 1280 · open "Order #9999 placed" from notcs
+desktop 1280 · Move back to CS
+desktop 1280 · Not CS
+desktop 1280 · Check now
+desktop 1280 · Check now
+desktop 1280 · open "Ankle socks sizes?" from ready
+desktop 1280 · Approve (disconnected)
+desktop 1280 · Reconnect
+desktop 1280 · Check now
+desktop 1280 · Disconnect
+desktop 1280 · Disconnect → Cancel
+desktop 1280 · Disconnect again
+desktop 1280 · Disconnect → Confirm
+desktop 1280 · Connect Gmail (after disconnect)
+desktop 1280 · Auto mode
+desktop 1280 · Auto → Cancel
+desktop 1280 · Auto mode again
+desktop 1280 · Auto → Confirm
+desktop 1280 · Auto: sizes
+desktop 1280 · Override → Cancel
+desktop 1280 · Auto: sizes again
+desktop 1280 · Override → Confirm
+desktop 1280 · Check now
+desktop 1280 · open "[refund] Not comfortable" from person
+desktop 1280 · Check now
+desktop 1280 · Pause on (auto)
+desktop 1280 · Check now
+desktop 1280 · Pause off (auto)
+desktop 1280 · Check now
+desktop 1280 · open "Size for a UK 12?" from person
+desktop 1280 · Testing mode
+desktop 1280 · Auto: sizes off
+desktop 1280 · SOPs link
+desktop 1280 · Edit sizes SOP
+desktop 1280 · SOP Cancel
+desktop 1280 · Edit sizes SOP again
+desktop 1280 · SOP Save
+desktop 1280 · SOPs → Inbox
+phone 390 · tab ready
+phone 390 · tab person
+phone 390 · tab waiting
+phone 390 · tab done
+phone 390 · tab notcs
+phone 390 · Check now
+phone 390 · Settings link
+phone 390 · Connect Gmail (wrong account)
+phone 390 · Connect Gmail again (box not ticked)
+phone 390 · Dismiss
+phone 390 · Connect Gmail
+phone 390 · Test
+phone 390 · Save emails
+phone 390 · Save hours
+phone 390 · Save AI model
+phone 390 · Save AI model back
+phone 390 · cs_enabled off
+phone 390 · cs_enabled on
+phone 390 · Pause on
+phone 390 · Pause off
+phone 390 · Check now
+phone 390 · tab person
+phone 390 · tab ready
+phone 390 · Search
+phone 390 · Search (clear)
+phone 390 · open "Which size fits a UK 8?" from ready
+phone 390 · History
+phone 390 · Save and check
+phone 390 · Approve
+phone 390 · Back to inbox
+phone 390 · Check now
+phone 390 · open "Which size fits a UK 8?" from waiting
+phone 390 · Mark done
+phone 390 · open "[blocked] Did my payment go through" from person
+phone 390 · Approve (blocked)
+phone 390 · Approve anyway → Cancel
+phone 390 · Save and check (fixed)
+phone 390 · Approve (fixed)
+phone 390 · open "[blocked] Payment question again" from person
+phone 390 · Approve (blocked 2)
+phone 390 · Approve anyway
+phone 390 · open "[holding] One pair missing" from person
+phone 390 · Tick checklist
+phone 390 · Approve holding
+phone 390 · open "[aierror] Socks question" from person
+phone 390 · Retry (AI down)
+phone 390 · Retry (AI up)
+phone 390 · open "[aierror] Another socks question" from person
+phone 390 · Write it myself
+phone 390 · Save and check (own reply)
+phone 390 · open "[aierror] Third socks question" from person
+phone 390 · Draft it now
+phone 390 · open "[aierror] Fourth socks question" from person
+phone 390 · Write it myself (empty box)
+phone 390 · open "Sizes for kids?" from ready
+phone 390 · Reject
+phone 390 · Reject (with reason)
+phone 390 · open "Do you have XL?" from ready
+phone 390 · Redraft
+phone 390 · Redraft → Cancel
+phone 390 · Redraft again
+phone 390 · Redraft (note)
+phone 390 · open "Can someone call me?" from ready
+phone 390 · Hand to person
+phone 390 · Hand over
+phone 390 · Mark done
+phone 390 · open "Ankle socks sizes?" from ready
+phone 390 · Set order
+phone 390 · Order page
+phone 390 · open "Order #9999 placed" from notcs
+phone 390 · Move back to CS
+phone 390 · Not CS
+phone 390 · Check now
+phone 390 · Check now
+phone 390 · open "Ankle socks sizes?" from ready
+phone 390 · Approve (disconnected)
+phone 390 · Reconnect
+phone 390 · Check now
+phone 390 · Disconnect
+phone 390 · Disconnect → Cancel
+phone 390 · Disconnect again
+phone 390 · Disconnect → Confirm
+phone 390 · Connect Gmail (after disconnect)
+phone 390 · Auto mode
+phone 390 · Auto → Cancel
+phone 390 · Auto mode again
+phone 390 · Auto → Confirm
+phone 390 · Auto: sizes
+phone 390 · Override → Cancel
+phone 390 · Auto: sizes again
+phone 390 · Override → Confirm
+phone 390 · Check now
+phone 390 · open "[refund] Not comfortable" from person
+phone 390 · Check now
+phone 390 · Pause on (auto)
+phone 390 · Check now
+phone 390 · Pause off (auto)
+phone 390 · Check now
+phone 390 · open "Size for a UK 12?" from person
+phone 390 · Testing mode
+phone 390 · Auto: sizes off
+phone 390 · SOPs link
+phone 390 · Edit sizes SOP
+phone 390 · SOP Cancel
+phone 390 · Edit sizes SOP again
+phone 390 · SOP Save
+phone 390 · SOPs → Inbox

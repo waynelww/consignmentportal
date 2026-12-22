@@ -1,0 +1,84 @@
+// Escalation (a conversation needs a person) and overdue alerts. In-app alert to admins/ops
+// plus an email to cs_escalation_emails. Order no + topic + summary + what the AI tried +
+// deadline only: no addresses, phones or email text.
+import { notifyTeamInApp } from '@/lib/notify'
+import { fmtDayTime } from '@/lib/orders/time'
+import { logEvent, updateConversation, type CsDeps } from './core'
+import { addWorkingHours } from './time'
+import type { CsConversation, CsSettings } from './types'
+
+const APP_URL = () => (process.env.NEXT_PUBLIC_APP_URL || 'https://consignmentportal.vercel.app').replace(/\/+$/, '')
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
+
+const topicName = (t: string | null) => (t ?? 'other').replace(/_/g, ' ')
+
+export async function escalate(
+  deps: CsDeps,
+  conv: CsConversation,
+  p: { summary: string; tried: string; reason: string },
+): Promise<void> {
+  // Once per customer message: a new customer message can escalate again.
+  if (conv.escalated_at && (!conv.last_customer_at || conv.escalated_at >= conv.last_customer_at)) return
+  const order = conv.shopify_order_name ?? 'no order'
+  const deadline = conv.promised_update_at ? fmtDayTime(conv.promised_update_at) : 'not set'
+  const link = `${APP_URL()}/admin/cs/${conv.id}`
+  await notifyTeamInApp(deps.db, {
+    title: `Customer service: ${order} · ${topicName(conv.topic)} needs a person`,
+    message: `${p.reason}. Update due ${deadline}.`,
+    reference_id: conv.id,
+    reference_type: 'cs_conversation',
+  })
+  let emailNote = 'no escalation emails set'
+  if (deps.settings.escalationEmails.length && deps.sendEmail) {
+    const r = await deps.sendEmail({
+      to: deps.settings.escalationEmails,
+      subject: `[XCMS CS] ${order} · ${topicName(conv.topic)}`,
+      bodyHtml: `<p><b>${esc(order)} · ${esc(topicName(conv.topic))}</b> needs a person.</p>
+<p><b>Summary:</b> ${esc(p.summary || '—')}</p>
+<p><b>Why:</b> ${esc(p.reason)}</p>
+<p><b>What the AI tried:</b> ${esc(p.tried)}</p>
+<p><b>Customer was promised an update by:</b> ${esc(deadline)}</p>
+<p><a href="${link}">Open the conversation in XCMS</a></p>`,
+    }).catch((e) => ({ ok: false, error: (e as Error).message }))
+    emailNote = r.ok ? `emailed ${deps.settings.escalationEmails.length}` : `email failed: ${r.error}`
+  }
+  await updateConversation(deps.db, conv.id, { escalated_at: deps.now.toISOString() })
+  await logEvent(deps.db, conv.id, 'escalated', `${p.reason} (in-app alert; ${emailNote})`)
+}
+
+const OPEN = new Set(['new', 'draft_ready', 'needs_person', 'approved_draft_in_gmail'])
+
+/** Past the promised update time, or the customer has had no reply within cs_first_reply_hours. */
+export function overdueReason(c: Pick<CsConversation, 'status' | 'promised_update_at' | 'last_customer_at' | 'last_reply_at'>, now: Date, s: Pick<CsSettings, 'firstReplyHours'>): string | null {
+  if (!OPEN.has(c.status)) return null
+  if (c.promised_update_at && now.getTime() > new Date(c.promised_update_at).getTime() && (!c.last_reply_at || c.last_reply_at < c.promised_update_at)) {
+    return `Promised an update by ${fmtDayTime(c.promised_update_at)}`
+  }
+  const waiting = c.last_customer_at && (!c.last_reply_at || c.last_reply_at < c.last_customer_at)
+  if (waiting && now.getTime() > addWorkingHours(new Date(c.last_customer_at!), s.firstReplyHours).getTime()) {
+    return `No reply within ${s.firstReplyHours} working hours`
+  }
+  return null
+}
+
+/** One alert per overdue episode. Returns how many were alerted. */
+export async function alertOverdue(deps: CsDeps): Promise<number> {
+  const { data } = await deps.db.from('cs_conversations').select('*').in('status', [...OPEN]).limit(500)
+  let n = 0
+  for (const c of (data ?? []) as CsConversation[]) {
+    const why = overdueReason(c, deps.now, deps.settings)
+    if (!why) continue
+    const since = [c.last_customer_at, c.promised_update_at].filter(Boolean).sort().pop()!
+    if (c.overdue_alerted_at && c.overdue_alerted_at >= since) continue
+    await notifyTeamInApp(deps.db, {
+      title: `Customer service overdue: ${c.shopify_order_name ?? 'no order'} · ${topicName(c.topic)}`,
+      message: `${why}. Open Customer service to reply.`,
+      reference_id: c.id,
+      reference_type: 'cs_conversation',
+    })
+    await updateConversation(deps.db, c.id, { overdue_alerted_at: deps.now.toISOString() })
+    await logEvent(deps.db, c.id, 'overdue', why)
+    n++
+  }
+  return n
+}

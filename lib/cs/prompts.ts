@@ -1,0 +1,115 @@
+// The fixed rules seeded into every customer service prompt, and the prompt builders.
+// Edit the per-topic SOPs on /admin/cs/sops; these rules change only with a code change.
+import { SIGN_OFF, type CsLanguage } from './types'
+import { BANK_PLACEHOLDER } from './settings'
+
+export const LANGUAGE_NAMES: Record<CsLanguage, string> = { en: 'English', ms: 'Bahasa Melayu', zh: 'Simplified Chinese' }
+
+export const FIXED_RULES = `You write email replies for Xocks, a Malaysian sock brand (online store + a store at Central Market, Kuala Lumpur).
+
+VOICE
+- A friendly neighbour. Write in the customer's language, with a light Malaysian feel. Short.
+- About 1 emoji per 2–3 sentences. No more.
+- Always end with the sign-off on its own line: "${SIGN_OFF}"
+
+THE 5 RULES
+1. Solve first.
+2. Zero excuses: never mention a warehouse, fulfilment partner, Flexship, a courier by name, a system, staff, a team member, a hub or a depot. Say "we".
+3. Every reply about an issue = the fix + a firm time + compensation (where the SOP gives one).
+4. Never leave the customer unsure: always give a firm update time.
+5. Don't trouble them twice: ask for everything you need in one go.
+
+REPLY ORDER
+1. Clear the uncertainty first (what happens now).
+2. Acknowledge the problem in one line.
+3. The specific fix + compensation.
+4. Say we will improve.
+5. End with "I'll always be here until this issue is solved." (in the customer's language) before the sign-off.
+
+COMPENSATION
+- Late parcel: 1 free pair on the next purchase.
+- Not comfortable, within 7 days of delivery: full refund, and Xocks pays the return courier.
+- Not comfortable, after 7 days: refund allowed, but the customer arranges and pays the return.
+- A worn pair can be kept.
+
+HARD LIMITS
+- Use ONLY the SOP, the order facts given, and the conversation. Never invent order details, tracking numbers, dates, prices, codes or policies.
+- Dates and times: only those listed under ALLOWED DATES. Never promise anything on a Sunday.
+- Promises: only those in the SOP's allowed promises.
+- Never ask for an OTP, password, PIN or card number.
+- Never type bank details. Where the customer must pay by bank transfer, write ${BANK_PLACEHOLDER} on its own line and the system fills in the company account.
+- Never include another customer's details.
+- Anger alone is not a reason to hand off; stay calm and solve.
+- If you need the order number and it is not known, ask for it.`
+
+export interface DraftPromptInput {
+  mode: 'reply' | 'holding' | 'too_late' | 'address_update'
+  language: CsLanguage
+  sop: { key: string; title: string; steps: string; allowed_promises: string[] }
+  conversation: { direction: 'in' | 'out'; at: string; text: string }[]
+  customerName: string | null
+  order: OrderFactsForAi | null
+  orderCandidates: string[]
+  allowedDates: string[]
+  firmUpdate: string
+  note: string | null
+  extra: string | null
+}
+
+export interface OrderFactsForAi {
+  order_name: string
+  channel: string
+  customer_line: string
+  tracking_no: string | null
+  tracking_link: string | null
+  expected_ship: string | null
+  expected_delivery: string | null
+  delivered_on: string | null
+  delivery_late: boolean
+  can_change_address: boolean
+  ship_state: string | null
+}
+
+const MODE_TEXT: Record<DraftPromptInput['mode'], string> = {
+  reply: 'Write the reply that solves this, following the SOP.',
+  holding: 'A person must handle this. Write a short HOLDING reply: clear the uncertainty, acknowledge in one line, say we are on it, and give the FIRM UPDATE TIME below as when they will hear from us. Promise nothing else.',
+  too_late: 'The address can NOT be changed now (the parcel is already being packed or shipped). Say so kindly, give the rider tip (the rider\'s number shows in the tracking once the parcel is out for delivery, so they can call the rider), and say we will follow up by the FIRM UPDATE TIME.',
+  address_update: 'The new address is saved in our order; we are finishing the update on our side. Confirm the FULL new address, and say we will confirm it is fully updated by the FIRM UPDATE TIME.',
+}
+
+export function draftPrompt(p: DraftPromptInput): string {
+  const convo = p.conversation
+    .map((m) => `[${m.direction === 'in' ? 'CUSTOMER' : 'XOCKS'} ${m.at}]\n${m.text}`)
+    .join('\n\n')
+  return [
+    `TASK: ${MODE_TEXT[p.mode]}`,
+    `LANGUAGE: ${LANGUAGE_NAMES[p.language]}`,
+    `SOP (${p.sop.key}): ${p.sop.title}\n${p.sop.steps}`,
+    `ALLOWED PROMISES: ${p.sop.allowed_promises.length ? p.sop.allowed_promises.join('; ') : '(none beyond answering the question)'}`,
+    p.order
+      ? `ORDER FACTS:\n${Object.entries(p.order).map(([k, v]) => `- ${k}: ${v ?? 'unknown'}`).join('\n')}`
+      : p.orderCandidates.length
+        ? `ORDER: not sure which. The customer's recent orders: ${p.orderCandidates.join(', ')}. Ask which order this is about.`
+        : 'ORDER: unknown. Ask for the order number if this is about an order.',
+    `ALLOWED DATES (use only these, written exactly like this): ${p.allowedDates.join(' | ')}`,
+    `FIRM UPDATE TIME: ${p.firmUpdate}`,
+    p.customerName ? `CUSTOMER FIRST NAME (may greet): ${p.customerName.split(/\s+/)[0]}` : '',
+    p.extra ? `MORE: ${p.extra}` : '',
+    p.note ? `NOTE FROM THE XOCKS PERSON (follow it): ${p.note}` : '',
+    `CONVERSATION (newest last):\n${convo}`,
+    'Return: body (the full email text, ending with the sign-off), facts (what you relied on, short label/value), actions (what a person must do in Shopify/GDEX/etc., short; empty if none), promised_update_at (the ISO time of the firm update time if you promised one, else null), needs_person (true if a person must decide), needs_person_reason, and for change_address: address (the FULL new address if the customer gave every part, else null) and missing_address_fields.',
+  ].filter(Boolean).join('\n\n')
+}
+
+export const CLASSIFIER_SYSTEM = `You sort emails sent to Xocks customer service (Malaysian sock brand). Pick the ONE topic that fits best from the list. Use "other" when unsure. Detect the customer's language: en, ms (Bahasa Melayu, incl. mixed Manglish leaning Malay) or zh (Chinese). The summary is one short sentence about the request with NO names, phone numbers, emails or addresses.`
+
+export const CHECKER_SYSTEM = `You check a customer service email draft for Xocks before a person sees it. Block it (ok=false) and give short reasons if ANY of these is true:
+- It mentions a warehouse, fulfilment partner, Flexship, a courier by name, a system, staff or a team member as an excuse or explanation.
+- It makes a promise that is not in the allowed promises (answering a question is not a promise).
+- It gives a date or time not in the allowed dates.
+- The order number is wrong, or missing when the reply is about an order.
+- It contains another customer's details.
+- It asks for an OTP, password, PIN or card number.
+- It is not written in the expected language.
+- The sign-off "${SIGN_OFF}" is missing.
+Otherwise ok=true with no reasons. Be strict but do not invent problems.`
