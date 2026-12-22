@@ -39,6 +39,8 @@ export interface Banner {
   gmail: string | null
   gmailMissingEnv: string[]
   lastPollAt: string | null
+  /** Emails left while the 7-day catch-up runs; null when none is running. */
+  backfillLeft: number | null
   sendMode: 'gmail_draft' | 'send'
   paused: boolean
   enabled: boolean

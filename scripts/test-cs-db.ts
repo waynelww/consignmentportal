@@ -14,9 +14,9 @@ import type { CsAi, ClassifyResult, DraftResult } from '../lib/cs/ai'
 import { runAction } from '../lib/cs/actions'
 import { runAddressChange, type AddressDeps, type ShopifyOrderLive } from '../lib/cs/address'
 import { loadConversation, type CsDeps } from '../lib/cs/core'
-import { connectGmail, gmailStatus, GmailScopeMissing, GmailWrongAccount, GMAIL_SECRET_KEYS, HistoryExpired, httpGmail, type GmailApi, type GmailHistory } from '../lib/cs/gmail'
+import { connectGmail, getBackfill, gmailStatus, GmailError, GmailRateLimited, GmailScopeMissing, GmailWrongAccount, GMAIL_SECRET_KEYS, HistoryExpired, httpGmail, type GmailApi, type GmailHistory } from '../lib/cs/gmail'
 import { b64urlEncode, decodeRaw, type GmailMessage } from '../lib/cs/mime'
-import { BACKFILL_QUERY, pollInbox } from '../lib/cs/poll'
+import { BACKFILL_QUERY, MAX_FETCH_PER_RUN, pollInbox, RATE_LIMIT_STOP } from '../lib/cs/poll'
 import { csSettingsFromRows } from '../lib/cs/settings'
 import { CS_LABELS, CS_MAILBOX, SIGN_OFF, type CsConversation, type CsSettings, type NewAddress } from '../lib/cs/types'
 import type { FlexshipEditClient } from '../lib/flexship/edit'
@@ -56,15 +56,20 @@ interface FakeGmail extends GmailApi {
   /** Send attempts that are delivered but whose request then times out. */
   timeoutAfterSend: number
   calls: string[]
+  /** messages.get calls answered so far; after quotaAfterGets of them, Gmail says "Quota exceeded". */
+  gets: number
+  quotaAfterGets: number
+  /** A non-rate-limit failure for messages.get (e.g. a real 403). */
+  failGet: Error | null
   deliver(m: { from: string; threadId: string; subject: string; body: string; at: string; labels?: string[]; headers?: Record<string, string> }): string
 }
-function fakeGmail(): FakeGmail {
+function fakeGmail(prefix = 'm'): FakeGmail {
   let seq = 0
   const labels: { id: string; name: string }[] = [{ id: 'INBOX', name: 'INBOX' }]
   const g: FakeGmail = {
-    msgs: new Map(), historyAdds: [], historyId: 1000, expired: false, drafts: new Map(), sent: [], threadLabels: new Map(), failSend: 0, timeoutAfterSend: 0, calls: [],
+    msgs: new Map(), historyAdds: [], historyId: 1000, expired: false, drafts: new Map(), sent: [], threadLabels: new Map(), failSend: 0, timeoutAfterSend: 0, calls: [], gets: 0, quotaAfterGets: Infinity, failGet: null,
     deliver(m) {
-      const id = `m${++seq}`
+      const id = `${prefix}${++seq}`
       const headers = [
         { name: 'From', value: m.from }, { name: 'To', value: CS_MAILBOX }, { name: 'Subject', value: m.subject },
         { name: 'Date', value: new Date(m.at).toUTCString() },
@@ -82,7 +87,8 @@ function fakeGmail(): FakeGmail {
     async profile() { g.calls.push('profile'); return { emailAddress: CS_MAILBOX, historyId: String(g.historyId) } },
     async listMessages(q) {
       g.calls.push(`list:${q}`)
-      return { messages: [...g.msgs.values()].map((m) => ({ id: m.id, threadId: m.threadId })) }
+      // Like Gmail: newest first.
+      return { messages: [...g.msgs.values()].reverse().map((m) => ({ id: m.id, threadId: m.threadId })) }
     },
     async history(start): Promise<GmailHistory> {
       g.calls.push(`history:${start}`)
@@ -91,7 +97,15 @@ function fakeGmail(): FakeGmail {
       const adds = g.historyAdds.slice(Math.max(0, from))
       return { history: adds.map((a) => ({ messagesAdded: [{ message: a }] })), historyId: String(g.historyId) }
     },
-    async getMessage(id) { const m = g.msgs.get(id); if (!m) throw new Error('no message'); return m },
+    async getMessage(id) {
+      g.calls.push(`get:${id}`)
+      if (g.failGet) throw g.failGet
+      if (g.gets >= g.quotaAfterGets) throw new GmailRateLimited("Gmail rate limit (403): Quota exceeded for quota metric 'Total Query Cost'")
+      const m = g.msgs.get(id)
+      if (!m) throw new GmailError(404, 'Gmail 404: Not Found')
+      g.gets += 1
+      return m
+    },
     async getThread(id) { return { id, messages: [...g.msgs.values()].filter((m) => m.threadId === id) } },
     async listLabels() { return labels },
     async createLabel(name) { const l = { id: `Label_${labels.length}`, name }; labels.push(l); return l },
@@ -725,6 +739,147 @@ async function main() {
     assert.match(r.message, /Connect Gmail/)
   })
   srv.close()
+
+  // ── Gmail rate limits: keep progress, resume the backfill, history mode keeps its start ──
+  const secret = async (k: string) => (await db.from('hr_secrets').select('value').eq('key', k).maybeSingle()).data?.value as string | undefined
+  const stored = async (pfx: string) => ((await db.from('cs_messages').select('gmail_message_id').like('gmail_message_id', `${pfx}%`)).data ?? []).map((r) => r.gmail_message_id as string)
+  const fresh = async () => { await db.from('hr_secrets').delete().in('key', [GMAIL_SECRET_KEYS.historyId, GMAIL_SECRET_KEYS.backfill, GMAIL_SECRET_KEYS.lastPollResult]) }
+  const q = fakeGmail('q')
+  await step('rate limit: backfill stops cleanly after N messages, keeps them and a checkpoint (ok, no historyId)', async () => {
+    await fresh()
+    // Our reply in a thread whose customer email is older than 7 days: listed first, it must still create the thread.
+    q.deliver({ from: `Xocks <${CS_MAILBOX}>`, threadId: 'tq-old', subject: 'Re: my socks', body: 'Thanks, all sorted.', at: at(600), labels: ['SENT'] })
+    for (let i = 0; i < 30; i++) q.deliver({ from: `Cust ${i % 3} <c${i % 3}@example.test>`, threadId: `tq-${i % 3}`, subject: `Question ${i % 3}`, body: `Which size fits? (${i})`, at: at(500 - i) })
+    q.quotaAfterGets = 10
+    const startHistory = String(q.historyId)
+    const s = await pollInbox(await deps(q, ai), { actor: 'test' })
+    assert.equal(s.ok, true, s.stopped)
+    assert.equal(s.rateLimited, true)
+    assert.equal(s.stopped, RATE_LIMIT_STOP)
+    assert.equal(s.fetched, 10)
+    assert.equal(s.leftForNextRun, 21)
+    assert.equal((await stored('q')).length, 10, 'the 10 fetched messages are stored')
+    assert.equal(await secret(GMAIL_SECRET_KEYS.historyId), undefined, 'historyId only saved at the end')
+    const cp = (await getBackfill(db))!
+    assert.equal(cp.historyId, startHistory)
+    assert.equal(cp.pending.length, 21)
+    assert.equal(cp.total, 31)
+    assert.ok(s.processed >= 1, 'drafting still ran for stored conversations')
+    assert.equal((await convByThread('tq-old')).status, 'not_cs')
+    const st = await gmailStatus(db)
+    assert.equal(st.backfillLeft, 21)
+    assert.match(st.lastPoll!.text, /Read 10 emails.*21 left.*Gmail rate limit — continues next run/)
+    assert.ok(!/@/.test(st.lastPoll!.text))
+  })
+  await step('rate limit: the next run continues the same backfill (no relisting), finishes, then saves historyId', async () => {
+    q.quotaAfterGets = Infinity
+    q.calls.length = 0
+    q.deliver({ from: 'Late <late@example.test>', threadId: 'tq-late', subject: 'Hello', body: 'Arrived during the catch-up', at: at(5) })
+    const s = await pollInbox(await deps(q, ai), { actor: 'test' })
+    assert.equal(s.ok, true, s.stopped)
+    assert.equal(s.rateLimited, undefined)
+    assert.equal(s.mode, 'backfill')
+    assert.ok(!q.calls.some((c) => c.startsWith('list:') || c === 'profile'), 'continued from the checkpoint')
+    assert.equal(s.fetched, 21)
+    assert.equal(s.leftForNextRun, 0)
+    const ids = await stored('q')
+    assert.equal(ids.length, 31)
+    assert.equal(new Set(ids).size, ids.length, 'no duplicate cs_messages')
+    assert.equal(await getBackfill(db), null, 'checkpoint gone')
+    assert.equal(await secret(GMAIL_SECRET_KEYS.historyId), String(Number(q.historyId) - 1), 'the historyId taken when the backfill started')
+    assert.equal((await gmailStatus(db)).backfillLeft, null)
+    // The message that arrived during the catch-up comes in through history mode.
+    const h = await pollInbox(await deps(q, ai), { actor: 'test' })
+    assert.equal(h.mode, 'history')
+    assert.equal(h.fetched, 1)
+    assert.equal((await stored('q')).length, 32)
+  })
+  await step('a thread first seen through our own reply becomes a CS conversation when the customer writes', async () => {
+    q.deliver({ from: 'Old Cust <old@example.test>', threadId: 'tq-old', subject: 'Re: my socks', body: 'One more question: which size for kids?', at: at(3) })
+    const s = await pollInbox(await deps(q, ai), { actor: 'test' })
+    assert.equal(s.fetched, 1)
+    const c = await convByThread('tq-old')
+    assert.notEqual(c.status, 'not_cs')
+    assert.equal(c.customer_email, 'old@example.test')
+    assert.equal(c.sender_kind, 'person')
+  })
+  await step('rate limit in history mode: the next run re-reads from the same startHistoryId; nothing lost or doubled', async () => {
+    const start = (await secret(GMAIL_SECRET_KEYS.historyId))!
+    for (let i = 0; i < 5; i++) q.deliver({ from: 'Dee <dee@example.test>', threadId: 'tq-h', subject: 'Order?', body: `Where is my order (${i})`, at: at(2) })
+    q.gets = 0
+    q.quotaAfterGets = 2
+    q.calls.length = 0
+    const s1 = await pollInbox(await deps(q, ai), { actor: 'test' })
+    assert.equal(s1.ok, true)
+    assert.equal(s1.rateLimited, true)
+    assert.equal(s1.mode, 'history')
+    assert.equal(s1.fetched, 2)
+    assert.equal(s1.leftForNextRun, 3)
+    assert.equal(await secret(GMAIL_SECRET_KEYS.historyId), start, 'historyId not moved')
+    q.quotaAfterGets = Infinity
+    q.calls.length = 0
+    const s2 = await pollInbox(await deps(q, ai), { actor: 'test' })
+    assert.ok(q.calls.includes(`history:${start}`), 'same startHistoryId')
+    assert.equal(s2.fetched, 3)
+    assert.equal(s2.leftForNextRun, 0)
+    assert.equal(await secret(GMAIL_SECRET_KEYS.historyId), String(q.historyId))
+    const ids = await stored('q')
+    assert.equal(ids.length, 38)
+    assert.equal(new Set(ids).size, ids.length)
+  })
+  await step('a real Gmail 403 (insufficient permission) is NOT a rate limit: the run stops with an error', async () => {
+    q.deliver({ from: 'Eve <eve@example.test>', threadId: 'tq-e', subject: 'Hi', body: 'Hello', at: at(1) })
+    q.failGet = new GmailError(403, 'Gmail 403: Request had insufficient authentication scopes.')
+    const start = await secret(GMAIL_SECRET_KEYS.historyId)
+    const s = await pollInbox(await deps(q, ai), { actor: 'test' })
+    q.failGet = null
+    assert.equal(s.ok, false)
+    assert.match(s.stopped ?? '', /403/)
+    assert.equal(await secret(GMAIL_SECRET_KEYS.historyId), start)
+    assert.ok((await events(null, 'poll_error')).some((e) => /403/.test(e.body ?? '')))
+    assert.equal((await gmailStatus(db)).lastPoll!.ok, false)
+    const ok = await pollInbox(await deps(q, ai), { actor: 'test' })
+    assert.equal(ok.fetched, 1)
+  })
+  await step(`cap: at most ${MAX_FETCH_PER_RUN} messages fetched per run; the rest wait for the next run`, async () => {
+    await fresh()
+    const c = fakeGmail('k')
+    for (let i = 0; i < 120; i++) c.deliver({ from: `K <k${i % 4}@example.test>`, threadId: `tk-${i % 4}`, subject: 'Socks', body: `Question ${i}`, at: at(400 - i) })
+    const s1 = await pollInbox(await deps(c, ai), { actor: 'test' })
+    assert.equal(s1.ok, true)
+    assert.equal(s1.fetched, MAX_FETCH_PER_RUN)
+    assert.equal(s1.leftForNextRun, 20)
+    assert.equal((await getBackfill(db))!.pending.length, 20)
+    const s2 = await pollInbox(await deps(c, ai), { actor: 'test' })
+    assert.equal(s2.fetched, 20)
+    const ids = await stored('k')
+    assert.equal(ids.length, 120)
+    assert.equal(new Set(ids).size, 120)
+    assert.equal(await getBackfill(db), null)
+  })
+  await step('429 from Gmail then success → the client retries; the message is stored once', async () => {
+    await fresh()
+    const r = fakeGmail('r')
+    r.deliver({ from: 'Rae <rae@example.test>', threadId: 'tr-1', subject: 'Hi', body: 'Hello', at: at(1) })
+    let hits = 0
+    const gs = createServer((req, res) => {
+      hits += 1
+      const id = decodeURIComponent((req.url ?? '').split('/messages/')[1]?.split('?')[0] ?? '')
+      if (hits === 1) { res.writeHead(429, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'Too many requests' } })); return }
+      res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(r.msgs.get(id)))
+    })
+    await new Promise<void>((ok) => gs.listen(0, '127.0.0.1', ok))
+    const prev = process.env.GMAIL_API_BASE
+    process.env.GMAIL_API_BASE = `http://127.0.0.1:${(gs.address() as AddressInfo).port}`
+    try {
+      const http = httpGmail(db, { accessToken: async () => 't', minGapMs: 0, retryDelaysMs: [10, 10, 10] })
+      const s = await pollInbox(await deps({ ...r, getMessage: http.getMessage }, ai), { actor: 'test' })
+      assert.equal(s.ok, true, s.stopped)
+      assert.equal(s.fetched, 1)
+      assert.equal(hits, 2, 'one retry')
+      assert.equal((await stored('r')).length, 1)
+    } finally { process.env.GMAIL_API_BASE = prev; gs.close() }
+  })
 
   // ── Privacy ──
   await step('logs: run summaries and events never hold email text, names or addresses', async () => {

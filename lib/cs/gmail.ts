@@ -25,7 +25,40 @@ export const GMAIL_SECRET_KEYS = {
   status: 'google_gmail_status', // 'connected' | 'disconnected'
   historyId: 'cs_gmail_history_id',
   lastPollAt: 'cs_gmail_last_poll_at',
+  /** JSON BackfillCheckpoint while a 7-day backfill is in progress (message ids only, no content). */
+  backfill: 'cs_gmail_backfill',
+  /** JSON LastPollResult: counts and a plain-words result of the last poll (no customer data). */
+  lastPollResult: 'cs_gmail_last_poll_result',
 } as const
+
+/** A 7-day backfill that is still being read: the next run continues it instead of starting over. */
+export interface BackfillCheckpoint {
+  /** The mailbox historyId taken when the backfill started: saved (history mode) once pending is empty. */
+  historyId: string
+  /** Gmail message ids listed but not stored yet. */
+  pending: string[]
+  total: number
+  startedAt: string
+}
+export interface LastPollResult {
+  at: string
+  ok: boolean
+  /** Plain words, e.g. "Read 25 new emails" or "Gmail rate limit — continues next run". */
+  text: string
+  fetched: number
+  left: number
+}
+
+export async function getBackfill(db: SupabaseClient): Promise<BackfillCheckpoint | null> {
+  const v = await getHrSecret(db, GMAIL_SECRET_KEYS.backfill)
+  if (!v) return null
+  try {
+    const c = JSON.parse(v) as BackfillCheckpoint
+    return c && typeof c.historyId === 'string' && Array.isArray(c.pending) ? c : null
+  } catch {
+    return null
+  }
+}
 
 const appUrl = () => (process.env.NEXT_PUBLIC_APP_URL || 'https://consignmentportal.vercel.app').replace(/\/+$/, '')
 export const gmailRedirectUri = () => `${appUrl()}/api/cs/gmail/callback`
@@ -57,6 +90,22 @@ export class GmailError extends Error {
   constructor(public status: number, msg: string) {
     super(msg)
   }
+}
+/** Gmail's per-user quota / rate limit (429, or 403 rateLimitExceeded / userRateLimitExceeded / "Quota exceeded"). Not a failure: wait and continue next run. */
+export class GmailRateLimited extends GmailError {
+  constructor(msg = 'Gmail rate limit') {
+    super(429, msg)
+  }
+}
+
+/** Is this Gmail error response a rate limit (vs. a real refusal such as insufficient permission)? */
+export function isGmailRateLimit(status: number, body: unknown): boolean {
+  if (status === 429) return true
+  if (status !== 403) return false
+  const e = (body as { error?: { message?: string; status?: string; errors?: { reason?: string }[]; details?: { reason?: string }[] } } | null)?.error
+  const reasons = [...(e?.errors ?? []), ...(e?.details ?? [])].map((x) => String(x?.reason ?? ''))
+  if (reasons.some((r) => /^(rateLimitExceeded|userRateLimitExceeded|RATE_LIMIT_EXCEEDED|quotaExceeded)$/i.test(r))) return true
+  return /quota exceeded|rate limit exceeded|user-rate limit/i.test(String(e?.message ?? ''))
 }
 
 // ── Signed OAuth state ────────────────────────────────────────────────────────────────────
@@ -148,20 +197,32 @@ export interface GmailStatus {
   /** 'disconnected' after Google refused the token (invalid_grant): reconnect. */
   status: 'connected' | 'disconnected' | 'never'
   lastPollAt: string | null
+  /** The last poll's result in plain words (counts only). */
+  lastPoll: LastPollResult | null
+  /** Emails still to read while the 7-day catch-up is in progress; null when none is running. */
+  backfillLeft: number | null
   missingEnv: string[]
   redirectUri: string
 }
 
 export async function gmailStatus(db: SupabaseClient): Promise<GmailStatus> {
-  const [token, account, connectedAt, status, lastPollAt] = await Promise.all([
+  const [token, account, connectedAt, status, lastPollAt, lastResult, backfill] = await Promise.all([
     getHrSecret(db, GMAIL_SECRET_KEYS.refreshToken),
     getHrSecret(db, GMAIL_SECRET_KEYS.account),
     getHrSecret(db, GMAIL_SECRET_KEYS.connectedAt),
     getHrSecret(db, GMAIL_SECRET_KEYS.status),
     getHrSecret(db, GMAIL_SECRET_KEYS.lastPollAt),
+    getHrSecret(db, GMAIL_SECRET_KEYS.lastPollResult),
+    getBackfill(db),
   ])
   const st = status === 'disconnected' ? 'disconnected' : token ? 'connected' : 'never'
-  return { connected: !!token && st === 'connected', account, connectedAt, status: st, lastPollAt, missingEnv: missingGmailEnv(), redirectUri: gmailRedirectUri() }
+  let lastPoll: LastPollResult | null = null
+  try { lastPoll = lastResult ? (JSON.parse(lastResult) as LastPollResult) : null } catch { lastPoll = null }
+  return {
+    connected: !!token && st === 'connected', account, connectedAt, status: st, lastPollAt, lastPoll,
+    backfillLeft: backfill ? backfill.pending.length : null,
+    missingEnv: missingGmailEnv(), redirectUri: gmailRedirectUri(),
+  }
 }
 
 /** Google refused the token: mark it, alert admins once, keep the poll stopped until reconnect. */
@@ -213,9 +274,31 @@ export interface GmailApi {
 // Gmail's own labels: XCMS never adds or removes these (no archive, no mark-read, no trash).
 const SYSTEM_LABEL = /^(INBOX|UNREAD|TRASH|SPAM|STARRED|IMPORTANT|SENT|DRAFT|CHAT|CATEGORY_\w+)$/
 
-export function httpGmail(db: SupabaseClient): GmailApi {
+export interface HttpGmailOptions {
+  /** Waits before retry 1, 2, 3 after a rate limit (default 1 s, 4 s, 10 s; plus up to 25% jitter). */
+  retryDelaysMs?: number[]
+  /** Minimum gap between Gmail calls (default 200 ms ≈ 5 calls a second). */
+  minGapMs?: number
+  sleep?: (ms: number) => Promise<void>
+  /** Tests only: a fixed access token (skips the token refresh). */
+  accessToken?: () => Promise<string>
+}
+
+export function httpGmail(db: SupabaseClient, o: HttpGmailOptions = {}): GmailApi {
+  const delays = o.retryDelaysMs ?? [1000, 4000, 10_000]
+  const minGap = o.minGapMs ?? Number(process.env.CS_GMAIL_MIN_GAP_MS ?? 200)
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  let nextSlot = 0
+  /** Simple spacing: one call every minGap ms at most (calls are sequential in practice). */
+  const pace = async () => {
+    const now = Date.now()
+    const at = Math.max(now, nextSlot)
+    nextSlot = at + minGap
+    if (at > now) await sleep(at - now)
+  }
   let token: { value: string; until: number } | null = null
   const access = async () => {
+    if (o.accessToken) return o.accessToken()
     if (token && token.until > Date.now() + 30_000) return token.value
     const refresh = await getHrSecret(db, GMAIL_SECRET_KEYS.refreshToken)
     if (!refresh) throw new GmailDisconnected('Gmail is not connected: Customer service → Settings → Connect Gmail')
@@ -229,26 +312,40 @@ export function httpGmail(db: SupabaseClient): GmailApi {
     }
   }
   const call = async <T>(method: string, path: string, body?: unknown, opts: { allow404?: boolean } = {}): Promise<T | null> => {
-    const res = await fetch(`${apiBase()}/gmail/v1/users/me/${path}`, {
-      method,
-      headers: { Authorization: `Bearer ${await access()}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-      cache: 'no-store',
-      signal: AbortSignal.timeout(20_000),
-    })
-    if (res.status === 404 && opts.allow404) return null
-    if (res.status === 401) {
-      token = null
-      throw new GmailError(401, 'Gmail refused the access token')
+    for (let attempt = 0; ; attempt++) {
+      await pace()
+      const res = await fetch(`${apiBase()}/gmail/v1/users/me/${path}`, {
+        method,
+        headers: { Authorization: `Bearer ${await access()}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+        cache: 'no-store',
+        signal: AbortSignal.timeout(20_000),
+      })
+      if (res.status === 404 && opts.allow404) return null
+      if (res.status === 401) {
+        token = null
+        throw new GmailError(401, 'Gmail refused the access token')
+      }
+      if (!res.ok) {
+        // Only Google's short error message: never a message body.
+        const j = (await res.json().catch(() => ({}))) as { error?: { message?: string } }
+        const short = String(j.error?.message ?? res.statusText).slice(0, 160)
+        if (isGmailRateLimit(res.status, j)) {
+          // A rate-limited request was not carried out, so trying it again is safe (even a send).
+          if (attempt < delays.length) {
+            const retryAfter = Number(res.headers.get('retry-after'))
+            const wait = Math.max(delays[attempt] * (1 + Math.random() * 0.25), Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 15) * 1000 : 0)
+            await sleep(wait)
+            continue
+          }
+          throw new GmailRateLimited(`Gmail rate limit (${res.status}): ${short}`)
+        }
+        throw new GmailError(res.status, `Gmail ${res.status}: ${short}`)
+      }
+      if (res.status === 204) return {} as T
+      const text = await res.text()
+      return (text ? JSON.parse(text) : {}) as T
     }
-    if (!res.ok) {
-      // Only Google's short error message: never a message body.
-      const j = (await res.json().catch(() => ({}))) as { error?: { message?: string } }
-      throw new GmailError(res.status, `Gmail ${res.status}: ${String(j.error?.message ?? res.statusText).slice(0, 160)}`)
-    }
-    if (res.status === 204) return {} as T
-    const text = await res.text()
-    return (text ? JSON.parse(text) : {}) as T
   }
   const must = async <T>(p: Promise<T | null>) => (await p) as T
   return {

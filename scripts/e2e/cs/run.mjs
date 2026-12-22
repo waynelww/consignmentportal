@@ -62,7 +62,7 @@ async function rest(p, init = {}) {
   if (!res.ok) throw new Error(`${p}: ${res.status} ${await res.text()}`)
   return res.status === 204 ? null : res.json().catch(() => null)
 }
-const GMAIL_KEYS = ['google_gmail_refresh_token', 'google_gmail_account', 'google_gmail_connected_at', 'google_gmail_status', 'cs_gmail_history_id', 'cs_gmail_last_poll_at']
+const GMAIL_KEYS = ['google_gmail_refresh_token', 'google_gmail_account', 'google_gmail_connected_at', 'google_gmail_status', 'cs_gmail_history_id', 'cs_gmail_last_poll_at', 'cs_gmail_backfill', 'cs_gmail_last_poll_result']
 let sopsBefore = null
 async function resetData() {
   for (const t of ['cs_events', 'cs_drafts', 'cs_messages', 'cs_conversations']) await rest(`${t}?id=not.is.null`, { method: 'DELETE' })
@@ -373,7 +373,7 @@ async function flow(browser, cookies, viewport, phone) {
     await page.goto(`${APP}/admin/cs`); await inboxReady(page)
     const r = await checkNow(page, S)
     ok(r.status === 200, `HTTP ${r.status}`)
-    ok(/13 new email/.test(r.text), r.text)
+    ok(/13 email\(s\) read/.test(r.text), r.text)
     ok(await rest('settings?select=key&key=eq.cs_gmail_history_id').then(() => true), '')
     const hist = await rest('hr_secrets?select=key&key=eq.cs_gmail_history_id')
     ok(hist.length === 1, 'history id not saved')
@@ -620,7 +620,12 @@ async function flow(browser, cookies, viewport, phone) {
     await page.goto(`${APP}/admin/cs`); await inboxReady(page)
     ok(!(await tid(page, 'cs-banner-gmail').count()), 'banner still there')
     const r = await checkNow(page, S)
-    ok(/1 new email/.test(r.text), r.text)
+    ok(/1 email\(s\) read/.test(r.text), r.text)
+    // Settings shows the last check in plain words (counts only), and no catch-up line once it is done.
+    await page.goto(`${APP}/admin/cs/settings`); await tid(page, 'cs-connected').waitFor()
+    const last = (await tid(page, 'cs-last-poll').textContent()) ?? ''
+    ok(/Last check .*Read 1 email/.test(last) && !/@/.test(last), last)
+    ok(!(await tid(page, 'cs-catching-up').count()), 'catch-up line after the backfill finished')
   })
   await check(S, 'settings: Disconnect asks first (Cancel), then disconnects; Connect again', async () => {
     await page.goto(`${APP}/admin/cs/settings`); await tid(page, 'cs-connected').waitFor()

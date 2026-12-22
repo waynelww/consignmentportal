@@ -1305,6 +1305,13 @@ XCMS reads the customer service mailbox (`CS_MAILBOX` in `lib/cs/types.ts`), sor
   - One Gmail thread = one conversation. Messages dedupe on the Gmail id.
   - Shop, marketplace, bulk and no-reply senders go to **Not CS**, with "Move back" for a wrong guess.
   - **Check now** on the inbox runs the same poll.
+  - **Gmail quota** (since 22 Dec 2026, after the first prod backfill hit "Quota exceeded … Units per minute per user" every run and stored nothing):
+    - `httpGmail` (`lib/cs/gmail.ts`) spaces calls ~200 ms apart (`CS_GMAIL_MIN_GAP_MS`). It treats 429, and a 403 whose reason/message says rateLimitExceeded / userRateLimitExceeded / "Quota exceeded", as a **rate limit**: it waits 1 s, 4 s, 10 s (+ jitter, or Retry-After up to 15 s) and tries again. Still limited → `GmailRateLimited`. Any other 403 (e.g. insufficient permission) is a real error: `poll_error`, `ok:false`.
+    - The poll fetches in batches of 25 and stores each batch straight away, at most **100 messages a run**. On a rate limit it stops cleanly: what is stored stays, `ok:true`, "Gmail rate limit — continues next run", and drafting still runs.
+    - The 7-day backfill keeps a checkpoint in `hr_secrets` **`cs_gmail_backfill`** (JSON: the historyId taken at its start + the message ids not stored yet). The next run continues it without listing again. Only when nothing is pending is `cs_gmail_history_id` saved and the checkpoint deleted. To restart a backfill from scratch, delete both keys.
+    - History mode saves the new historyId only once every listed message is stored, so a run cut short re-reads from the same start (dedupe on the Gmail id keeps it single).
+    - `cs_gmail_last_poll_result` holds the last run in plain words (counts only). Settings shows it, plus "Catching up on the last 7 days — X emails left" while a backfill runs.
+  - A thread first seen through our own reply (its customer email was older than 7 days) is Not CS (self) until the customer writes; then it is classified like a new one.
 - **Order link**, tried in this order:
   1. the order number in the email;
   2. the Shopify customer found by email (a picker if there are several);
