@@ -57,16 +57,6 @@ export async function PATCH(
     return Response.json({ error: `Cannot dispatch request with status: ${restockRequest.status}` }, { status: 400 })
   }
 
-  // UPDATE restock_request status
-  const { error: updateReqErr } = await supabase
-    .from('restock_requests')
-    .update({ status: 'dispatched', updated_at: new Date().toISOString() })
-    .eq('id', requestId)
-
-  if (updateReqErr) {
-    return Response.json({ error: 'Failed to update restock request', details: updateReqErr.message }, { status: 500 })
-  }
-
   // UPDATE linked delivery_order
   const { data: dispatchedDos, error: updateDoErr } = await supabase
     .from('delivery_orders')
@@ -83,6 +73,24 @@ export async function PATCH(
   if (updateDoErr) {
     return Response.json({ error: 'Failed to update delivery order', details: updateDoErr.message }, { status: 500 })
   }
+  if (!dispatchedDos || dispatchedDos.length === 0) {
+    return Response.json({ error: 'No delivery order found for this request' }, { status: 500 })
+  }
+
+  // UPDATE restock_request status (after the DO, so a missing DO leaves the request approved)
+  const { data: reqRows, error: updateReqErr } = await supabase
+    .from('restock_requests')
+    .update({ status: 'dispatched', updated_at: new Date().toISOString() })
+    .eq('id', requestId)
+    .select('id')
+
+  if (updateReqErr) {
+    return Response.json({ error: 'Failed to update restock request', details: updateReqErr.message }, { status: 500 })
+  }
+  if (!reqRows || reqRows.length === 0) {
+    return Response.json({ error: 'Restock request not updated' }, { status: 500 })
+  }
+
   await queueDriveUploadsSafe(
     await createServiceClient(),
     'delivery_order',

@@ -61,8 +61,21 @@ export async function PATCH(
     return Response.json({ error: `Cannot approve request with status: ${restockRequest.status}` }, { status: 400 })
   }
 
+  // UPDATE each item quantity_approved first, so a failure leaves the request pending
+  for (const item of items) {
+    const { data: itemRows, error: itemErr } = await supabase
+      .from('restock_request_items')
+      .update({ quantity_approved: item.quantity_approved })
+      .eq('id', item.id)
+      .eq('restock_request_id', requestId)
+      .select('id')
+    if (itemErr || !itemRows || itemRows.length === 0) {
+      return Response.json({ error: 'Restock item not updated', details: itemErr?.message ?? item.id }, { status: 500 })
+    }
+  }
+
   // UPDATE restock_request
-  const { error: updateReqErr } = await supabase
+  const { data: reqRows, error: updateReqErr } = await supabase
     .from('restock_requests')
     .update({
       status: 'approved',
@@ -72,18 +85,13 @@ export async function PATCH(
       updated_at: new Date().toISOString(),
     })
     .eq('id', requestId)
+    .select('id')
 
   if (updateReqErr) {
     return Response.json({ error: 'Failed to update restock request', details: updateReqErr.message }, { status: 500 })
   }
-
-  // UPDATE each item quantity_approved
-  for (const item of items) {
-    await supabase
-      .from('restock_request_items')
-      .update({ quantity_approved: item.quantity_approved })
-      .eq('id', item.id)
-      .eq('restock_request_id', requestId)
+  if (!reqRows || reqRows.length === 0) {
+    return Response.json({ error: 'Restock request not updated' }, { status: 500 })
   }
 
   const totalPairs = items.reduce((sum, i) => sum + i.quantity_approved, 0)

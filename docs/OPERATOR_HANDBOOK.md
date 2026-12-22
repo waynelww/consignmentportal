@@ -91,6 +91,15 @@ env vars. Key names: `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`,
     fewer than 4 pairs at Office; see "Store restock request: Office (HQ) check"
     below). Neither writes to Shopify, `location_stock` or `stock_transfers`, and
     no code may use those numbers to change stock.
+13. **A user-client write that RLS blocks does not error: it changes 0 rows.** Every
+    `.update()`/`.delete()` in `app/api` must `.select('id')` and treat 0 rows as a failure.
+    Store sale edits (`PATCH /api/sales/[saleId]`, `lib/sales/edit-sale.ts`) had this bug from
+    Sep to 22 Dec 2026: `sales` has no UPDATE policy for store_owner, so the sale never changed
+    while stock did. The route now checks access itself, then reads and writes with the admin
+    client in this order: sale (guarded on its old quantity) → stock (guarded on its old
+    quantity; on failure the sale is put back) → `stock_movements` row last. Tests:
+    `scripts/test-sale-edit.ts` (unit), `scripts/test-sale-edit-db.ts` (local DB),
+    `scripts/e2e/sale-edit/run.mjs` (E2E, local DB).
 
 ## WhatsApp (Cloud API)
 

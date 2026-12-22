@@ -35,7 +35,7 @@ export async function PATCH(
     return Response.json({ error: `Cannot approve period with status: ${period.status}` }, { status: 400 })
   }
 
-  const { error: updateErr } = await supabase
+  const { data: approvedRows, error: updateErr } = await supabase
     .from('commission_periods')
     .update({
       status: 'approved',
@@ -43,9 +43,13 @@ export async function PATCH(
       approved_at: new Date().toISOString(),
     })
     .eq('id', periodId)
+    .select('id')
 
   if (updateErr) {
     return Response.json({ error: 'Failed to approve commission period', details: updateErr.message }, { status: 500 })
+  }
+  if (!approvedRows || approvedRows.length === 0) {
+    return Response.json({ error: 'Commission period not updated' }, { status: 500 })
   }
 
   return Response.json({ success: true })

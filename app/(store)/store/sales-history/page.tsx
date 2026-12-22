@@ -153,20 +153,20 @@ export default function SalesHistoryPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ quantity: editQty }),
       })
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}))
-        throw new Error(body?.error ?? 'Failed to update sale')
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data?.success || typeof data.new_quantity !== 'number') {
+        throw new Error(data?.error ?? 'Failed to update sale')
       }
-      const data = await res.json()
-      // Update sale in local state
+      // Show what the server saved, never the typed value.
       setSales((prev) =>
         prev.map((s) =>
           s.id === editingSale.id
             ? {
                 ...s,
-                quantity: editQty,
+                quantity: data.new_quantity,
                 total_amount: data.total_amount,
                 commission_amount: data.commission_amount,
+                xocks_revenue: data.xocks_revenue ?? s.xocks_revenue,
               }
             : s
         )

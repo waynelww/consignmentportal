@@ -5,6 +5,7 @@
  */
 import { type NextRequest } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { createAdminClient } from '@/lib/supabase/admin'
 
 export async function POST(request: NextRequest) {
   const supabase = await createClient()
@@ -67,6 +68,10 @@ export async function DELETE(request: NextRequest) {
     return Response.json({ error: 'Invalid body' }, { status: 400 })
   }
 
-  await supabase.from('push_subscriptions').delete().eq('endpoint', body.endpoint).eq('user_id', user.id)
+  // push_subscriptions has no DELETE policy, so the user client deleted 0 rows. Admin client, scoped to this user.
+  const { data: removed, error } = await createAdminClient()
+    .from('push_subscriptions').delete().eq('endpoint', body.endpoint).eq('user_id', user.id).select('id')
+  if (error) return Response.json({ error: 'Failed to unsubscribe', details: error.message }, { status: 500 })
+  if (!removed || removed.length === 0) return Response.json({ error: 'Subscription not found' }, { status: 404 })
   return Response.json({ success: true })
 }

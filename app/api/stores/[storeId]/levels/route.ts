@@ -52,8 +52,9 @@ export async function PATCH(
   }
 
   if (pairs_per_code !== undefined) {
-    const { error } = await supabase.from('stores').update({ pairs_per_code, updated_at: new Date().toISOString() }).eq('id', storeId)
+    const { data: rows, error } = await supabase.from('stores').update({ pairs_per_code, updated_at: new Date().toISOString() }).eq('id', storeId).select('id')
     if (error) return Response.json({ error: 'Failed to set pairs per code', details: error.message }, { status: 500 })
+    if (!rows || rows.length === 0) return Response.json({ error: 'Pairs per code not updated' }, { status: 500 })
   }
 
   if (clear_overrides) {
@@ -65,13 +66,15 @@ export async function PATCH(
   }
 
   for (const o of overrides ?? []) {
-    const { error } = await supabase.from('store_inventory')
+    const { data: rows, error } = await supabase.from('store_inventory')
       .update(o.level === null
         ? { stocked_level: null, stocked_level_source: null }
         : { stocked_level: o.level, stocked_level_source: 'manual' })
       .eq('id', o.id)
       .eq('store_id', storeId)
+      .select('id')
     if (error) return Response.json({ error: 'Failed to save override', details: error.message }, { status: 500 })
+    if (!rows || rows.length === 0) return Response.json({ error: 'Override not saved (code not found for this store)' }, { status: 500 })
   }
 
   return Response.json({ ok: true })

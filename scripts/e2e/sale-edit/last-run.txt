@@ -1,0 +1,22 @@
+scope        | result | check
+-------------+--------+------
+api          | PASS   | store_owner edits another store's sale → 403, nothing changes
+api          | PASS   | quantity increase beyond stock → 400, nothing changes
+api          | PASS   | store_owner edits own sale 2 → 5 → sale, totals, commission, stock all change
+api          | PASS   | signed out → 401, nothing changes
+desktop-1280 | PASS   | starting list matches the database (qty 2, total RM 59.8, commission RM 17.94, stock 10, summary {"pairs":5,"revenue":149.5,"commission":44.85})
+desktop-1280 | PASS   | edit UP 2 → 4: list, totals, commission, stock match (qty 4, total RM 119.6, commission RM 35.88, stock 8, summary {"pairs":7,"revenue":209.3,"commission":62.79})
+desktop-1280 | PASS   | edit DOWN 4 → 1: list, totals, commission, stock match (qty 1, total RM 29.9, commission RM 8.97, stock 11, summary {"pairs":4,"revenue":119.6,"commission":35.88})
+desktop-1280 | PASS   | after reload the list still shows the saved values (qty 1, total RM 29.9, commission RM 8.97, stock 11, summary {"pairs":4,"revenue":119.6,"commission":35.88})
+desktop-1280 | PASS   | failed edit shows the error and the list keeps the saved quantity
+desktop-1280 | PASS   | no horizontal overflow on sales history
+desktop-1280 | PASS   | delete (dashboard → Edit → remove → Save) still works: sale gone, stock returned
+desktop-1280 | PASS   | no console errors
+phone-390    | PASS   | starting list matches the database (qty 2, total RM 59.8, commission RM 17.94, stock 10, summary {"pairs":5,"revenue":149.5,"commission":44.85})
+phone-390    | PASS   | edit UP 2 → 4: list, totals, commission, stock match (qty 4, total RM 119.6, commission RM 35.88, stock 8, summary {"pairs":7,"revenue":209.3,"commission":62.79})
+phone-390    | PASS   | edit DOWN 4 → 1: list, totals, commission, stock match (qty 1, total RM 29.9, commission RM 8.97, stock 11, summary {"pairs":4,"revenue":119.6,"commission":35.88})
+phone-390    | PASS   | after reload the list still shows the saved values (qty 1, total RM 29.9, commission RM 8.97, stock 11, summary {"pairs":4,"revenue":119.6,"commission":35.88})
+phone-390    | PASS   | failed edit shows the error and the list keeps the saved quantity
+phone-390    | PASS   | no horizontal overflow on sales history
+phone-390    | PASS   | delete (dashboard → Edit → remove → Save) still works: sale gone, stock returned
+phone-390    | PASS   | no console errors
