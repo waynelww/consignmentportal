@@ -17,7 +17,7 @@ interface TopicRow {
   stats: { drafts: number; unchangedPct: number; editedPct: number; rejectedPct: number; blockedPct: number; blocked7d: number; autoSent: number; readyForAuto: boolean; whyNot: string | null } | null
 }
 interface Data {
-  gmail: { connected: boolean; account: string | null; connectedAt: string | null; status: string; lastPollAt: string | null; missingEnv: string[]; redirectUri: string }
+  gmail: { connected: boolean; account: string | null; connectedAt: string | null; status: string; lastPollAt: string | null; lastPoll: { at: string; ok: boolean; text: string; fetched: number; left: number } | null; backfillLeft: number | null; missingEnv: string[]; redirectUri: string }
   settings: { enabled: boolean; sendMode: 'gmail_draft' | 'send'; paused: boolean; escalationEmails: string; model: string; firstReplyHours: number; bankSet: boolean }
   anthropicKey: boolean
   topics: TopicRow[]
@@ -107,7 +107,10 @@ export function CsSettingsPage() {
         ) : g.status === 'disconnected' ? (
           <p className="text-sm text-red-700" data-testid="cs-disconnected">Disconnected — reconnect. The inbox is not read until then.</p>
         ) : <p className="text-sm text-gray-700">Not connected. Sign in as info@xocks.co and tick the Gmail box.</p>}
-        {g.lastPollAt && <p className="text-xs text-gray-500">Inbox last read {fmtDayTime(g.lastPollAt)}</p>}
+        {g.backfillLeft != null && <p className="text-sm text-blue-800" data-testid="cs-catching-up">Catching up on the last 7 days — {g.backfillLeft} email{g.backfillLeft === 1 ? '' : 's'} left</p>}
+        {g.lastPoll ? (
+          <p className={cn('text-xs', g.lastPoll.ok ? 'text-gray-600' : 'text-red-700')} data-testid="cs-last-poll">Last check {fmtDayTime(g.lastPoll.at)}: {g.lastPoll.text}</p>
+        ) : g.lastPollAt && <p className="text-xs text-gray-500">Inbox last read {fmtDayTime(g.lastPollAt)}</p>}
         <p className="text-xs text-gray-500 break-all">Redirect URI (add it to the Google OAuth client): <code>{g.redirectUri}</code></p>
         <div className="flex flex-wrap gap-2">
           <a data-testid="cs-connect" href="/api/cs/gmail/connect" className={cn(btnDark, g.missingEnv.length && 'pointer-events-none opacity-50')} aria-disabled={g.missingEnv.length > 0}>

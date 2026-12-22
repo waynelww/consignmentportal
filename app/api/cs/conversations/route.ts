@@ -53,7 +53,7 @@ export async function GET(request: Request) {
     rows, counts: Object.fromEntries(counts),
     banner: {
       noEscalationEmails: settings.escalationEmails.length === 0,
-      gmail: gmail.status, gmailMissingEnv: gmail.missingEnv, lastPollAt: gmail.lastPollAt,
+      gmail: gmail.status, gmailMissingEnv: gmail.missingEnv, lastPollAt: gmail.lastPollAt, backfillLeft: gmail.backfillLeft,
       sendMode: settings.sendMode, paused: settings.paused, enabled: settings.enabled,
     },
   })

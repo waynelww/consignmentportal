@@ -16,7 +16,7 @@ import { csSettingsFromRows, BANK_PLACEHOLDER } from '../lib/cs/settings'
 import { topicStats } from '../lib/cs/stats'
 import { addWorkingHours, nextBatches } from '../lib/cs/time'
 import { overdueReason } from '../lib/cs/escalate'
-import { GmailError, signState, verifyState, type GmailApi } from '../lib/cs/gmail'
+import { GmailError, GmailRateLimited, httpGmail, isGmailRateLimit, signState, verifyState, type GmailApi } from '../lib/cs/gmail'
 import { sendFailureKind, sendReply } from '../lib/cs/core'
 import { CS_MAILBOX, SIGN_OFF, type CsConversation, type CsMessage } from '../lib/cs/types'
 import { mytDow } from '../lib/orders/time'
@@ -615,6 +615,81 @@ test('sendReply: an older SENT message with the same text is not mistaken for th
   assert.equal(sendFailureKind(new GmailError(503, 'x')), 'check')
   assert.equal(sendFailureKind(new GmailError(401, 'x')), 'retry')
   assert.equal(sendFailureKind(new GmailError(403, 'x')), 'stop')
+})
+
+// ── Gmail client: rate limits and pacing ─────────────────────────────────────────────────
+async function gmailServer(replies: { status: number; body: unknown; retryAfter?: string }[]) {
+  const hits: { path: string; at: number }[] = []
+  const srv = createServer((req: IncomingMessage, res: ServerResponse) => {
+    hits.push({ path: req.url ?? '', at: Date.now() })
+    const r = replies.shift() ?? { status: 200, body: { id: 'm1', threadId: 't1' } }
+    res.writeHead(r.status, { 'content-type': 'application/json', ...(r.retryAfter ? { 'retry-after': r.retryAfter } : {}) })
+    res.end(JSON.stringify(r.body))
+  })
+  await new Promise<void>((ok) => srv.listen(0, '127.0.0.1', ok))
+  const prev = process.env.GMAIL_API_BASE
+  process.env.GMAIL_API_BASE = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`
+  const waits: number[] = []
+  const api = (o: { minGapMs?: number } = {}) => httpGmail({} as never, { accessToken: async () => 'test-token', minGapMs: o.minGapMs ?? 0, sleep: async (ms) => { waits.push(ms) } })
+  const close = () => { process.env.GMAIL_API_BASE = prev; srv.close() }
+  return { hits, waits, api, close }
+}
+const QUOTA_403 = { error: { code: 403, message: "Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per minute per user' of service 'gmail.googleapis.com'", errors: [{ reason: 'rateLimitExceeded' }] } }
+
+test('gmail: which errors are a rate limit', () => {
+  assert.equal(isGmailRateLimit(429, {}), true)
+  assert.equal(isGmailRateLimit(403, QUOTA_403), true)
+  assert.equal(isGmailRateLimit(403, { error: { message: 'User-rate limit exceeded', errors: [{ reason: 'userRateLimitExceeded' }] } }), true)
+  assert.equal(isGmailRateLimit(403, { error: { message: "Quota exceeded for quota metric 'Queries'" } }), true)
+  assert.equal(isGmailRateLimit(403, { error: { message: 'Request had insufficient authentication scopes.', errors: [{ reason: 'insufficientPermissions' }] } }), false)
+  assert.equal(isGmailRateLimit(403, { error: { message: 'Delegation denied' } }), false)
+  assert.equal(isGmailRateLimit(500, QUOTA_403), false)
+  assert.ok(new GmailRateLimited() instanceof GmailError)
+  assert.equal(sendFailureKind(new GmailRateLimited()), 'retry')
+})
+test('gmail: 429 then success → retried after ~1 s, one result', async () => {
+  const g = await gmailServer([{ status: 429, body: { error: { message: 'Too many' } } }, { status: 200, body: { id: 'm9', threadId: 't9' } }])
+  try {
+    const m = await g.api().getMessage('m9')
+    assert.equal(m.id, 'm9')
+    assert.equal(g.hits.length, 2)
+    assert.equal(g.waits.length, 1)
+    assert.ok(g.waits[0] >= 1000 && g.waits[0] <= 1250, String(g.waits[0]))
+  } finally { g.close() }
+})
+test('gmail: 403 quota four times → 3 retries (1 s, 4 s, 10 s + jitter), then GmailRateLimited', async () => {
+  const g = await gmailServer([0, 1, 2, 3].map(() => ({ status: 403, body: QUOTA_403 })))
+  try {
+    await assert.rejects(g.api().getMessage('m1'), (e: unknown) => e instanceof GmailRateLimited && /Quota exceeded/.test((e as Error).message))
+    assert.equal(g.hits.length, 4)
+    const [a, b, c] = g.waits
+    assert.ok(a >= 1000 && a <= 1250 && b >= 4000 && b <= 5000 && c >= 10000 && c <= 12500, g.waits.join(','))
+  } finally { g.close() }
+})
+test('gmail: Retry-After is honoured (capped at 15 s)', async () => {
+  const g = await gmailServer([{ status: 429, body: {}, retryAfter: '7' }, { status: 200, body: { id: 'm1', threadId: 't1' } }])
+  try {
+    await g.api().getMessage('m1')
+    assert.ok(g.waits[0] >= 7000 && g.waits[0] < 7100, String(g.waits[0]))
+  } finally { g.close() }
+})
+test('gmail: a real 403 (insufficient permission) is NOT retried and is not a rate limit', async () => {
+  const g = await gmailServer([{ status: 403, body: { error: { message: 'Request had insufficient authentication scopes.', errors: [{ reason: 'insufficientPermissions' }] } } }])
+  try {
+    await assert.rejects(g.api().getMessage('m1'), (e: unknown) => e instanceof GmailError && !(e instanceof GmailRateLimited) && (e as GmailError).status === 403)
+    assert.equal(g.hits.length, 1)
+    assert.equal(g.waits.length, 0)
+  } finally { g.close() }
+})
+test('gmail: calls are spaced (default ~200 ms ≈ 5 a second)', async () => {
+  const g = await gmailServer([])
+  try {
+    const api = httpGmail({} as never, { accessToken: async () => 'test-token', minGapMs: 200 })
+    for (let i = 0; i < 5; i++) await api.getMessage(`m${i}`)
+    const gaps = g.hits.slice(1).map((h, i) => h.at - g.hits[i].at)
+    assert.ok(gaps.every((x) => x >= 190), gaps.join(','))
+    assert.ok(g.hits[4].at - g.hits[0].at >= 790)
+  } finally { g.close() }
 })
 
 ;(async () => {

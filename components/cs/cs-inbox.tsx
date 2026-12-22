@@ -44,10 +44,11 @@ export function CsInbox() {
 
   const checkNow = async () => {
     setChecking(true)
-    const r = await api<{ ok: boolean; stopped?: string; fetched: number; newConversations: number; processed: number; aiErrors: number; leftForNextRun: boolean }>('/api/cs/check-now', { method: 'POST' })
+    const r = await api<{ ok: boolean; stopped?: string; rateLimited?: boolean; fetched: number; newConversations: number; processed: number; aiErrors: number; leftForNextRun: number }>('/api/cs/check-now', { method: 'POST' })
     setChecking(false)
     if (!r.ok || !r.data.ok) toast.error(r.data.error ?? r.data.stopped ?? 'Check failed', { description: 'Fix it in Settings, then Check now again.' })
-    else toast.success(`Checked: ${r.data.fetched} new email(s), ${r.data.processed} drafted${r.data.aiErrors ? `, ${r.data.aiErrors} AI error(s)` : ''}${r.data.leftForNextRun ? ' — more left for the next run' : ''}`)
+    else if (r.data.rateLimited) toast.info(`Checked: ${r.data.fetched} email(s) read, ${r.data.processed} drafted`, { description: `Gmail rate limit — continues next run${r.data.leftForNextRun ? ` (${r.data.leftForNextRun} left)` : ''}. Nothing is lost.` })
+    else toast.success(`Checked: ${r.data.fetched} email(s) read, ${r.data.processed} drafted${r.data.aiErrors ? `, ${r.data.aiErrors} AI error(s)` : ''}${r.data.leftForNextRun ? ` — ${r.data.leftForNextRun} left for the next run` : ''}`)
     void load(tab, q)
   }
 
@@ -62,6 +63,7 @@ export function CsInbox() {
         <Link data-testid="cs-link-settings" href="/admin/cs/settings" className={btnLight}><Settings className="h-4 w-4" /> Settings</Link>
       </div>
       <Banners b={data?.banner ?? null} />
+      {data?.banner.backfillLeft != null && <p className="text-sm text-blue-800" data-testid="cs-catching-up">Catching up on the last 7 days — {data.banner.backfillLeft} email{data.banner.backfillLeft === 1 ? '' : 's'} left</p>}
       {data?.banner.lastPollAt && <p className="text-xs text-gray-500">Inbox last read {fmtDayTime(data.banner.lastPollAt)} · {data.banner.sendMode === 'send' ? 'Auto mode' : 'Testing: replies go to Gmail drafts'}</p>}
 
       <div className="flex gap-1 overflow-x-auto -mx-3 px-3 sm:mx-0 sm:px-0 pb-1" role="tablist">
