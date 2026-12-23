@@ -38,7 +38,12 @@ export interface ParsedMessage {
   bulk: boolean
   /** An automatic reply (Auto-Submitted, X-Autoreply/X-Autorespond, Precedence auto_reply). Optional for older callers. */
   autoReply?: boolean
+  /** A Gmail emoji reaction (MIME part text/vnd.google.email-reaction+json): the emoji, or '' if unreadable. null = not a reaction. */
+  reaction?: string | null
 }
+
+/** The MIME type Gmail uses for an emoji reaction to an email. */
+export const GMAIL_REACTION_MIME = 'text/vnd.google.email-reaction+json'
 
 export function b64urlDecode(data: string): string {
   return Buffer.from(data.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8')
@@ -112,8 +117,17 @@ export function parseGmailMessage(m: GmailMessage): ParsedMessage {
   const p = m.payload
   let plain = ''
   let html = ''
+  let reaction: string | null = null
   const attachments: string[] = []
   walk(p, (part) => {
+    if (part.mimeType?.toLowerCase() === GMAIL_REACTION_MIME) {
+      reaction = ''
+      try {
+        const j = JSON.parse(part.body?.data ? b64urlDecode(part.body.data) : '{}') as { emoji?: unknown }
+        if (typeof j.emoji === 'string') reaction = j.emoji.slice(0, 16)
+      } catch { /* a reaction all the same */ }
+      return
+    }
     if (part.filename) {
       attachments.push(part.filename)
       return
@@ -145,6 +159,7 @@ export function parseGmailMessage(m: GmailMessage): ParsedMessage {
     attachmentNames: attachments.slice(0, 20),
     bulk: !!header(p, 'List-Unsubscribe') || ['bulk', 'list', 'junk'].includes(precedence) || (!!autoSubmitted && autoSubmitted !== 'no'),
     autoReply: (!!autoSubmitted && autoSubmitted !== 'no') || precedence === 'auto_reply' || !!header(p, 'X-Autoreply') || !!header(p, 'X-Autorespond'),
+    reaction,
   }
 }
 

@@ -1,4 +1,4 @@
-Customer service E2E — 2026-12-23T01:48:44.502Z — 192/192 passed, 222 clicks
+Customer service E2E — 2026-12-23T02:52:23.138Z — 194/194 passed, 226 clicks
 PASS | access | signed-out: /admin/cs redirects to /login
 PASS | access | signed-out: /api/cs/conversations?tab=ready is 401
 PASS | access | store owner: /api/cs/conversations?tab=ready is 403
@@ -41,12 +41,13 @@ PASS | desktop 1280 | inbox (full): taps ≥40px
 PASS | desktop 1280 | Skipped tab: date, sender, subject, reason and AI note; no email text
 PASS | desktop 1280 | inbox (skipped tab): no sideways scroll
 PASS | desktop 1280 | inbox (skipped tab): taps ≥40px
-PASS | desktop 1280 | settings: today's counts "Imported 13 · Skipped 4 (sender 2 / already replied 1 / not CS 1)" | Today: Imported 13 · Skipped 4 (sender 2 / already replied 1 / not CS 1)
+PASS | desktop 1280 | settings: today's counts "Imported 13 · Skipped 4 (sender 2 / already replied 1 / not CS 1)" | Today: Imported 13 · Skipped 4 (sender 2 / already replied 1 / not CS 1) · Closed (thanks only) 0
 PASS | desktop 1280 | testing: ready → edit → Save and check → Approve → Gmail draft in the thread
 PASS | desktop 1280 | conversation (approved): no sideways scroll
 PASS | desktop 1280 | conversation (approved): taps ≥40px
 PASS | desktop 1280 | testing: the person presses Send in Gmail → Check now → Replied (Waiting on customer)
 PASS | desktop 1280 | testing: Mark done → Done tab
+PASS | desktop 1280 | thanks-only: customer replies "Thank you!" → Check now → stays Done, no draft, grey "Closed: customer only acknowledged"; settings "Closed (thanks only) 1" | Today: Imported 13 · Skipped 4 (sender 2 / already replied 1 / not CS 1) · Closed (thanks only) 1
 PASS | desktop 1280 | blocked: reasons shown; Approve asks first (Cancel); edit fixes it; Approve
 PASS | desktop 1280 | override dialog: no sideways scroll
 PASS | desktop 1280 | override dialog: taps ≥40px
@@ -129,12 +130,13 @@ PASS | phone 390 | inbox (full): taps ≥40px
 PASS | phone 390 | Skipped tab: date, sender, subject, reason and AI note; no email text
 PASS | phone 390 | inbox (skipped tab): no sideways scroll
 PASS | phone 390 | inbox (skipped tab): taps ≥40px
-PASS | phone 390 | settings: today's counts "Imported 13 · Skipped 4 (sender 2 / already replied 1 / not CS 1)" | Today: Imported 13 · Skipped 4 (sender 2 / already replied 1 / not CS 1)
+PASS | phone 390 | settings: today's counts "Imported 13 · Skipped 4 (sender 2 / already replied 1 / not CS 1)" | Today: Imported 13 · Skipped 4 (sender 2 / already replied 1 / not CS 1) · Closed (thanks only) 0
 PASS | phone 390 | testing: ready → edit → Save and check → Approve → Gmail draft in the thread
 PASS | phone 390 | conversation (approved): no sideways scroll
 PASS | phone 390 | conversation (approved): taps ≥40px
 PASS | phone 390 | testing: the person presses Send in Gmail → Check now → Replied (Waiting on customer)
 PASS | phone 390 | testing: Mark done → Done tab
+PASS | phone 390 | thanks-only: customer replies "Thank you!" → Check now → stays Done, no draft, grey "Closed: customer only acknowledged"; settings "Closed (thanks only) 1" | Today: Imported 13 · Skipped 4 (sender 2 / already replied 1 / not CS 1) · Closed (thanks only) 1
 PASS | phone 390 | blocked: reasons shown; Approve asks first (Cancel); edit fixes it; Approve
 PASS | phone 390 | override dialog: no sideways scroll
 PASS | phone 390 | override dialog: taps ≥40px
@@ -228,6 +230,8 @@ desktop 1280 · Back to inbox
 desktop 1280 · Check now
 desktop 1280 · open "Which size fits a UK 8?" from waiting
 desktop 1280 · Mark done
+desktop 1280 · Check now
+desktop 1280 · open "Which size fits a UK 8?" from done
 desktop 1280 · open "[blocked] Did my payment go through" from person
 desktop 1280 · Approve (blocked)
 desktop 1280 · Approve anyway → Cancel
@@ -339,6 +343,8 @@ phone 390 · Back to inbox
 phone 390 · Check now
 phone 390 · open "Which size fits a UK 8?" from waiting
 phone 390 · Mark done
+phone 390 · Check now
+phone 390 · open "Which size fits a UK 8?" from done
 phone 390 · open "[blocked] Did my payment go through" from person
 phone 390 · Approve (blocked)
 phone 390 · Approve anyway → Cancel

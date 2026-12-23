@@ -3,7 +3,7 @@
 // checked before the output is read. One app-level retry; errors surface as AiError with a short
 // reason (never email text). Injectable (CsAi) so tests run on a mock.
 import Anthropic from '@anthropic-ai/sdk'
-import { CHECKER_SYSTEM, CLASSIFIER_SYSTEM, FIXED_RULES, GATE_SYSTEM, LANGUAGE_NAMES } from './prompts'
+import { ACK_SYSTEM, CHECKER_SYSTEM, CLASSIFIER_SYSTEM, FIXED_RULES, GATE_SYSTEM, LANGUAGE_NAMES } from './prompts'
 import type { CsLanguage, DraftFact, NewAddress } from './types'
 
 export class AiError extends Error {}
@@ -55,8 +55,13 @@ export const CS_GATE_MODEL = 'claude-haiku-5-5'
 /** How much of the newest customer message the gate reads. */
 export const GATE_TEXT_CHARS = 1500
 
+/** Is a customer message ONLY an acknowledgement ("thanks", "ok noted")? Cheap model. */
+export interface AckAiInput { text: string }
+export interface AckAiResult { answer: 'ack_only' | 'needs_reply' }
+
 export interface CsAi {
   relevance(p: RelevanceInput): Promise<RelevanceResult>
+  ack(p: AckAiInput): Promise<AckAiResult>
   classify(p: ClassifyInput): Promise<ClassifyResult>
   draft(prompt: string): Promise<DraftResult>
   check(p: CheckInput): Promise<CheckResult>
@@ -119,6 +124,13 @@ const RELEVANCE_SCHEMA = {
   properties: { decision: { type: 'string', enum: ['import', 'skip', 'unsure'] }, note: { type: 'string' } },
 }
 
+const ACK_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['answer'],
+  properties: { answer: { type: 'string', enum: ['ack_only', 'needs_reply'] } },
+}
+
 const CHECK_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -179,6 +191,8 @@ export function anthropicAi(model: string): CsAi {
         RELEVANCE_SCHEMA,
         1000,
       ),
+    ack: async (p) =>
+      structured<AckAiResult>(CS_GATE_MODEL, ACK_SYSTEM, `CUSTOMER MESSAGE (quoted history and signature removed):\n${p.text.slice(0, 600)}`, ACK_SCHEMA, 200),
     classify: async (p) => {
       const topics = p.topics.map((t) => `- ${t.key}: ${t.title} — ${t.when_to_use}`).join('\n')
       const r = await structured<ClassifyResult>(

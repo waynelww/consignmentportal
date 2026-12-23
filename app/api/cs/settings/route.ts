@@ -2,22 +2,25 @@ import { json, requireOrdersAdmin } from '@/lib/orders/admin'
 import { disconnectGmail, gmailStatus, httpGmail, GmailDisconnected } from '@/lib/cs/gmail'
 import { header } from '@/lib/cs/mime'
 import { loadCsSettings, saveCsSetting } from '@/lib/cs/settings'
+import { ACK_CLOSED_EVENT } from '@/lib/cs/ack'
 import { loadTopicStats } from '@/lib/cs/stats'
 import { CS_SETTING_KEYS, type CsSop } from '@/lib/cs/types'
 import { parseEmails } from '@/lib/orders/targets'
 import { mytDayStart } from '@/lib/orders/time'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-/** Today (MYT): conversations imported (Not CS left out) and emails the gate skipped, by reason. */
+/** Today (MYT): conversations imported (Not CS left out), emails the gate skipped by reason, and closed as thanks-only. */
 async function todayCounts(db: SupabaseClient) {
   const since = new Date(mytDayStart(new Date())).toISOString()
   const n = async (q: PromiseLike<{ count: number | null }>) => (await q).count ?? 0
   const skipped = (reason: string) => n(db.from('cs_skipped').select('id', { count: 'exact', head: true }).gte('created_at', since).eq('reason', reason))
-  const [imported, sender, already_replied, not_cs] = await Promise.all([
+  const [imported, sender, already_replied, not_cs, closedThanks] = await Promise.all([
     n(db.from('cs_conversations').select('id', { count: 'exact', head: true }).gte('created_at', since).neq('status', 'not_cs')),
     skipped('sender'), skipped('already_replied'), skipped('not_cs'),
+    // Conversations closed today because the customer only said thanks (lib/cs/ack.ts).
+    n(db.from('cs_events').select('id', { count: 'exact', head: true }).gte('at', since).eq('kind', ACK_CLOSED_EVENT)),
   ])
-  return { imported, skipped: sender + already_replied + not_cs, sender, already_replied, not_cs }
+  return { imported, skipped: sender + already_replied + not_cs, sender, already_replied, not_cs, closedThanks }
 }
 
 /** GET /api/cs/settings — Gmail connection, send mode, per-topic Auto toggles with stats. */

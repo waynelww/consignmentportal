@@ -146,10 +146,14 @@ interface FakeAi extends CsAi {
   cls: Partial<ClassifyResult>; body: string; extra: Partial<DraftResult>; fail: number; prompts: string[]
   /** The gate's relevance answers (default: job applications and shop notifications are skipped). */
   rel: (p: RelevanceInput) => RelevanceResult; relCalls: string[]
+  /** The acknowledgement check's answers (default: needs a reply). */
+  ackAnswer: (text: string) => 'ack_only' | 'needs_reply'; ackCalls: string[]
 }
 function fakeAi(): FakeAi {
   const ai: FakeAi = {
-    cls: {}, body: SIZES_BODY, extra: {}, fail: 0, prompts: [], relCalls: [],
+    cls: {}, body: SIZES_BODY, extra: {}, fail: 0, prompts: [], relCalls: [], ackCalls: [],
+    ackAnswer: () => 'needs_reply',
+    async ack(p) { ai.ackCalls.push(p.text); return { answer: ai.ackAnswer(p.text) } },
     rel: (p) => (/resume|vacancy|new order/i.test(`${p.subject} ${p.text}`) ? { decision: 'skip', note: 'Job application or shop notification' } : { decision: 'import', note: 'Customer question' }),
     async relevance(p) { ai.relCalls.push(p.subject); return ai.rel(p) },
     async classify() {
@@ -885,6 +889,121 @@ async function main() {
     ai.cls = {}
     assert.equal((await events(c.id, 'escalated')).length, 1, 'a new customer message escalates again')
     assert.equal(again.emails.length, 1)
+  })
+
+  // ── Customer only acknowledges ("thanks", 👍): no reply needed ──
+  const draftsOf = async (convId: string) => (await db.from('cs_drafts').select('id').eq('conversation_id', convId)).data!.length
+  const reaction = (threadId: string, emoji: string, minAgo: number) => {
+    const id = g.deliver({ from: 'Dina Lee <dina@example.test>', threadId, subject: 'Re: Socks for kids', body: 'x', at: at(minAgo) })
+    const m = g.msgs.get(id)!
+    m.payload = { mimeType: 'multipart/alternative', headers: m.payload!.headers, parts: [
+      { mimeType: 'text/plain', body: { data: b64urlEncode('Dina reacted via Gmail') } },
+      { mimeType: 'text/vnd.google.email-reaction+json', body: { data: b64urlEncode(JSON.stringify({ version: 1, emoji })) } },
+    ] }
+    return id
+  }
+  let ackConv: CsConversation
+  await step('ack: settled conversation + "thank you" → done, no draft, no escalation, message stored', async () => {
+    const d = await deps(g, ai, { settings: settings({ escalationEmails: ['ops@example.test'] }) })
+    g.deliver({ from: 'Dina Lee <dina@example.test>', threadId: 't-ack', subject: 'Socks for kids', body: 'Do you have socks for kids?', at: at(6) })
+    await pollInbox(d, { actor: 'test' })
+    g.deliver({ from: `Xocks <${CS_MAILBOX}>`, threadId: 't-ack', subject: 'Re: Socks for kids', body: 'Yes, size S fits kids.', at: at(5), labels: ['SENT'] })
+    await pollInbox(d, { actor: 'test' })
+    ackConv = await convByThread('t-ack')
+    assert.equal(ackConv.status, 'replied')
+    const drafts = await draftsOf(ackConv.id)
+    const notes = (await db.from('notifications').select('id').eq('reference_type', 'cs_conversation')).data!.length
+    g.deliver({ from: 'Dina Lee <dina@example.test>', threadId: 't-ack', subject: 'Re: Socks for kids', body: 'Thank you!\n\nSent from my iPhone', at: at(4) })
+    const s = await pollInbox(d, { actor: 'test' })
+    assert.equal(s.acknowledged, 1)
+    const c = await convByThread('t-ack')
+    assert.equal(c.status, 'done')
+    assert.equal(await draftsOf(c.id), drafts, 'no draft')
+    assert.equal(d.emails.length, 0, 'no escalation email')
+    assert.equal((await db.from('notifications').select('id').eq('reference_type', 'cs_conversation')).data!.length, notes, 'no in-app alert')
+    assert.deepEqual((await events(c.id, 'ack_closed')).map((e) => e.body), ['Customer acknowledged — closed, no reply needed'])
+    assert.equal((await events(c.id, 'escalated')).length, 0)
+    const L = (await loadConversation(db, c.id))!
+    assert.deepEqual(L.messages.map((m) => m.direction), ['in', 'out', 'in'], 'the thanks is stored in the thread history')
+    assert.ok(g.threadLabels.get('t-ack')?.has([...((await g.listLabels()))].find((l) => l.name === CS_LABELS.done)!.id), 'XCMS/Done label')
+    // Later: no overdue alert either.
+    const later = await deps(g, ai, { now: new Date(NOW.getTime() + 48 * 3600_000), settings: settings({ escalationEmails: ['ops@example.test'] }) })
+    await alertOverdue(later)
+    assert.equal((await events(c.id, 'overdue')).length, 0)
+    assert.equal(ai.ackCalls.length, 0, 'obvious thanks: no AI call')
+  })
+  await step('ack: a Gmail emoji reaction on a done conversation stays done (no draft)', async () => {
+    reaction('t-ack', '👍', 3)
+    const d = await deps(g, ai)
+    const drafts = await draftsOf(ackConv.id)
+    const s = await pollInbox(d, { actor: 'test' })
+    assert.equal(s.acknowledged, 1)
+    assert.equal((await convByThread('t-ack')).status, 'done')
+    assert.equal(await draftsOf(ackConv.id), drafts)
+    const ev = await events(ackConv.id, 'ack_closed')
+    assert.equal(ev.length, 2)
+    assert.match(ev[1].body ?? '', /emoji reaction/)
+  })
+  await step('ack: pending address change + "ok thanks" → status unchanged, no draft, event says what is pending', async () => {
+    const d = await deps(g, ai, { settings: settings({ escalationEmails: ['ops@example.test'] }) })
+    g.deliver({ from: 'Evan Ong <evan@example.test>', threadId: 't-ack2', subject: 'Address', body: 'Do you ship to Sabah?', at: at(6) })
+    await pollInbox(d, { actor: 'test' })
+    g.deliver({ from: `Xocks <${CS_MAILBOX}>`, threadId: 't-ack2', subject: 'Re: Address', body: 'Yes we do.', at: at(5), labels: ['SENT'] })
+    await pollInbox(d, { actor: 'test' })
+    const before = await convByThread('t-ack2')
+    assert.equal(before.status, 'replied')
+    await db.from('cs_conversations').update({ flexship_pending: true }).eq('id', before.id)
+    const drafts = await draftsOf(before.id)
+    g.deliver({ from: 'Evan Ong <evan@example.test>', threadId: 't-ack2', subject: 'Re: Address', body: 'ok thanks', at: at(4) })
+    const s = await pollInbox(d, { actor: 'test' })
+    assert.equal(s.acknowledged, 1)
+    const c = await convByThread('t-ack2')
+    assert.equal(c.status, 'replied', 'status unchanged')
+    assert.equal(await draftsOf(c.id), drafts, 'no draft')
+    assert.equal(d.emails.length, 0, 'no alert email')
+    const ev = await events(c.id, 'ack_pending')
+    assert.equal(ev.length, 1)
+    assert.equal(ev[0].body, 'Customer acknowledged — no reply needed; still pending: address change waiting for Flexship')
+    assert.equal((await events(c.id, 'ack_closed')).length, 0)
+    // Waiting for approval: also kept as it is (draft_ready), no new draft.
+    await db.from('cs_conversations').update({ flexship_pending: false, status: 'draft_ready' }).eq('id', c.id)
+    g.deliver({ from: 'Evan Ong <evan@example.test>', threadId: 't-ack2', subject: 'Re: Address', body: 'noted, tq', at: at(3) })
+    await pollInbox(d, { actor: 'test' })
+    assert.equal((await convByThread('t-ack2')).status, 'draft_ready')
+    assert.equal(await draftsOf(c.id), drafts)
+    assert.match((await events(c.id, 'ack_pending'))[1].body ?? '', /a reply waiting for approval/)
+  })
+  await step('ack: not obvious → cheap AI; "needs_reply" drafts as normal, "ack_only" closes', async () => {
+    const d = await deps(g, ai)
+    await db.from('cs_conversations').update({ status: 'replied' }).eq('id', (await convByThread('t-ack2')).id)
+    ai.ackAnswer = (t) => (/blessed/.test(t) ? 'ack_only' : 'needs_reply')
+    g.deliver({ from: 'Evan Ong <evan@example.test>', threadId: 't-ack2', subject: 'Re: Address', body: 'Thanks, have a blessed Christmas Eve', at: at(2) })
+    await pollInbox(d, { actor: 'test' })
+    assert.equal((await convByThread('t-ack2')).status, 'done')
+    assert.equal(ai.ackCalls.length, 1)
+    ai.ackAnswer = () => 'needs_reply'
+  })
+  await step('ack: a later real message reopens the conversation and is drafted as normal', async () => {
+    const d = await deps(g, ai)
+    const drafts = await draftsOf(ackConv.id)
+    g.deliver({ from: 'Dina Lee <dina@example.test>', threadId: 't-ack', subject: 'Re: Socks for kids', body: 'Thanks, but one pair is torn', at: at(1) })
+    const s = await pollInbox(d, { actor: 'test' })
+    assert.equal(s.acknowledged, 0)
+    const c = await convByThread('t-ack')
+    assert.ok(['draft_ready', 'needs_person'].includes(c.status), c.status)
+    assert.equal(await draftsOf(c.id), drafts + 1, 'a new draft')
+    assert.equal((await events(c.id, 'received')).at(-1)?.body, 'New customer message: re-drafting')
+  })
+  await step('ack: a NEW thread that is only thanks is skipped by the gate ("not CS", "Acknowledgement only"), not stored', async () => {
+    const d = await deps(g, ai)
+    const rel = ai.relCalls.length
+    g.deliver({ from: 'Fay <fay@example.test>', threadId: 't-ack-new', subject: 'Re: your parcel', body: 'Terima kasih 🙏', at: at(1) })
+    const s = await pollInbox(d, { actor: 'test' })
+    assert.equal(s.skipped.not_cs, 1)
+    const row = (await db.from('cs_skipped').select('reason, ai_note, subject').eq('gmail_thread_id', 't-ack-new').single()).data!
+    assert.deepEqual(row, { reason: 'not_cs', ai_note: 'Acknowledgement only', subject: 'Re: your parcel' })
+    assert.equal(ai.relCalls.length, rel, 'relevance AI not asked')
+    assert.equal((await db.from('cs_conversations').select('id').eq('gmail_thread_id', 't-ack-new')).data!.length, 0)
   })
 
   // ── Gmail connect / disconnect ──

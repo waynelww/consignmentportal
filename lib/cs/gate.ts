@@ -2,10 +2,12 @@
 // and imports only customer-service enquiries that still need our reply. In order:
 //   a. Sender (no AI): our own address, no-reply, marketplace, mailing list / bulk, auto-reply → skip.
 //   b. Already answered: the newest message in the Gmail thread is ours → skip ("already replied").
+//   b2. Only an acknowledgement ("thanks", "ok noted", 👍; lib/cs/ack.ts) → skip ("not CS", "Acknowledgement only").
 //   c. Relevance (cheap AI, subject + first ~1,500 chars of the newest customer message):
 //      skip → skip ("not CS"); import, unsure or an AI error → import (a person can mark it Not CS).
 // Threads XCMS already has keep getting their messages as before (lib/cs/poll.ts ingest).
 // A skipped message gets one cs_skipped row (no body) and is never fetched or judged again.
+import { ACK_GATE_NOTE, isAcknowledgement } from './ack'
 import { GATE_TEXT_CHARS, type CsAi } from './ai'
 import { senderKind } from './filter'
 import { header, parseAddress, type GmailMessage, type ParsedMessage } from './mime'
@@ -62,11 +64,14 @@ export function safeNote(note: string | null | undefined, emailText: string, fal
  */
 export async function gateMessage(
   p: ParsedMessage,
-  ctx: { ai: Pick<CsAi, 'relevance'>; threadNewestIsOurs: () => Promise<boolean> },
+  ctx: { ai: Pick<CsAi, 'relevance'> & Partial<Pick<CsAi, 'ack'>>; threadNewestIsOurs: () => Promise<boolean> },
 ): Promise<GateResult> {
   const why = senderSkip(p)
   if (why) return { import: false, reason: 'sender', note: why }
   if (await ctx.threadNewestIsOurs()) return { import: false, reason: 'already_replied', note: 'We already replied in this thread' }
+  // Only "thanks" / "ok noted" / 👍 and nothing else: nothing to answer.
+  const ack = await isAcknowledgement({ body: p.body, fromName: p.fromName, reaction: p.reaction ?? null, hasAttachments: p.hasAttachments }, ctx.ai.ack ? { ack: ctx.ai.ack } : null)
+  if (ack.ack) return { import: false, reason: 'not_cs', note: ACK_GATE_NOTE }
   const text = p.body.slice(0, GATE_TEXT_CHARS)
   try {
     const r = await ctx.ai.relevance({ subject: p.subject, text })

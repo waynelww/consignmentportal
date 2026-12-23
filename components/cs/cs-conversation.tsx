@@ -23,6 +23,8 @@ interface Data {
   flexship: { message: string; waLink: string | null; done: boolean } | null
   /** "Order found by name (not email) — check it's the same customer", or null. */
   foundByName: string | null
+  /** "Closed: customer only acknowledged" when the last thing that closed it was a thanks-only message. */
+  ackClosed?: string | null
   pickerByName: boolean
   overdue: string | null
   gmailLink: string
@@ -105,6 +107,7 @@ export function CsConversationPage({ id }: { id: string }) {
         </div>
         {/* What happens next, and who does it: never a dead end. */}
         <p className="mt-2 text-sm text-gray-800" data-testid="cs-next">{nextStep(data)}</p>
+        {data.ackClosed && <p className="mt-1 text-xs text-gray-500" data-testid="cs-ack-closed">{data.ackClosed}</p>}
         {data.foundByName && <p className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-sm font-semibold text-amber-900 break-words" data-testid="cs-found-by-name">{data.foundByName}</p>}
         {conv.needs_reason && <p className="mt-1 text-sm text-gray-600 break-words">Why: {conv.needs_reason}</p>}
         {data.overdue && <p className="mt-1 text-sm font-semibold text-red-700">{data.overdue}</p>}
