@@ -12,8 +12,9 @@ import { gateMessage, newestIsOurs, safeNote, senderSkip } from '../lib/cs/gate'
 import { CS_GATE_MODEL, type RelevanceResult } from '../lib/cs/ai'
 import { ACK_SYSTEM, GATE_SYSTEM } from '../lib/cs/prompts'
 import { ACK_GATE_NOTE, ackByRule, isAcknowledgement, stripSignature } from '../lib/cs/ack'
-import { linkOrder, looksLikeNonPerson, namesMatch, normaliseName, orderNumbersIn, searchNames, type NamedOrder } from '../lib/cs/link'
-import { ensureNotYoursLine, NOT_YOURS_LINE } from '../lib/cs/process'
+import { confirmationSubjectOrder, linkOrder, looksLikeNonPerson, namesMatch, normaliseName, orderNumbersIn, quotedConfirmationOrder, searchNames, type NamedOrder } from '../lib/cs/link'
+import { allowedFactsFor, customerOrdersIn, ensureOrderNamed } from '../lib/cs/process'
+import { ALWAYS_HERE_LINE, CHECKER_SYSTEM, CLASSIFIER_SYSTEM, FIXED_RULES } from '../lib/cs/prompts'
 import { buildReplyRaw, decodeRaw, GMAIL_REACTION_MIME, parseGmailMessage, type GmailMessage, replySubject, stripQuoted, b64urlEncode } from '../lib/cs/mime'
 import { draftPrompt } from '../lib/cs/prompts'
 import { fmtAddress, missingParts, myState } from '../lib/cs/address'
@@ -39,16 +40,16 @@ const settings = csSettingsFromRows([])
 
 function ctx(body: string, over: Partial<CheckContext> = {}): CheckContext {
   return {
-    body, language: 'en', topic: 'where_is_my_order', orderName: '#28123', orderCandidates: [],
+    body, language: 'en', topic: 'where_is_my_order', orderName: '#28123', customerOrders: [], issueOpen: false,
     allowedPromises: [], allowedInstants: [BATCH_2PM, BATCH_6PM], allowedText: '',
     customerEmail: 'amy@example.test', customerPhone: '012-345 6789', trackingNo: '630012345678',
     settings: { bank: settings.bank, companyPhones: [] }, now: NOW, ...over,
   }
 }
-const END = `I'll always be here until this issue is solved.\n\n${SIGN_OFF}`
+const END = SIGN_OFF
 const GOOD_EN = `Hi Amy! Thanks for your message 😊\n\nYour order #28123 is packed and will go out with the 2pm batch today, 22 Dec. You will get the tracking link once it is on the way.\n\n${END}`
-const GOOD_MS = `Hai Amy! Terima kasih kerana menghubungi kami 😊\n\nPesanan #28123 anda sudah siap dan akan dihantar pada 2pm hari ini, 22 Dis. Kami akan hantar pautan penjejakan untuk anda.\n\nSaya akan sentiasa ada di sini sehingga isu ini selesai.\n\n${SIGN_OFF}`
-const GOOD_ZH = `您好！谢谢您的来信 😊\n\n您的订单 #28123 已经包装好，将在今天下午2点发出。发货后我们会把追踪链接发给您。\n\n我会一直在这里，直到问题解决。\n\n${SIGN_OFF}`
+const GOOD_MS = `Hai Amy! Terima kasih kerana menghubungi kami 😊\n\nPesanan #28123 anda sudah siap dan akan dihantar pada 2pm hari ini, 22 Dis. Kami akan hantar pautan penjejakan untuk anda.\n\n${SIGN_OFF}`
+const GOOD_ZH = `您好！谢谢您的来信 😊\n\n您的订单 #28123 已经包装好，将在今天下午2点发出。发货后我们会把追踪链接发给您。\n\n${SIGN_OFF}`
 
 // ---------- checker: every rule ----------
 test('checker: good EN / BM / ZH drafts pass', () => {
@@ -114,8 +115,10 @@ test('checker: wrong or missing order number', () => {
   assert.ok(unknown.some((x) => /doesn't ask for the order number/.test(x)), unknown.join('|'))
   const asks = codeCheck(ctx(GOOD_EN.replace(' #28123', '').replace('You will get', 'Could you share your order number? You will get'), { orderName: null }))
   assert.ok(!asks.some((x) => /order/i.test(x)), asks.join('|'))
-  const stranger = codeCheck(ctx(GOOD_EN.replace('#28123', '#27001'), { orderName: null, orderCandidates: ['#28123'] }))
-  assert.ok(stranger.some((x) => /isn't this customer's/.test(x)), stranger.join('|'))
+  const stranger = codeCheck(ctx(GOOD_EN.replace('#28123', '#27001'), { orderName: null }))
+  assert.ok(stranger.some((x) => /didn't give us/.test(x)), stranger.join('|'))
+  // A number the customer gave themselves may be named even before it is linked.
+  assert.ok(!codeCheck(ctx(GOOD_EN.replace('#28123', '#27001'), { orderName: null, customerOrders: ['#27001'] })).some((x) => /Names order/.test(x)))
 })
 test("checker: another customer's email / phone", () => {
   const e = codeCheck(ctx(GOOD_EN.replace('You will get', 'Email bob@other.test. You will get')))
@@ -224,7 +227,7 @@ test('AI: drafter output passes the checker in EN / BM / ZH (mock Anthropic)', a
         mode: 'reply', language: f.lang, sop: { key: 'where_is_my_order', title: 'Where is my order', steps: '1. Give the status.', allowed_promises: [] },
         conversation: [{ direction: 'in', at: '22 Dec 9am', text: f.text }], customerName: 'Amy Tan',
         order: { order_name: '#28123', channel: 'web', customer_line: 'Packed, going out with the 2pm batch', tracking_no: null, tracking_link: null, expected_ship: '22 Dec, 2pm', expected_delivery: null, delivered_on: null, delivery_late: false, can_change_address: false, ship_state: 'Selangor' },
-        orderCandidates: [], allowedDates: ['22 Dec, 2pm', '22 Dec, 6pm'], firmUpdate: '22 Dec, 2pm', note: null, extra: null,
+        allowedDates: ['22 Dec, 2pm', '22 Dec, 6pm'], firmUpdate: '22 Dec, 2pm', note: null, extra: null,
       })
       const d = await ai.draft(prompt)
       const r = await runChecker(ai, ctx(d.body, { language: f.lang }), f.text, ['22 Dec, 2pm'])
@@ -280,10 +283,98 @@ test('AI: no API key → a named AiError, no network call', async () => {
     await assert.rejects(anthropicAi('m').draft('x'), (e) => e instanceof AiError && /ANTHROPIC_API_KEY/.test(e.message))
   } finally { if (prev !== undefined) process.env.ANTHROPIC_API_KEY = prev }
 })
-test('prompts: unknown order asks for the number; candidates → ask which', () => {
+test('prompts: unknown order asks for the number + name, never lists orders; linked order is named once', () => {
   const base = { mode: 'reply' as const, language: 'en' as const, sop: { key: 'x', title: 'X', steps: 's', allowed_promises: [] }, conversation: [], customerName: null, order: null, allowedDates: [], firmUpdate: 'f', note: null, extra: null }
-  assert.ok(draftPrompt({ ...base, orderCandidates: [] }).includes('ORDER: unknown. Ask for the order number'))
-  assert.ok(draftPrompt({ ...base, orderCandidates: ['#1', '#2'] }).includes('#1, #2. Ask which order'))
+  const p = draftPrompt(base)
+  assert.ok(/ORDER: unknown/.test(p) && /order number and the name on the order/.test(p), p.slice(-800))
+  assert.ok(!/recent orders|Ask which order/.test(p), 'no candidates in the prompt')
+  const withOrder = draftPrompt({ ...base, order: { order_name: '#27521', channel: 'web', customer_line: 'x', tracking_no: null, tracking_link: null, expected_ship: null, expected_delivery: null, delivered_on: null, delivery_late: false, can_change_address: false, ship_state: null } })
+  assert.ok(withOrder.includes('#27521') && /Name the order once/.test(withOrder))
+})
+test("prompts (A1/A5): no improve step; Wayne's line only while open; banned words listed; rewrite block", () => {
+  assert.ok(!FIXED_RULES.includes('until this issue is solved'))
+  assert.ok(FIXED_RULES.includes(ALWAYS_HERE_LINE.en))
+  for (const w of ['warehouse', 'Flexship', 'courier', 'system', 'staff', 'our team']) assert.ok(FIXED_RULES.includes(w), w)
+  assert.ok(!/return courier/.test(FIXED_RULES))
+  assert.ok(FIXED_RULES.includes(SIGN_OFF))
+  const base = { mode: 'holding' as const, language: 'ms' as const, sop: { key: 'x', title: 'X', steps: 's', allowed_promises: [] }, conversation: [], customerName: null, order: null, allowedDates: [], firmUpdate: 'f', note: null, extra: null }
+  const open = draftPrompt({ ...base, issueOpen: true })
+  const closed = draftPrompt({ ...base, issueOpen: false })
+  assert.ok(open.includes(ALWAYS_HERE_LINE.ms) && open !== closed)
+  const rw = draftPrompt({ ...base, rewrite: { body: 'old body', reasons: ["Doesn't name the order #1"] } })
+  assert.ok(/fix ONLY these problems and change nothing else/.test(rw) && rw.includes("Doesn't name the order #1") && rw.includes('old body'))
+  assert.ok(/not_customer/.test(CLASSIFIER_SYSTEM))
+  assert.ok(/ALLOWED FACTS/.test(CHECKER_SYSTEM) && /ALLOWED LINES/.test(CHECKER_SYSTEM))
+})
+
+// ---------- A1: sign-off rule ----------
+test('A1: "always be here" allowed only while open; promises to improve always blocked', () => {
+  const open = GOOD_EN.replace(SIGN_OFF, `${ALWAYS_HERE_LINE.en}\n\n${SIGN_OFF}`)
+  assert.deepEqual(codeCheck(ctx(open, { issueOpen: true })), [], 'open → allowed')
+  const closed = codeCheck(ctx(open, { issueOpen: false }))
+  assert.ok(closed.some((r) => /always be here/i.test(r)), closed.join('|'))
+  const old = codeCheck(ctx(GOOD_EN.replace(SIGN_OFF, "I'll always be here until this issue is solved.\n\n" + SIGN_OFF)))
+  assert.ok(old.some((r) => /always be here/i.test(r)), 'the old line on an answered question is blocked too')
+  for (const lang of ['ms', 'zh'] as const) {
+    const g = lang === 'ms' ? GOOD_MS : GOOD_ZH
+    const body = g.replace(SIGN_OFF, `${ALWAYS_HERE_LINE[lang]}\n\n${SIGN_OFF}`)
+    assert.deepEqual(codeCheck(ctx(body, { language: lang, issueOpen: true })), [], lang)
+    assert.ok(codeCheck(ctx(body, { language: lang, issueOpen: false })).some((r) => /always be here/i.test(r)), lang)
+  }
+  for (const s of ["We'll keep improving how we handle things like this.", "We'll make our return arrangements smoother going forward.", "We'll keep improving so this doesn't happen again."]) {
+    const r = codeCheck(ctx(GOOD_EN.replace('You will get', `${s} You will get`), { issueOpen: true }))
+    assert.ok(r.some((x) => /Promises to improve/.test(x)), `${s}: ${r.join('|')}`)
+  }
+})
+
+// ---------- A2: the linked order is named ----------
+test('A2: order number auto-inserted in the first sentence about the order (EN / BM / ZH), then passes', () => {
+  const en = 'Hi Tricia,\n\nThanks for your patience. Sorry that your parcel came with only 10 of the 12 pairs. We are checking it now.\n\n' + SIGN_OFF
+  const fixed = ensureOrderNamed(en, '#27889', 'en')
+  assert.ok(fixed.includes('#27889'), fixed)
+  assert.deepEqual(codeCheck(ctx(fixed, { orderName: '#27889', topic: 'missing_item', allowedInstants: [] })), [])
+  assert.equal(ensureOrderNamed(fixed, '#27889', 'en'), fixed, 'named once')
+  assert.ok(ensureOrderNamed('Hi Sam,\n\nYour order is on its way.\n\n' + SIGN_OFF, '#27521', 'en').includes('Your order #27521 is on its way'))
+  const none = ensureOrderNamed('Hi June,\n\nWe are checking this now.\n\n' + SIGN_OFF, '#27804', 'en')
+  assert.ok(/About your order #27804: We are checking/.test(none), none)
+  assert.ok(ensureOrderNamed('Hai Amy,\n\nPesanan anda sudah siap.\n\n' + SIGN_OFF, '#28123', 'ms').includes('#28123'))
+  assert.ok(ensureOrderNamed('您好！\n\n您的包裹已经发出。\n\n' + SIGN_OFF, '#28123', 'zh').includes('#28123'))
+  const missing = codeCheck(ctx(GOOD_EN.replace('Your order #28123', 'Your order'), { topic: 'other' }))
+  assert.ok(missing.some((r) => /Doesn't name the order #28123/.test(r)), 'named on every topic once linked')
+})
+
+// ---------- A3: allowed facts ----------
+test('A3: firm update time, store hours (SOP), batches, tracking + J&T/GDEX pass the code check', () => {
+  const firm = new Date('2026-12-23T05:00:00Z') // Wed 23 Dec 1pm MYT
+  const sop = 'Exchange at our Central Market store, open 10am–10pm daily, including public holidays. Dispatch batches 2pm and 6pm.'
+  const body = `Hi Fatimah,\n\nYour order #28123 is with J&T, tracking 630012345678. Exchange at our Central Market store, open 10am–10pm daily. You'll hear from us by Wed 23 Dec, 1pm. 😊\n\n${SIGN_OFF}`
+  assert.deepEqual(codeCheck(ctx(body, { allowedInstants: [BATCH_2PM, BATCH_6PM, firm], allowedText: sop, carrier: 'J&T' })), [])
+  assert.ok(codeCheck(ctx(body, { allowedInstants: [BATCH_2PM, BATCH_6PM, firm], allowedText: sop, carrier: null })).some((r) => /Mentions/i.test(r)), 'no carrier in the facts → J&T is blocked')
+  const g = body.replace('J&T', 'GDEX')
+  assert.deepEqual(codeCheck(ctx(g, { allowedInstants: [firm], allowedText: sop, carrier: 'GDEX' })), [])
+  const facts = allowedFactsFor({ firm: 'Wed 23 Dec, 1pm', batches: ['Tue 22 Dec, 2pm', 'Tue 22 Dec, 6pm'], status: { tracking_no: '630012345678', tracking_link: 'https://t.example/630012345678', courier: 'J&T' } as never, sopSteps: sop })
+  const all = facts.join('\n')
+  assert.ok(all.includes('Wed 23 Dec, 1pm') && all.includes('J&T') && all.includes('10am–10pm') && all.includes('630012345678'), all)
+})
+test('A3: the AI check gets the allowed facts and lines', async () => {
+  let seen = ''
+  await withMockAnthropic((b) => { seen = JSON.stringify(b.messages); return msg({ ok: true, reasons: [] }) }, async () => {
+    const r = await runChecker(anthropicAi('m'), ctx(GOOD_EN, { issueOpen: true, allowedFacts: ['Firm update time: Wed 23 Dec, 1pm', 'SOP facts: open 10am–10pm daily'] }), 'x', [])
+    assert.equal(r.ok, true)
+  })
+  assert.ok(seen.includes('ALLOWED FACTS') && seen.includes('Wed 23 Dec, 1pm') && seen.includes('10am–10pm'), seen.slice(0, 400))
+  assert.ok(seen.includes('ALLOWED LINES') && seen.includes(ALWAYS_HERE_LINE.en.replace("'", '')) || seen.includes('always be here'))
+})
+
+// ---------- A4 / A5 ----------
+test('A4: candidate order numbers never pass; A5: banned words caught', () => {
+  const list = `Hi Wayne,\n\nIs it one of your recent orders #25640, #23221 or #23162? Please send us your order number.\n\n${SIGN_OFF}`
+  const r = codeCheck(ctx(list, { orderName: null, topic: 'other' }))
+  assert.ok(r.some((x) => /#25640/.test(x) && /didn't give us/.test(x)), r.join('|'))
+  for (const w of ['our system shows', 'the courier', 'the warehouse', 'Flexship', 'our staff', 'our team']) {
+    const b = codeCheck(ctx(GOOD_EN.replace('is packed', `is packed (${w})`)))
+    assert.ok(b.some((x) => /Mentions/.test(x)), `${w}: ${b.join('|')}`)
+  }
 })
 
 // ---------- Not-CS filter ----------
@@ -359,46 +450,58 @@ const emptyDb = (() => {
 })()
 const shop = (orders: NamedOrder[], seen: string[] = []) => async (first: string, last: string) => { seen.push(`${first} ${last}`); return orders }
 const daysAgo = (d: number) => new Date(NOW.getTime() - d * 86_400_000).toISOString()
-test('name link (Shopify fallback): one match → linked how "name"; two → picker; older than 90 days ignored', async () => {
+test('B3: email / name matches are team-only suggestions, never a link', async () => {
   const seen: string[] = []
-  const one = await linkOrder(emptyDb, { text: 'where is my parcel?', email: 'new@example.test', names: ['aina rahman'], now: NOW },
+  const one = await linkOrder(emptyDb, { subjects: ['Where is my parcel?'], text: 'where is my parcel?', email: 'new@example.test', names: ['aina rahman'], now: NOW },
     { byName: shop([{ name: '#28123', customerName: 'Nur Aina binti Rahman', at: daysAgo(3) }, { name: '#27001', customerName: 'Aina Ramli', at: daysAgo(4) }], seen) })
-  assert.deepEqual(one, { orderName: '#28123', orderTrackingId: null, candidates: [], how: 'name', source: 'name' })
-  assert.deepEqual(seen, ['aina rahman'], 'customers searched by first and last name')
-  const two = await linkOrder(emptyDb, { text: 'hi', email: 'new@example.test', names: ['lim wei jie'], now: NOW },
+  assert.deepEqual(one, { orderName: null, orderTrackingId: null, how: 'none', suggestions: ['#28123'] })
+  assert.deepEqual(seen, ['aina rahman'])
+  const byEmail = await linkOrder(emptyDb, { subjects: ['hello'], text: 'where is my parcel?', email: 'amy@example.test', now: NOW }, { byEmail: async () => ['#28200', '#28100'] })
+  assert.deepEqual(byEmail, { orderName: null, orderTrackingId: null, how: 'none', suggestions: ['#28200', '#28100'] }, 'a fresh email from a known address is NOT linked')
+  const two = await linkOrder(emptyDb, { subjects: ['hi'], text: 'hi', email: 'new@example.test', names: ['lim wei jie'], now: NOW },
     { byName: shop([{ name: '#28001', customerName: 'Lim Wei Jie', at: daysAgo(10) }, { name: '#28100', customerName: 'Lim Wei Jie', at: daysAgo(2) }]) })
-  assert.deepEqual(two, { orderName: null, orderTrackingId: null, candidates: ['#28100', '#28001'], how: 'picker', source: 'name' }, 'newest first')
-  const old = await linkOrder(emptyDb, { text: 'hi', email: 'new@example.test', names: ['lim wei jie'], now: NOW },
-    { byName: shop([{ name: '#25001', customerName: 'Lim Wei Jie', at: daysAgo(91) }]) })
-  assert.equal(old.how, 'none')
-  const single = await linkOrder(emptyDb, { text: 'hi', email: 'new@example.test', names: searchNames('Aina', 'Aina'), now: NOW },
-    { byName: shop([{ name: '#28123', customerName: 'Aina Rahman', at: daysAgo(3) }]) })
-  assert.equal(single.how, 'none', 'a single-word name never links')
-  const company = await linkOrder(emptyDb, { text: 'hi', email: 'shop@example.test', names: searchNames(null, 'Aina Rahman Sdn Bhd'), now: NOW },
-    { byName: shop([{ name: '#28123', customerName: 'Aina Rahman', at: daysAgo(3) }]) })
-  assert.equal(company.how, 'none', 'a company-looking From name is not searched')
-  const down = await linkOrder(emptyDb, { text: 'hi', email: 'new@example.test', names: ['aina rahman'], now: NOW }, { byName: async () => { throw new Error('Shopify 503') } })
-  assert.equal(down.how, 'none', 'Shopify errors fall through to "ask for the number"')
-  const named = await linkOrder(emptyDb, { text: 'about #28555', email: 'new@example.test', names: ['aina rahman'], now: NOW }, { byName: shop([{ name: '#28123', customerName: 'Aina Rahman', at: daysAgo(3) }]) })
-  assert.equal(named.how, 'named', 'an order number still wins')
+  assert.deepEqual(two.suggestions, ['#28100', '#28001'], 'newest first')
+  const old = await linkOrder(emptyDb, { subjects: ['hi'], text: 'hi', email: 'new@example.test', names: ['lim wei jie'], now: NOW }, { byName: shop([{ name: '#25001', customerName: 'Lim Wei Jie', at: daysAgo(91) }]) })
+  assert.deepEqual(old.suggestions, [])
+  const down = await linkOrder(emptyDb, { subjects: ['hi'], text: 'hi', email: 'new@example.test', names: ['aina rahman'], now: NOW }, { byName: async () => { throw new Error('Shopify 503') } })
+  assert.equal(down.how, 'none')
 })
-test('name-only reply: checker needs the "not your order" line; blocks address, order phone/email, payment', () => {
-  const BODY = `Hi Aina! I found order #28123 placed on 20 Dec under Aina Rahman 😊 It goes out with the 2pm batch today, 22 Dec.\n\n${NOT_YOURS_LINE.en}\n\n${END}`
-  const c = (body: string) => codeCheck(ctx(body, { nameOnly: true, customerPhone: null, customerEmail: 'new@example.test', allowedText: '20 Dec' }))
-  assert.deepEqual(c(BODY), [])
-  assert.ok(c(BODY.replace(NOT_YOURS_LINE.en, '')).some((r) => /not your order|isn't your order/.test(r)))
-  assert.ok(c(BODY.replace('😊', '😊 It goes to 12 Jalan Baru 3, 47300 Petaling Jaya.')).some((r) => /address/.test(r)))
-  assert.ok(c(BODY.replace('😊', '😊 Paid with your card ending 4242.')).some((r) => /payment/.test(r)))
-  assert.ok(c(BODY.replace('😊', '😊 We will call 012-345 6789.')).some((r) => /phone/.test(r)), "the order's phone is not the sender's")
-  assert.ok(c(BODY.replace('😊', '😊 We emailed aina.rahman@example.test.')).some((r) => /email/.test(r)))
-  assert.deepEqual(codeCheck(ctx(BODY.replace(NOT_YOURS_LINE.en, ''), { allowedText: '20 Dec' })), [], 'the extra rules apply only to a name-only reply')
-  // The line is put in (once) just above the sign-off, in the customer's language.
-  const fixed = ensureNotYoursLine(BODY.replace(`${NOT_YOURS_LINE.en}\n\n`, ''), 'en')
-  assert.ok(fixed.includes(`${NOT_YOURS_LINE.en}\n\n${SIGN_OFF}`))
-  assert.equal(ensureNotYoursLine(fixed, 'en'), fixed)
-  assert.ok(ensureNotYoursLine(GOOD_MS, 'ms').includes(NOT_YOURS_LINE.ms))
-  assert.deepEqual(codeCheck(ctx(ensureNotYoursLine(GOOD_MS, 'ms'), { language: 'ms', nameOnly: true })), [])
-  assert.deepEqual(codeCheck(ctx(ensureNotYoursLine(GOOD_ZH, 'zh'), { language: 'zh', nameOnly: true })), [])
+test('B2: a number the customer typed links ("customer_gave_number")', async () => {
+  const named = await linkOrder(emptyDb, { subjects: ['Did not receive'], text: 'about #28555', email: 'new@example.test', names: ['aina rahman'], now: NOW }, { byName: shop([{ name: '#28123', customerName: 'Aina Rahman', at: daysAgo(3) }]) })
+  assert.deepEqual(named, { orderName: '#28555', orderTrackingId: null, how: 'customer_gave_number', suggestions: [] })
+  const subj = await linkOrder(emptyDb, { subjects: ['Order #27930'], text: 'please change to black', email: 'x@example.test', now: NOW })
+  assert.equal(subj.orderName, '#27930')
+  assert.equal(subj.how, 'customer_gave_number', 'a fresh subject with a number (no Re:) is the customer giving it')
+})
+test('B1: confirmation subjects (Re: / Fwd: / BM / [Xocks]) and a quoted confirmation link the order', async () => {
+  for (const [subject, want] of [
+    ['Re: Order #28123 confirmed', '#28123'], ['RE: [Xocks] Order #28123', '#28123'], ['Fwd: Pesanan #28123', '#28123'],
+    ['Fw: Order #28123 confirmed', '#28123'], ['Balas: Pesanan #28123 disahkan', '#28123'],
+  ] as const) assert.equal(confirmationSubjectOrder(subject), want, subject)
+  for (const subject of ['Order #28123 confirmed', 'Re: where is my parcel', 'Did not receive order 27804']) assert.equal(confirmationSubjectOrder(subject), null, subject)
+  const r = await linkOrder(emptyDb, { subjects: ['Re: Order #28123 confirmed'], text: 'when will it ship?', email: 'amy@example.test', now: NOW }, { byEmail: async () => ['#28200'] })
+  assert.deepEqual(r, { orderName: '#28123', orderTrackingId: null, how: 'confirmation_reply', suggestions: [] })
+  // Quoted confirmation (Shopify / Klaviyo wording), when the subject was changed.
+  const quoted = 'When will it ship?\n\nOn Mon, 21 Dec 2026, Xocks <shop@example.test> wrote:\n> Thank you for your purchase!\n> Order #28124\n> We\'re getting your order ready to be shipped.'
+  assert.equal(quotedConfirmationOrder(quoted), '#28124')
+  assert.equal(quotedConfirmationOrder('Terima kasih atas pesanan anda! Pesanan #28125'), '#28125')
+  assert.equal(quotedConfirmationOrder('感谢您的订购 订单 #28126'), '#28126')
+  assert.equal(quotedConfirmationOrder('Where is order #28127?'), null, 'no confirmation wording → not a confirmation')
+  const q = await linkOrder(emptyDb, { subjects: ['hello'], text: 'When will it ship?', quotedOrders: ['#28124'], email: 'amy@example.test', now: NOW })
+  assert.deepEqual(q, { orderName: '#28124', orderTrackingId: null, how: 'confirmation_reply', suggestions: [] })
+  // Parsing: the quote is cut from the stored body but its order number is kept.
+  const raw = { id: 'q1', threadId: 't', labelIds: ['INBOX'], payload: { mimeType: 'text/plain', headers: [{ name: 'From', value: 'Amy <amy@example.test>' }, { name: 'Subject', value: 'hello' }], body: { data: b64urlEncode(quoted) } } } as unknown as GmailMessage
+  const p = parseGmailMessage(raw)
+  assert.ok(!p.body.includes('Order #28124'), p.body)
+  assert.equal(p.quotedOrder, '#28124')
+  const plain = { ...raw, payload: { ...(raw as never as { payload: object }).payload, body: { data: b64urlEncode('hi, where is my parcel?') } } } as unknown as GmailMessage
+  assert.equal(parseGmailMessage(plain).quotedOrder, null)
+  assert.deepEqual(customerOrdersIn('Re: Order #28123 confirmed', 'also #28130', ['#28124']).sort(), ['#28123', '#28124', '#28130'])
+})
+test('B3: fresh email without a number → the checker requires the reply to ask', () => {
+  const r = codeCheck(ctx(`Hi Amy,\n\nWe're checking where your parcel is now. 😊\n\n${SIGN_OFF}`, { orderName: null }))
+  assert.ok(r.some((x) => /doesn't ask for the order number/.test(x)), r.join('|'))
+  assert.deepEqual(codeCheck(ctx(`Hi Amy,\n\nCould you send us your order number and the name on the order? Then we can check it in one go. 😊\n\n${SIGN_OFF}`, { orderName: null })), [])
 })
 
 

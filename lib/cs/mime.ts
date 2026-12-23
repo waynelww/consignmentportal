@@ -1,5 +1,6 @@
 // Gmail message parsing (format=full payloads) and building the raw MIME for drafts / sends.
 // Pure: no network, no logging (message text is customer data and is never logged).
+import { quotedConfirmationOrder } from './confirmation'
 
 export interface GmailHeader { name: string; value: string }
 export interface GmailPart {
@@ -40,6 +41,8 @@ export interface ParsedMessage {
   autoReply?: boolean
   /** A Gmail emoji reaction (MIME part text/vnd.google.email-reaction+json): the emoji, or '' if unreadable. null = not a reaction. */
   reaction?: string | null
+  /** The order number of OUR order confirmation quoted in this message (found before the quote is cut; the quote itself is never kept). */
+  quotedOrder?: string | null
 }
 
 /** The MIME type Gmail uses for an emoji reaction to an email. */
@@ -155,6 +158,7 @@ export function parseGmailMessage(m: GmailMessage): ParsedMessage {
     rfcMessageId: header(p, 'Message-ID') || header(p, 'Message-Id') || null,
     references: header(p, 'References') || null,
     body: stripQuoted(plain || htmlToText(html)).slice(0, 20_000),
+    quotedOrder: quotedConfirmationOrder(`${plain}\n${html.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&#35;|&num;/g, '#')}`),
     hasAttachments: attachments.length > 0,
     attachmentNames: attachments.slice(0, 20),
     bulk: !!header(p, 'List-Unsubscribe') || ['bulk', 'list', 'junk'].includes(precedence) || (!!autoSubmitted && autoSubmitted !== 'no'),

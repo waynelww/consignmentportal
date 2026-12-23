@@ -23,6 +23,8 @@ export interface ClassifyResult {
   summary: string
   /** The customer's full name as they write it in the email ("this is Aina Rahman", a signature); null if none. */
   customer_full_name?: string | null
+  /** Not from a retail customer: an automated report/notification, internal or business mail. */
+  not_customer?: boolean
 }
 
 export interface DraftResult {
@@ -42,6 +44,10 @@ export interface CheckInput {
   orderName: string | null
   allowedPromises: string[]
   allowedDates: string[]
+  /** Facts the reply may state (firm update time, SOP facts, tracking, carrier): never new promises/dates. */
+  allowedFacts?: string[]
+  /** Lines always accepted (e.g. "I'll always be here until this is sorted." while the issue is open). */
+  allowedLines?: string[]
   conversation: string
 }
 export interface CheckResult { ok: boolean; reasons: string[] }
@@ -72,7 +78,7 @@ const nullable = (type: string) => ({ type: [type, 'null'] })
 const CLASSIFY_SCHEMA = (topics: string[]) => ({
   type: 'object',
   additionalProperties: false,
-  required: ['topic', 'language', 'is_angry', 'asks_for_human', 'confidence', 'order_numbers', 'summary', 'customer_full_name'],
+  required: ['topic', 'language', 'is_angry', 'asks_for_human', 'confidence', 'order_numbers', 'summary', 'customer_full_name', 'not_customer'],
   properties: {
     topic: { type: 'string', enum: [...topics, 'other'] },
     language: { type: 'string', enum: ['en', 'ms', 'zh'] },
@@ -82,6 +88,7 @@ const CLASSIFY_SCHEMA = (topics: string[]) => ({
     order_numbers: { type: 'array', items: { type: 'string' } },
     summary: { type: 'string' },
     customer_full_name: nullable('string'),
+    not_customer: { type: 'boolean' },
   },
 })
 
@@ -215,9 +222,11 @@ export function anthropicAi(model: string): CsAi {
         CHECKER_SYSTEM,
         [
           `EXPECTED LANGUAGE: ${LANGUAGE_NAMES[p.language]}`,
-          `ORDER NUMBER: ${p.orderName ?? 'unknown (the reply should ask for it if it is about an order)'}`,
+          `ORDER NUMBER: ${p.orderName ?? 'unknown (the reply should ask for it if it is about an order, and must not name any order number)'}`,
           `ALLOWED PROMISES: ${p.allowedPromises.join('; ') || '(none)'}`,
           `ALLOWED DATES: ${p.allowedDates.join(' | ')}`,
+          `ALLOWED FACTS (never block for these):\n${(p.allowedFacts ?? []).map((f) => `- ${f}`).join('\n') || '(none)'}`,
+          `ALLOWED LINES (never block for these): ${(p.allowedLines ?? []).map((l) => `"${l}"`).join(' ') || '(none)'}`,
           `CONVERSATION:\n${p.conversation}`,
           `DRAFT TO CHECK:\n${p.body}`,
         ].join('\n\n'),

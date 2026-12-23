@@ -21,17 +21,23 @@ interface Data {
   events: { id: string; kind: string; actor: string; body: string | null; at: string }[]
   order: { name: string; found: boolean; stage: string | null; customerLine: string | null; trackingLink: string | null; trackingNo: string | null; canChangeAddress: boolean; shopifyLink: string | null } | null
   flexship: { message: string; waLink: string | null; done: boolean } | null
-  /** "Order found by name (not email) — check it's the same customer", or null. */
-  foundByName: string | null
+  /** How the order was linked: 'confirmation_reply' | 'customer_gave_number' | 'person_picked' | 'none' | null. */
+  linkedHow: string | null
   /** "Closed: customer only acknowledged" when the last thing that closed it was a thanks-only message. */
   ackClosed?: string | null
-  pickerByName: boolean
   overdue: string | null
   gmailLink: string
   gmail: string | null
   sendMode: string
 }
 interface Result { ok: boolean; message: string; error?: string; reasons?: string[]; gmailLink?: string }
+
+/** How the order was linked (cs_events 'order_linked'). */
+const LINKED_HOW: Record<string, string> = {
+  confirmation_reply: 'Linked: the customer replied to our order email',
+  customer_gave_number: 'Linked: the customer gave this order number',
+  person_picked: 'Linked: picked by a person',
+}
 
 type Dialog = null | 'reject' | 'redraft' | 'hand' | 'override'
 
@@ -108,7 +114,6 @@ export function CsConversationPage({ id }: { id: string }) {
         {/* What happens next, and who does it: never a dead end. */}
         <p className="mt-2 text-sm text-gray-800" data-testid="cs-next">{nextStep(data)}</p>
         {data.ackClosed && <p className="mt-1 text-xs text-gray-500" data-testid="cs-ack-closed">{data.ackClosed}</p>}
-        {data.foundByName && <p className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-sm font-semibold text-amber-900 break-words" data-testid="cs-found-by-name">{data.foundByName}</p>}
         {conv.needs_reason && <p className="mt-1 text-sm text-gray-600 break-words">Why: {conv.needs_reason}</p>}
         {data.overdue && <p className="mt-1 text-sm font-semibold text-red-700">{data.overdue}</p>}
         {conv.promised_update_at && <p className="mt-1 text-sm text-gray-600">Customer was promised an update by {fmtDayTime(conv.promised_update_at)}</p>}
@@ -186,7 +191,7 @@ export function CsConversationPage({ id }: { id: string }) {
               <div className="text-sm space-y-1">
                 <p className="font-semibold">{data.order.name} {data.order.stage && <span className="font-normal text-gray-600">· {data.order.stage}</span>}</p>
                 {!data.order.found && <p className="text-gray-600">Not in the order tracker yet.</p>}
-                {data.foundByName && <p className="text-xs font-semibold text-amber-800" data-testid="cs-order-by-name">Found by name, not email: the reply gives no address, phone or payment details.</p>}
+                {data.linkedHow && LINKED_HOW[data.linkedHow] && <p className="text-xs text-gray-500" data-testid="cs-order-how">{LINKED_HOW[data.linkedHow]}</p>}
                 {data.order.customerLine && <p className="text-gray-700 break-words">{data.order.customerLine}</p>}
                 <div className="flex flex-wrap gap-2 pt-1">
                   <Link className={btnLight} href={`/admin/orders/${encodeURIComponent(data.order.name.replace('#', ''))}`}>Order page</Link>
@@ -194,11 +199,14 @@ export function CsConversationPage({ id }: { id: string }) {
                   {data.order.shopifyLink && <a className={btnLight} href={data.order.shopifyLink} target="_blank" rel="noreferrer">Shopify <ExternalLink className="h-3 w-3" /></a>}
                 </div>
               </div>
-            ) : <p className="text-sm text-gray-600">No order linked{conv.order_candidates?.length ? ': pick one below' : ' — the reply asks for the order number'}.</p>}
+            ) : <p className="text-sm text-gray-600">No order linked — the reply asks for the order number.</p>}
             {(conv.order_candidates?.length ?? 0) > 0 && (
-              <div className="space-y-1" data-testid="cs-order-picker">
-                <p className="text-xs text-gray-600">{data.pickerByName ? 'Several orders match this customer\'s name (not their email). Which one is it about?' : 'This customer has several orders. Which one is it about?'}</p>
-                <div className="flex flex-wrap gap-2">{conv.order_candidates.map((o) => <button key={o} className={btnLight} disabled={!!busy} onClick={() => act('pick_order', { orderName: o })}>{o}</button>)}</div>
+              <div className="space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-2" data-testid="cs-order-picker">
+                <p className="text-xs font-semibold text-amber-900">Possible orders (not confirmed by the customer): {conv.order_candidates.join(' ')}</p>
+                <p className="text-xs text-amber-900">Team only — never in the reply. Check it, then:</p>
+                <div className="flex flex-wrap gap-2">{conv.order_candidates.map((o) => (
+                  <button key={o} className={btnLight} disabled={!!busy} data-testid="cs-use-order" onClick={() => act('pick_order', { orderName: o })}>Use this order {o}</button>
+                ))}</div>
               </div>
             )}
             <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (orderPick.trim()) void act('pick_order', { orderName: orderPick }) }}>

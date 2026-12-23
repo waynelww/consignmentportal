@@ -9,7 +9,6 @@ import { realDeps } from '@/lib/cs/deps'
 import { overdueReason } from '@/lib/cs/escalate'
 import { gmailStatus, gmailThreadLink } from '@/lib/cs/gmail'
 import { loadCsSettings } from '@/lib/cs/settings'
-import { isNameOnly, NAME_ONLY_BANNER } from '@/lib/cs/process'
 import { linkSource } from '@/lib/cs/link'
 
 /** Events that change a conversation's status: the newest one says how it got to 'done'. */
@@ -36,13 +35,11 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     auth.db.from('cs_events').select('id, kind, actor, body, at').eq('conversation_id', id).order('at', { ascending: false }).limit(200),
   ])
   let order = null
-  let foundByName: string | null = null
-  const source = await linkSource(auth.db, id)
+  // How the order was linked: confirmation_reply / customer_gave_number / person_picked (null = none or an older email/name link).
+  const linkedHow = await linkSource(auth.db, id)
   if (L.conv.shopify_order_name) {
     const r = await getOrderStatus({ orderName: L.conv.shopify_order_name }, { db: auth.db, now, targets: await loadTargets(auth.db) })
     const s = r.orders[0]
-    const senderText = L.messages.filter((m) => m.direction === 'in').map((m) => m.body_text ?? '').join('\n')
-    if (s ? await isNameOnly(auth.db, id, s, L.conv.customer_email, senderText, source) : source === 'name') foundByName = NAME_ONLY_BANNER
     const domain = process.env.SHOPIFY_STORE_DOMAIN
     const num = L.conv.shopify_order_name.replace('#', '')
     order = s
@@ -70,9 +67,8 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     history: L.drafts.map((d) => ({ id: d.id, version: d.version, kind: d.kind, status: d.status, edited: d.edited, created_at: d.created_at, reject_reason: d.reject_reason })),
     events: events ?? [],
     order,
-    foundByName,
+    linkedHow,
     ackClosed: L.conv.status === 'done' && (events ?? []).find((e) => STATUS_EVENTS.has(e.kind as string))?.kind === ACK_CLOSED_EVENT ? ACK_CLOSED_LINE : null,
-    pickerByName: source === 'name' && (L.conv.order_candidates?.length ?? 0) > 0,
     flexship,
     overdue: overdueReason(L.conv, now, settings),
     gmailLink: gmailThreadLink(L.conv.gmail_thread_id),

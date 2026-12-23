@@ -12,10 +12,12 @@ if (!MAILBOX) { console.error('MOCK_CS_MAILBOX required'); process.exit(1) }
 const PORT = Number(process.env.MOCK_CS_PORT ?? 8601)
 
 const SIGN_OFF = '— Xocks Team'
-const END = `I'll always be here until this issue is solved.\n\n${SIGN_OFF}`
+const END = SIGN_OFF
+// Wayne's line: only while the issue is still open (holding replies).
+const OPEN_END = `I'll always be here until this is sorted.\n\n${SIGN_OFF}`
 const BODIES = {
   sizes: `Hi there! Thanks for writing to us 😊\n\nOur socks come in sizes S, M and L, and M fits most feet.\n\n${END}`,
-  hold: `Hi there! Thanks for your patience 🙏\n\nA teammate is checking this for you now and will update you soon. Could you share your order number so we can check faster?\n\n${END}`,
+  hold: `Hi there! Thanks for your patience 🙏\n\nA teammate is checking this for you now and will update you soon. Could you share your order number so we can check faster?\n\n${OPEN_END}`,
   // Asks for an OTP: the app's own checker must block it.
   blocked: `Hi there! Thanks for writing to us 😊\n\nPlease send us the OTP from your bank so we can check your payment.\n\n${END}`,
   refund: `Hi there! Sorry the pair didn't feel right 🙏\n\nYou can get a full refund within 7 days of delivery, and we pay the return shipping.\n\n${END}`,
@@ -78,7 +80,7 @@ function aiAnswer(req) {
   }
   if (required.includes('topic')) {
     const topic = tag('holding') ? 'missing_item' : tag('refund') ? 'return_refund' : 'sizes'
-    return { topic, language: 'en', is_angry: false, asks_for_human: tag('human'), confidence: 'high', order_numbers: [], summary: 'Test email' }
+    return { topic, language: 'en', is_angry: false, asks_for_human: tag('human'), confidence: 'high', order_numbers: [], summary: 'Test email', not_customer: tag('report') }
   }
   if (required.includes('body')) {
     const holding = user.includes('TASK: A person must handle this')

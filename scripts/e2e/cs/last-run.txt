@@ -1,4 +1,4 @@
-Customer service E2E — 2026-12-23T04:03:52.318Z — 194/194 passed, 226 clicks
+Customer service E2E — 2026-12-23T06:11:07.874Z — 196/196 passed, 228 clicks
 PASS | access | signed-out: /admin/cs redirects to /login
 PASS | access | signed-out: /api/cs/conversations?tab=ready is 401
 PASS | access | store owner: /api/cs/conversations?tab=ready is 403
@@ -32,8 +32,8 @@ PASS | desktop 1280 | settings: no sideways scroll
 PASS | desktop 1280 | settings: taps ≥40px
 PASS | desktop 1280 | settings: no console errors
 PASS | desktop 1280 | settings: no unexpected 4xx/5xx
-PASS | desktop 1280 | inbox: Check now reads the 17 emails (first run backfills); the gate imports 13 and skips 4 | Checked: 17 email(s) read, 13 drafted, 4 AI error(s)
-PASS | desktop 1280 | inbox: tabs sort every email (ready / needs person / not CS) with badges | Ready to approve(6) · Needs person(7) · Waiting on customer(0) · Done(0) · Not CS(0) · Skipped(4)
+PASS | desktop 1280 | inbox: Check now reads the 18 emails (first run backfills); the gate imports 14 and skips 4 | Checked: 18 email(s) read, 14 drafted, 4 AI error(s)
+PASS | desktop 1280 | inbox: tabs sort every email (ready / needs person / not CS) with badges | Ready to approve(6) · Needs person(7) · Waiting on customer(0) · Done(0) · Not CS(1) · Skipped(4)
 PASS | desktop 1280 | Gmail labels: each thread has exactly one XCMS label; no Gmail system label touched
 PASS | desktop 1280 | inbox: search finds a conversation
 PASS | desktop 1280 | inbox (full): no sideways scroll
@@ -63,9 +63,10 @@ PASS | desktop 1280 | reject dialog: taps ≥40px
 PASS | desktop 1280 | reject: reason required, then Needs person with the reason
 PASS | desktop 1280 | redraft with a note → v2
 PASS | desktop 1280 | hand to person (note) → Needs person → Mark done
-PASS | desktop 1280 | order found by NAME (new email, no number): banner + order card note + "not your order" line, normal approval
-PASS | desktop 1280 | conversation (order found by name): no sideways scroll
-PASS | desktop 1280 | conversation (order found by name): taps ≥40px
+PASS | desktop 1280 | conversation (possible orders): no sideways scroll
+PASS | desktop 1280 | conversation (possible orders): taps ≥40px
+PASS | desktop 1280 | fresh email from a known address: NOT linked; team-only "Possible orders" + "Use this order" → next draft uses it
+PASS | desktop 1280 | automated sender the classifier recognises → Not CS, no holding reply
 PASS | desktop 1280 | order: set an order number on the conversation → order card + Order page link
 PASS | desktop 1280 | Skipped → Import anyway: the thread moves into the inbox, the row goes, who did it is logged | draft_ready
 PASS | desktop 1280 | Import anyway twice → "Already imported" (no second conversation)
@@ -121,8 +122,8 @@ PASS | phone 390 | settings: no sideways scroll
 PASS | phone 390 | settings: taps ≥40px
 PASS | phone 390 | settings: no console errors
 PASS | phone 390 | settings: no unexpected 4xx/5xx
-PASS | phone 390 | inbox: Check now reads the 17 emails (first run backfills); the gate imports 13 and skips 4 | Checked: 17 email(s) read, 13 drafted, 4 AI error(s)
-PASS | phone 390 | inbox: tabs sort every email (ready / needs person / not CS) with badges | Ready to approve(6) · Needs person(7) · Waiting on customer(0) · Done(0) · Not CS(0) · Skipped(4)
+PASS | phone 390 | inbox: Check now reads the 18 emails (first run backfills); the gate imports 14 and skips 4 | Checked: 18 email(s) read, 14 drafted, 4 AI error(s)
+PASS | phone 390 | inbox: tabs sort every email (ready / needs person / not CS) with badges | Ready to approve(6) · Needs person(7) · Waiting on customer(0) · Done(0) · Not CS(1) · Skipped(4)
 PASS | phone 390 | Gmail labels: each thread has exactly one XCMS label; no Gmail system label touched
 PASS | phone 390 | inbox: search finds a conversation
 PASS | phone 390 | inbox (full): no sideways scroll
@@ -152,9 +153,10 @@ PASS | phone 390 | reject dialog: taps ≥40px
 PASS | phone 390 | reject: reason required, then Needs person with the reason
 PASS | phone 390 | redraft with a note → v2
 PASS | phone 390 | hand to person (note) → Needs person → Mark done
-PASS | phone 390 | order found by NAME (new email, no number): banner + order card note + "not your order" line, normal approval
-PASS | phone 390 | conversation (order found by name): no sideways scroll
-PASS | phone 390 | conversation (order found by name): taps ≥40px
+PASS | phone 390 | conversation (possible orders): no sideways scroll
+PASS | phone 390 | conversation (possible orders): taps ≥40px
+PASS | phone 390 | fresh email from a known address: NOT linked; team-only "Possible orders" + "Use this order" → next draft uses it
+PASS | phone 390 | automated sender the classifier recognises → Not CS, no holding reply
 PASS | phone 390 | order: set an order number on the conversation → order card + Order page link
 PASS | phone 390 | Skipped → Import anyway: the thread moves into the inbox, the row goes, who did it is logged | draft_ready
 PASS | phone 390 | Import anyway twice → "Already imported" (no second conversation)
@@ -266,6 +268,7 @@ desktop 1280 · Hand to person
 desktop 1280 · Hand over
 desktop 1280 · Mark done
 desktop 1280 · open "Where is my parcel?" from ready
+desktop 1280 · Use this order #91390
 desktop 1280 · open "Ankle socks sizes?" from ready
 desktop 1280 · Set order
 desktop 1280 · Order page
@@ -379,6 +382,7 @@ phone 390 · Hand to person
 phone 390 · Hand over
 phone 390 · Mark done
 phone 390 · open "Where is my parcel?" from ready
+phone 390 · Use this order #91390
 phone 390 · open "Ankle socks sizes?" from ready
 phone 390 · Set order
 phone 390 · Order page

@@ -4,6 +4,7 @@
 import { CUSTOMER_FORBIDDEN } from '@/lib/orders/lines'
 import { fmtDay, fmtTime, mytDow } from '@/lib/orders/time'
 import type { CsAi } from './ai'
+import { globalAllowedLines } from './prompts'
 import { BANK_PLACEHOLDER } from './settings'
 import { CS_MAILBOX, ORDER_TOPICS, SIGN_OFF, type CsLanguage, type CsSettings } from './types'
 
@@ -12,7 +13,14 @@ export interface CheckContext {
   language: CsLanguage
   topic: string
   orderName: string | null
-  orderCandidates: string[]
+  /** Order numbers the customer gave us themselves (typed, or our confirmation they replied to). Any other number is blocked. */
+  customerOrders: string[]
+  /** The issue is still open (holding reply / needs a person / something pending): Wayne's "always be here" line is allowed. */
+  issueOpen: boolean
+  /** The carrier from the order facts (J&T / GDEX): its name may appear with the tracking number. */
+  carrier?: string | null
+  /** Facts the AI check must accept (firm update time, SOP facts, tracking, carrier). */
+  allowedFacts?: string[]
   allowedPromises: string[]
   /** Instants the reply may name (status dates, next batches, the firm update time). */
   allowedInstants: Date[]
@@ -23,14 +31,14 @@ export interface CheckContext {
   trackingNo: string | null
   settings: Pick<CsSettings, 'bank' | 'companyPhones'>
   now: Date
-  /** The order was found by NAME (not email): no address / phone / email / payment details, and the "not your order" line. */
-  nameOnly?: boolean
 }
 
-/** The "if this isn't your order, just send me your order number" line (EN / BM / ZH). */
-export const NOT_YOURS_RE = /isn['’]t your order|is not your order|not your order|bukan pesanan anda|bukan order anda|不是您的订单|不是你的订单/i
-const ADDRESS_WORDS = /\b(jalan|jln|lorong|lrg|taman|tmn|persiaran|lebuh|lebuhraya|kampung|kg|apartment|apartmen|kondominium|condo|blok|block|unit no|postcode|poskod)\b|地址/i
-const PAYMENT_WORDS = /\b(card ending|credit card|debit card|payment method|kaedah pembayaran|paid (?:with|via|by|using)|bayar (?:guna|melalui|dengan)|fpx|online banking|visa|mastercard|amex|touch ?'?n ?go|tng|grabpay|shopeepay|atome|paypal)\b|付款方式|信用卡|借记卡/i
+/** Wayne's line ("I'll always be here until this is sorted.") and its old form, EN / BM / ZH. */
+export const ALWAYS_HERE_RE = /always be here|sentiasa ada di sini|sentiasa di sini|一直在这里|一直都在/i
+/** "We'll keep improving…" and other promises to improve: never in a reply. */
+export const IMPROVE_RE = /keep improving|(?:we(?:'ll| will)|will) (?:make|keep) (?:\w+ ){0,4}(?:smoother|better|easier|clearer)|improv(?:e|ing) how we|so this doesn't happen again|akan terus (?:memperbaiki|menambah baik)|会继续改进|不断改进/i
+/** Carrier brand names: fine only with the tracking number from the order facts. */
+const CARRIER_RE = /j\s*&\s*t(?: express)?|\bjnt\b|\bgdex\b/gi
 
 const MONTHS_EN = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
 const MONTHS_MS = ['jan', 'feb', 'mac', 'apr', 'mei', 'jun', 'jul', 'ogos', 'sep', 'okt', 'nov', 'dis']
@@ -110,7 +118,7 @@ const SENSITIVE = /\b(otp|tac|password|passcode|kata laluan|pin number|\bpin\b|c
 const NEVER = /\b(never|don't|do not|won't|will not|jangan|tidak akan|tak akan|tidak perlu)\b|不会|请勿|切勿|不要/i
 
 const ORDER_ASK = /order (number|no)|nombor pesanan|no\.? pesanan|nombor order|订单号|订单编号/i
-const PHONE_RE = /(?:\+?6?0)1\d[\s-]?\d{3,4}[\s-]?\d{3,4}\b/g
+const PHONE_RE = /(?<![\d])(?:\+?6?0)1\d[\s-]?\d{3,4}[\s-]?\d{3,4}\b/g
 const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi
 const BANK_NAMES = /maybank|cimb|public bank|rhb|hong leong|ambank|bank islam|bsn|hsbc|ocbc|uob|alliance bank|affin|bank rakyat|standard chartered/gi
 
@@ -149,8 +157,15 @@ export function codeCheck(c: CheckContext): string[] {
   if (!signedOff) reasons.push(`Missing the sign-off "${SIGN_OFF}" at the end`)
   if (body.includes(BANK_PLACEHOLDER)) reasons.push('Bank details placeholder was not filled')
 
-  const forbidden = main.match(CUSTOMER_FORBIDDEN)
+  // A carrier's name is fine when the order facts give it with the tracking number.
+  const forbiddenText = c.carrier && c.trackingNo ? main.replace(CARRIER_RE, '') : main
+  const forbidden = forbiddenText.match(CUSTOMER_FORBIDDEN)
   if (forbidden) reasons.push(`Mentions "${forbidden[0]}" (no warehouse/Flexship/courier/system/staff in replies)`)
+
+  // Wayne's line only while the issue is open; never a promise to improve.
+  if (!c.issueOpen && ALWAYS_HERE_RE.test(main)) reasons.push('Says "I\'ll always be here until this is sorted" on a question that is answered (only while the issue is still open)')
+  const improve = main.match(IMPROVE_RE)
+  if (improve) reasons.push(`Promises to improve ("${improve[0]}"): leave it out`)
 
   // Promises.
   const sentences = main.split(/(?<=[.!?。！？])\s+|\n+/)
@@ -175,17 +190,16 @@ export function codeCheck(c: CheckContext): string[] {
   }
   for (const t of timesIn(main)) if (!allowedTimes.has(t)) reasons.push(`Gives the time ${t}, which isn't a batch or the update time`)
 
-  // Order number.
+  // Order number: only the linked order, or numbers the customer gave us. Never a list of guesses.
   const named = [...main.matchAll(/#\s?(\d{4,6})\b/g)].map((m) => `#${m[1]}`)
+  const given = new Set([...(c.orderName ? [c.orderName] : []), ...c.customerOrders])
+  const strangers = [...new Set(named.filter((x) => !given.has(x)))]
+  if (strangers.length) reasons.push(`Names order ${strangers.join(', ')}, which the customer didn't give us`)
   if (c.orderName) {
     const n = c.orderName.replace('#', '')
-    const others = named.filter((x) => x !== c.orderName)
-    if (others.length) reasons.push(`Names order ${others[0]}, but this conversation is about ${c.orderName}`)
-    if (ORDER_TOPICS.has(c.topic) && !new RegExp(`(^|\\D)${n}(\\D|$)`).test(main)) reasons.push(`Doesn't name the order ${c.orderName}`)
-  } else {
-    const strangers = named.filter((x) => !c.orderCandidates.includes(x))
-    if (strangers.length) reasons.push(`Names order ${strangers[0]}, which isn't this customer's`)
-    if (ORDER_TOPICS.has(c.topic) && !ORDER_ASK.test(main) && !c.orderCandidates.some((x) => main.includes(x))) reasons.push('Order unknown and the reply doesn\'t ask for the order number')
+    if (!new RegExp(`(^|\\D)${n}(\\D|$)`).test(main)) reasons.push(`Doesn't name the order ${c.orderName}`)
+  } else if (ORDER_TOPICS.has(c.topic) && !ORDER_ASK.test(main)) {
+    reasons.push('Order unknown and the reply doesn\'t ask for the order number')
   }
 
   // Another customer's details.
@@ -194,7 +208,9 @@ export function codeCheck(c: CheckContext): string[] {
     if (e !== CS_MAILBOX && e !== (c.customerEmail ?? '').toLowerCase()) reasons.push(`Contains another email address (${e.replace(/^(.).*@/, '$1…@')})`)
   }
   const okPhones = new Set([...c.settings.companyPhones, c.customerPhone ?? ''].filter(Boolean).map(phoneKey))
-  for (const m of main.matchAll(PHONE_RE)) {
+  // The order's own tracking number is never a phone number.
+  const phoneText = c.trackingNo ? main.split(c.trackingNo).join(' ') : main
+  for (const m of phoneText.matchAll(PHONE_RE)) {
     if (!okPhones.has(phoneKey(m[0]))) reasons.push('Contains a phone number that isn\'t the customer\'s or the company\'s')
   }
 
@@ -216,17 +232,6 @@ export function codeCheck(c: CheckContext): string[] {
     reasons.push('Bank account number doesn\'t match Settings')
   }
 
-  // Found by name only: what the reply may not say, and the line it must say.
-  if (c.nameOnly) {
-    if (!NOT_YOURS_RE.test(main)) reasons.push('Order found by name: the reply must say "if this isn\'t your order, just send me your order number"')
-    const addr = main.match(ADDRESS_WORDS)
-    const orderDigits = (c.orderName ?? '').replace(/\D/g, '')
-    const postcode = [...main.matchAll(/(?<![#\d])\b(\d{5})\b(?!\d)/g)].find((m) => m[1] !== orderDigits)
-    if (addr || postcode) reasons.push('Order found by name: the reply must not give the address')
-    const pay = main.match(PAYMENT_WORDS)
-    if (pay) reasons.push(`Order found by name: the reply must not give payment details (${pay[0]})`)
-  }
-
   // Language.
   const lang = detectLanguage(main)
   if (lang && lang !== c.language) reasons.push(`Written in ${lang.toUpperCase()}, but the customer wrote in ${c.language.toUpperCase()}`)
@@ -242,6 +247,7 @@ export async function runChecker(ai: CsAi, c: CheckContext, conversation: string
   try {
     const r = await ai.check({
       body: c.body, language: c.language, orderName: c.orderName, allowedPromises: c.allowedPromises, allowedDates, conversation,
+      allowedFacts: c.allowedFacts ?? [], allowedLines: globalAllowedLines(c.language, c.issueOpen),
     })
     if (!r.ok) reasons.push(...(r.reasons.length ? r.reasons.map((x) => `AI check: ${x}`) : ['AI check: blocked']))
   } catch (e) {

@@ -1,19 +1,28 @@
-// Link a conversation to an order: (1) an order number in the subject/body, (2) else the
-// sender's orders by email (order tracker rows, then Shopify read-only), newest first,
-// (3) else the customer's NAME (the full name they write, else the From display name) against
-// the order's customer name (paid web orders, last 90 days; tracker, then Shopify read-only).
-// Several and none named → candidates for the picker; none → the draft asks for the number.
-// A name match is weaker than an email match: process.ts limits what that reply may say.
+// Link a conversation to an order — ONLY an order the customer actually gave us (Vaernand's rule,
+// 23 Dec 2026):
+//   1. a reply to our order confirmation / shipping email: the subject ("Re: Order #28123 confirmed",
+//      "Re: [Xocks] Order #28123", "Fwd: Pesanan #28123"), else the quoted confirmation in the
+//      message (found at ingest before the quote is cut; only the order number is kept);
+//   2. an order number the customer typed (subject or body);
+//   3. otherwise none: the reply asks for the order number (and the name on the order).
+// Orders found by the sender's email or name are TEAM-ONLY suggestions ("Possible orders (not
+// confirmed by the customer)" + "Use this order"): never in the AI's facts or the reply.
+// How the order was linked is logged as cs_events 'order_linked' "<how>: #order" (numbers only).
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { shopifyGraphQL } from '@/lib/shopify/gang-perk'
+
+/** cs_events kind for an order number found in a quoted order confirmation (body = "#28123"). */
+export const QUOTED_ORDER_EVENT = 'quoted_order'
+
+export type LinkHow = 'confirmation_reply' | 'customer_gave_number' | 'person_picked' | 'none'
+export const LINK_HOWS: LinkHow[] = ['confirmation_reply', 'customer_gave_number', 'person_picked', 'none']
 
 export interface OrderLink {
   orderName: string | null
   orderTrackingId: string | null
-  candidates: string[]
-  how: 'named' | 'email' | 'name' | 'picker' | 'none'
-  /** Where the order / candidates came from (a name picker is still 'name'). */
-  source: 'number' | 'email' | 'name' | null
+  how: LinkHow
+  /** Team-only: orders that may be this customer's (by email / name / several numbers). Never in the reply. */
+  suggestions: string[]
 }
 
 // ── Names ──────────────────────────────────────────────────────────────────────────────────
@@ -128,73 +137,96 @@ export const shopifyOrdersByEmail: ShopifyOrdersByEmail = async (email) => {
   return r.orders.edges.map((e) => e.node.name)
 }
 
+export { confirmationSubjectOrder, quotedConfirmationOrder } from './confirmation'
+import { confirmationSubjectOrder } from './confirmation'
+
+// ── Linking ───────────────────────────────────────────────────────────────────────────────
+
+/** Team-only suggestions: the sender's orders by email (tracker, then Shopify), else by name. Newest first. */
+export async function suggestOrders(
+  db: SupabaseClient,
+  p: { email: string | null; names?: string[]; now?: Date },
+  deps: { byEmail?: ShopifyOrdersByEmail | null; byName?: ShopifyOrdersByName | null } = {},
+): Promise<string[]> {
+  let byEmail: string[] = []
+  if (p.email) {
+    const esc = p.email.replace(/[%_\\]/g, (c) => `\\${c}`)
+    const { data } = await db.from('order_tracking').select('order_name').ilike('email', esc).order('paid_at', { ascending: false, nullsFirst: false }).limit(10)
+    byEmail = ((data ?? []) as { order_name: string }[]).map((r) => r.order_name)
+    if (!byEmail.length && deps.byEmail) {
+      try {
+        byEmail = await deps.byEmail(p.email)
+      } catch {
+        // Shopify unreachable: no suggestions.
+      }
+    }
+  }
+  if (byEmail.length) return [...new Set(byEmail)].slice(0, 10)
+  for (const n of p.names ?? []) {
+    const hits = await ordersByName(db, n, p.now ?? new Date(), deps.byName)
+    if (hits.length) return [...new Set(hits.map((h) => h.name))].slice(0, 10)
+  }
+  return []
+}
+
+/**
+ * The order the customer gave us: confirmation reply (subject, then quoted confirmation), else a
+ * number they typed. Several typed → the one that is the sender's (by email), else none.
+ * Suggestions (team-only) are filled when nothing is linked.
+ */
 export async function linkOrder(
   db: SupabaseClient,
-  p: { text: string; email: string | null; names?: string[]; now?: Date },
+  p: { subjects: string[]; text: string; quotedOrders?: string[]; email: string | null; names?: string[]; now?: Date },
   deps: { byEmail?: ShopifyOrdersByEmail | null; byName?: ShopifyOrdersByName | null } = {},
 ): Promise<OrderLink> {
-  const { hashed, bare } = orderNumbersIn(p.text)
+  const trackingId = async (name: string) => {
+    const { data } = await db.from('order_tracking').select('id').eq('order_name', name).limit(1)
+    return (data?.[0]?.id as string | undefined) ?? null
+  }
+  // 1. A reply to our order email: the subject first, then a quoted confirmation.
+  const confirmed = p.subjects.map(confirmationSubjectOrder).find(Boolean) ?? (p.quotedOrders ?? []).find(Boolean) ?? null
+  if (confirmed) return { orderName: confirmed, orderTrackingId: await trackingId(confirmed), how: 'confirmation_reply', suggestions: [] }
+
+  // 2. A number the customer typed. A '#' number counts even before the tracker has it; a bare number only if it is a real order.
+  const { hashed, bare } = orderNumbersIn(`${p.subjects.join('\n')}\n${p.text}`)
   const named = [...hashed, ...bare]
   let rows: { id: string; order_name: string; email: string | null }[] = []
   if (named.length) {
     const { data } = await db.from('order_tracking').select('id, order_name, email').in('order_name', named)
     rows = (data ?? []) as typeof rows
   }
-  // A '#' number counts even before the tracker has it; a bare number only if it is a real order.
   const real = new Set(rows.map((r) => r.order_name))
   const mentioned = [...hashed, ...bare.filter((n) => real.has(n))]
   if (mentioned.length === 1) {
-    const row = rows.find((r) => r.order_name === mentioned[0])
-    return { orderName: mentioned[0], orderTrackingId: row?.id ?? null, candidates: [], how: 'named', source: 'number' }
-  }
-
-  // By the sender's email (newest first).
-  let byEmail: { id: string | null; name: string; customerName?: string | null }[] = []
-  if (p.email) {
-    const esc = p.email.replace(/[%_\\]/g, (c) => `\\${c}`)
-    const { data } = await db.from('order_tracking').select('id, order_name, customer_name').ilike('email', esc).order('paid_at', { ascending: false, nullsFirst: false }).limit(10)
-    byEmail = ((data ?? []) as { id: string; order_name: string; customer_name: string | null }[]).map((r) => ({ id: r.id, name: r.order_name, customerName: r.customer_name }))
-    if (!byEmail.length && deps.byEmail) {
-      try {
-        byEmail = (await deps.byEmail(p.email)).map((name) => ({ id: null, name }))
-      } catch {
-        // Shopify unreachable: fall through to "ask for the number".
-      }
-    }
+    return { orderName: mentioned[0], orderTrackingId: rows.find((r) => r.order_name === mentioned[0])?.id ?? null, how: 'customer_gave_number', suggestions: [] }
   }
   if (mentioned.length > 1) {
-    // Several named: pick the one that is the sender's, else the picker.
-    const mine = mentioned.filter((n) => byEmail.some((o) => o.name === n))
-    if (mine.length === 1) {
-      const o = byEmail.find((x) => x.name === mine[0])!
-      return { orderName: o.name, orderTrackingId: o.id, candidates: [], how: 'named', source: 'number' }
-    }
-    return { orderName: null, orderTrackingId: null, candidates: mentioned.slice(0, 10), how: 'picker', source: 'number' }
-  }
-  const names = p.names ?? []
-  if (byEmail.length === 1) return { orderName: byEmail[0].name, orderTrackingId: byEmail[0].id, candidates: [], how: 'email', source: 'email' }
-  if (byEmail.length > 1) {
-    // Several by email: the one whose customer name also matches, if exactly one does.
-    for (const n of names) {
-      const hit = byEmail.filter((o) => namesMatch(n, o.customerName))
-      if (hit.length === 1) return { orderName: hit[0].name, orderTrackingId: hit[0].id, candidates: [], how: 'email', source: 'email' }
-    }
-    return { orderName: null, orderTrackingId: null, candidates: byEmail.map((o) => o.name), how: 'picker', source: 'email' }
+    const email = (p.email ?? '').toLowerCase()
+    const mine = rows.filter((r) => mentioned.includes(r.order_name) && email && (r.email ?? '').toLowerCase() === email)
+    if (mine.length === 1) return { orderName: mine[0].order_name, orderTrackingId: mine[0].id, how: 'customer_gave_number', suggestions: [] }
+    // Several typed: the team picks (they are the customer's own numbers).
+    return { orderName: null, orderTrackingId: null, how: 'none', suggestions: mentioned.slice(0, 10) }
   }
 
-  // By the customer's name (2+ words; a single word never links on its own).
-  for (const n of names) {
-    const hits = await ordersByName(db, n, p.now ?? new Date(), deps.byName)
-    if (hits.length === 1) return { orderName: hits[0].name, orderTrackingId: hits[0].id, candidates: [], how: 'name', source: 'name' }
-    if (hits.length > 1) return { orderName: null, orderTrackingId: null, candidates: hits.map((o) => o.name), how: 'picker', source: 'name' }
-  }
-  return { orderName: null, orderTrackingId: null, candidates: [], how: 'none', source: null }
+  // 3. None: never linked by email or name. Those are team-only suggestions.
+  return { orderName: null, orderTrackingId: null, how: 'none', suggestions: await suggestOrders(db, p, deps) }
 }
 
-/** How the conversation's current order (or picker) was found: the latest 'order_linked' event. */
-export async function linkSource(db: SupabaseClient, conversationId: string): Promise<OrderLink['source']> {
-  const { data } = await db.from('cs_events').select('body').eq('conversation_id', conversationId).eq('kind', 'order_linked')
+/** Order numbers found in quoted order confirmations of this conversation's messages, oldest first. */
+export async function quotedOrders(db: SupabaseClient, conversationId: string): Promise<string[]> {
+  const { data } = await db.from('cs_events').select('body').eq('conversation_id', conversationId).eq('kind', QUOTED_ORDER_EVENT).order('at', { ascending: true }).limit(20)
+  return ((data ?? []) as { body: string | null }[]).map((r) => r.body ?? '').filter((b) => /^#\d{4,6}$/.test(b))
+}
+
+/** How the conversation's current order was linked: the latest 'order_linked' event. Older links
+ *  made by email / name (before 23 Dec 2026) read as null: not given by the customer. */
+export async function linkSource(db: SupabaseClient, conversationId: string): Promise<LinkHow | null> {
+  const { data } = await db.from('cs_events').select('kind, body').eq('conversation_id', conversationId).in('kind', ['order_linked', 'order_picked'])
     .order('at', { ascending: false }).limit(1)
-  const m = /^(number|email|name)\b/.exec((data?.[0]?.body as string | undefined) ?? '')
-  return (m?.[1] as OrderLink['source']) ?? null
+  const row = data?.[0] as { kind: string; body: string | null } | undefined
+  if (!row) return null
+  if (row.kind === 'order_picked') return 'person_picked' // a person's pick (also before 23 Dec 2026)
+  const m = /^(confirmation_reply|customer_gave_number|person_picked|none|number)\b/.exec(row.body ?? '')
+  if (!m) return null
+  return m[1] === 'number' ? 'customer_gave_number' : (m[1] as LinkHow)
 }

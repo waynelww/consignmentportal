@@ -1338,20 +1338,21 @@ XCMS reads the customer service mailbox (`CS_MAILBOX` in `lib/cs/types.ts`), sor
     - History mode saves the new historyId only once every listed message is stored, so a run cut short re-reads from the same start (dedupe on the Gmail id keeps it single).
     - `cs_gmail_last_poll_result` holds the last run in plain words (counts only). Settings shows it, plus "Catching up on the last 7 days — X emails left" while a backfill runs.
   - A thread first seen through our own reply (its customer email was older than 7 days) is Not CS (self) until the customer writes; then it is classified like a new one.
-- **Order link**, tried in this order:
-  1. the order number in the email;
-  2. the sender's email (order_tracking, then Shopify; a picker if there are several — unless exactly one of them also matches the customer's name, then that one);
-  3. the customer's **name** (since 23 Dec 2026, `linkOrder` in `lib/cs/link.ts`, no migration):
-     - names searched, in order: the full name the customer writes in the email (classifier field `customer_full_name`), then the From display name unless it looks like a company/role (digits, admin, info, shop, sdn bhd, …);
-     - normalised: lowercase, punctuation dropped, leading titles removed (mr, mrs, ms, miss, dr, encik, en, puan, pn, cik, tuan, dato, datin, datuk); bin/binti/a/l/a/p stay;
-     - match = both names have ≥ 2 words and every word of the shorter is in the longer ("Aina Rahman" = "Nur Aina binti Rahman"); a single word never links;
-     - order_tracking paid web orders of the last **90 days**, newest first; if none, Shopify read-only (customers by first/last name → their 10 newest orders); a Shopify error falls through to step 4;
-     - 1 match → linked; 2+ → picker ("Several orders match this customer's name"); 0 → step 4.
-  4. if nothing works, the draft asks the customer for the order number.
-  - How an order was linked is logged as a `cs_events` row `order_linked`, body `number|email|name[ picker]: #order` (order numbers only, no names). `linkSource()` reads it.
-  - **Name-only match** (found by name and the sender's email/phone don't match the order): the reply may give order number, date, items, status, tracking number + link and expected day — never address, phone, email or payment details (the AI isn't given them; the checker blocks address words, postcodes and payment words). It must name the order ("I found order #… placed on … under …") and carry "If this isn't your order, just send me your order number." (added automatically if missing). Address change / cancel / refund → Needs person. The page shows "Order found by name (not email) — check it's the same customer". Never auto-sent, even when the topic is on Auto (`auto_skipped` event).
+- **Order link** — only an order the **customer gave us** (Vaernand's rule, 23 Dec 2026; `linkOrder` in `lib/cs/link.ts`, no migration):
+  1. **Reply to our order email** → that order. Subject with a reply/forward prefix (Re:/Fwd:/Fw:/Balas:/回复…) and "Order #N" / "[Xocks] … #N" / "Pesanan #N" (`confirmationSubjectOrder`), else the quoted history holds our confirmation wording (Shopify/Klaviyo "Thank you for your purchase", "Order #N confirmed", "your order is on its way", BM/ZH) + "Order #N" (`quotedConfirmationOrder`). The quote is checked before it is cut off; only the order number is kept, as a `cs_events` row `quoted_order` (body `#N`). Subject first, then the quote.
+  2. **A number the customer typed** (subject or body). Several → the one on the sender's email, else none.
+  3. **Nothing else.** No auto-link by email or name. The draft asks for the order number and the name on the order. Email/name matches (order_tracking, then Shopify read-only; names as before: ≥2 words, last 90 days) are only **team suggestions**: the page shows "Possible orders (not confirmed by the customer): #… #…" with a **Use this order** button each. They never go into the AI's facts or the reply (`cs_conversations.order_candidates` holds them).
+  - **Use this order** (`pick_order`) links it; the next draft uses it with the normal facts and the sender check (sender's email/phone vs the order → Needs person if they don't match). A person's pick is kept on later runs unless the customer names another order.
+  - How it was linked: `cs_events` `order_linked`, body `confirmation_reply|customer_gave_number|person_picked: #N` or `none` / `none (team suggestions #a, #b)` — order numbers only, never names. `linkSource()` reads it; links made by the old email/name rules (before 23 Dec) are looked at again on the next run and become suggestions.
+  - The reply **names the linked order once** ("your order #27521"); if the AI leaves it out, `ensureOrderNamed` puts it into the first sentence about the order (EN/BM/ZH) before the check. A reply never writes an order number the customer didn't give (checker: "Names order …, which the customer didn't give us").
+  - The old name-only rules (PR 131: "If this isn't your order…" line, no address/phone in name-only replies, never auto-sent) are gone with the name link.
 - **AI.** Three steps: **classifier → drafter → checker** (`lib/cs/ai.ts`, `prompts.ts`, `checker.ts`).
   - The checker has rule checks (forbidden words, promises the SOP doesn't allow, dates and times, the order number, another customer's data, OTP/password/card, bank details, language, sign-off) plus an AI check.
+  - **Sign-off** (since 23 Dec 2026): end with "— Xocks Team". Never "We'll keep improving…" or any promise to improve (blocked). Wayne's line "I'll always be here until this is sorted." (`ALWAYS_HERE_LINE`, EN/BM/ZH) only while the issue is still **open** (holding reply, needs a person, an open action, or a future promised update); on an answered question it is blocked.
+  - Words: no warehouse / Flexship / courier / system / staff / "our team" / hub / depot — say "we", "your parcel". A carrier brand (J&T, GDEX) is fine only when the order facts give it with the tracking number.
+  - The AI check gets **ALLOWED FACTS** (firm update time, 2pm/6pm batches, the topic's SOP text such as store hours and lead times, tracking number + link, carrier) and **ALLOWED LINES** (Wayne's line while open) and must never block them. Reassurance ("we're on it") is not a promise. The tracking number never counts as a phone number.
+  - **One rewrite:** a blocked draft goes back to the drafter once with the checker's reasons ("fix ONLY these, change nothing else") and is checked again. Passes → Ready ("drafted … after one rewrite"). Still blocked → blocked + Needs person with both lists (the first draft's reasons prefixed "First draft: "). An AI error on the rewrite keeps the first blocked draft ("rewrite failed (AI error)").
+  - **Not from a customer:** the classifier's `not_customer` (automated reports such as the POS Closing Stock Report, ad reports, internal briefs, event organisers) → status Not CS, no holding reply (event `not_cs`). Not when a person ran it or moved the thread back to CS (`back_to_cs` / `imported_anyway` events).
   - **Blocked** → Needs person, with the reasons shown and the reply editable. "Approve anyway" is logged as an override.
   - An AI error is retried once. After that the page shows "AI couldn't draft this: …" with **Retry** and **Write it myself**.
 - **Tabs:** Ready to approve, Needs person, Waiting on customer, Done, Not CS, Skipped (with Import anyway).
@@ -1448,6 +1449,10 @@ npx tsx scripts/test-cs.ts
 4. DB tests (poll, statuses, actions, address paths, auto mode, invalid_grant):
 ```bash
 scripts/mobile/with-local-env.sh npx tsx scripts/test-cs-db.ts
+```
+4b. Replay of the real prod drafts the checker blocked on 22–23 Dec 2026 (anonymised in `scripts/cs-fixtures/blocked-drafts-2026-12-22.ts`; code checker + a scripted rewrite, no AI key needed):
+```bash
+npx tsx scripts/test-cs-fixtures.ts
 ```
 5. Browser E2E. It uses mock Google sign-in, Gmail, Anthropic and Resend (`scripts/e2e/cs/mock-cs.mjs`, port 8601) and presses every button on the four pages at 1280 and 390 px. Results go to `scripts/e2e/cs/last-run.txt`. `E2E_ONLY=desktop|phone` runs one size.
 ```bash
