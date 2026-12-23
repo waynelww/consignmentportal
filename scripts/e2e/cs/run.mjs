@@ -66,6 +66,10 @@ const GMAIL_KEYS = ['google_gmail_refresh_token', 'google_gmail_account', 'googl
 let sopsBefore = null
 async function resetData() {
   for (const t of ['cs_events', 'cs_drafts', 'cs_messages', 'cs_conversations']) await rest(`${t}?id=not.is.null`, { method: 'DELETE' })
+  // One paid web order the "find by name" step links to (the email comes from a different address, no order number).
+  await rest('order_tracking?order_name=eq.%2391390', { method: 'DELETE' })
+  const paid = new Date(Date.now() - 3 * 86_400_000).toISOString()
+  await rest('order_tracking', { method: 'POST', body: JSON.stringify({ shopify_order_id: 'gid://shopify/Order/913900', order_name: '#91390', customer_name: 'Nur Aina binti Rahman', email: 'aina.old@example.test', phone: '60123456789', ship_state: 'Selangor', paid_at: paid, placed_at: paid }) })
   await rest(`hr_secrets?key=in.(${GMAIL_KEYS.join(',')})`, { method: 'DELETE' })
   await rest('notifications?reference_type=in.(cs_conversation,cs_settings)', { method: 'DELETE' })
   await rest('settings?on_conflict=key', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify([
@@ -327,6 +331,7 @@ async function flow(browser, cookies, viewport, phone) {
   await deliver('t-redraft', 'Do you have XL?', 'Do you have XL socks?')
   await deliver('t-hand', 'Can someone call me?', 'Please call me about sizes')
   await deliver('t-order', 'Ankle socks sizes?', 'Which ankle socks size should I get?')
+  await deliver('t-byname', 'Where is my parcel?', 'Hi, where is my parcel? Thanks', 'Aina Rahman <aina.new@example.test>')
   await check(S, 'settings: Test shows the 3 newest subjects and writes nothing', async () => {
     const before = (await mockState()).writes.length
     await press(page, S, 'cs-test', 'Test', /Gmail read OK/)
@@ -369,11 +374,11 @@ async function flow(browser, cookies, viewport, phone) {
 
   // ── 3. Inbox in Testing mode ─────────────────────────────────────────────────────────────
   await ctl('set', { aiDown: true })
-  await check(S, 'inbox: Check now reads the 13 emails (first run backfills)', async () => {
+  await check(S, 'inbox: Check now reads the 14 emails (first run backfills)', async () => {
     await page.goto(`${APP}/admin/cs`); await inboxReady(page)
     const r = await checkNow(page, S)
     ok(r.status === 200, `HTTP ${r.status}`)
-    ok(/13 email\(s\) read/.test(r.text), r.text)
+    ok(/14 email\(s\) read/.test(r.text), r.text)
     ok(await rest('settings?select=key&key=eq.cs_gmail_history_id').then(() => true), '')
     const hist = await rest('hr_secrets?select=key&key=eq.cs_gmail_history_id')
     ok(hist.length === 1, 'history id not saved')
@@ -384,7 +389,7 @@ async function flow(browser, cookies, viewport, phone) {
     await page.waitForFunction(() => [...document.querySelectorAll('[role="tab"]')].some((t) => /Not CS\s*\(1\)/.test(t.textContent ?? '')))
     const counts = await page.locator('[role="tab"]').allTextContents()
     const n = (label) => Number(counts.find((c) => c.startsWith(label))?.match(/\((\d+)\)/)?.[1])
-    ok(n('Ready to approve') === 5, `ready ${counts}`)
+    ok(n('Ready to approve') === 6, `ready ${counts}`)
     ok(n('Needs person') === 7, `person ${counts}`)
     ok(n('Not CS') === 1, `notcs ${counts}`)
     await press(page, S, 'cs-tab-person', 'tab person')
@@ -568,6 +573,22 @@ async function flow(browser, cookies, viewport, phone) {
     await press(page, S, 'cs-done', 'Mark done', /done|Done/)
     await page.waitForFunction(() => document.querySelector('[data-testid="cs-status"]')?.textContent?.trim() === 'Done')
   })
+  await check(S, 'order found by NAME (new email, no number): banner + order card note + "not your order" line, normal approval', async () => {
+    const c = await conv('t-byname')
+    ok(c.shopify_order_name === '#91390', `linked ${c.shopify_order_name}`)
+    ok(c.status === 'draft_ready', c.status)
+    const ev = await rest(`cs_events?select=body&kind=eq.order_linked&conversation_id=eq.${c.id}`)
+    ok(ev.length === 1 && ev[0].body === 'name: #91390', JSON.stringify(ev))
+    await openFromInbox(page, S, 'ready', 'Where is my parcel?')
+    ok(/Order found by name \(not email\) — check it's the same customer/.test(await tid(page, 'cs-found-by-name').textContent()), 'banner')
+    ok(await tid(page, 'cs-order-by-name').isVisible(), 'order card note')
+    ok((await tid(page, 'cs-order').textContent()).includes('#91390'), 'order card')
+    const body = await tid(page, 'cs-draft-body').inputValue()
+    ok(body.includes("If this isn't your order, just send me your order number."), body)
+    ok(!/123456789|aina\.old@|Selangor/.test(body), 'no phone / email / address')
+    ok(await tid(page, 'cs-approve').isEnabled(), 'Approve enabled')
+  })
+  await layoutChecks(page, S, 'conversation (order found by name)')
   await check(S, 'order: set an order number on the conversation → order card + Order page link', async () => {
     await openFromInbox(page, S, 'ready', 'Ankle socks sizes?')
     ok(/No order linked/.test(await tid(page, 'cs-order').textContent()), 'order card')

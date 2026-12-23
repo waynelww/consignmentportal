@@ -4,27 +4,75 @@
 //   status + Gmail label → escalate (needs person) → auto-send (only when switched on).
 // An AI error never leaves a conversation stuck in 'new': it goes to Needs person with
 // "AI couldn't draft this: <reason>" and Retry / Write it myself.
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { SHOPIFY_SKUS_PREFIX } from '@/lib/orders/shopify'
 import { getOrderStatus, type OrderStatus } from '@/lib/orders/status'
 import { fmtDay, fmtTime, mytDow } from '@/lib/orders/time'
 import { AiError, type ClassifyResult } from './ai'
 import { fmtAddress, missingParts, runAddressChange, type AddressOutcome } from './address'
-import { runChecker } from './checker'
+import { NOT_YOURS_RE, runChecker } from './checker'
 import {
   conversationText, currentDraft, label, loadConversation, loadSops, logEvent, sendReply, STATUS_LABEL, updateConversation,
   type CsDeps, type Loaded,
 } from './core'
 import { escalate } from './escalate'
-import { linkOrder, orderNumbersIn } from './link'
+import { linkOrder, linkSource, orderNumbersIn, searchNames, type OrderLink } from './link'
 import { draftPrompt, type DraftPromptInput, type OrderFactsForAi } from './prompts'
 import { bankBlock, BANK_PLACEHOLDER } from './settings'
 import { firmUpdateTime, nextBatches } from './time'
-import { CS_MAILBOX, ORDER_TOPICS, type CsConversation, type CsDraft, type CsSop, type DraftAction, type DraftKind, type NewAddress } from './types'
+import { CS_MAILBOX, ORDER_TOPICS, SIGN_OFF, type CsConversation, type CsDraft, type CsLanguage, type CsSop, type DraftAction, type DraftKind, type NewAddress } from './types'
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const dayTime = (d: Date) => `${WEEKDAYS[mytDow(d)]} ${fmtDay(d)}, ${fmtTime(d)}`
 const dayOnly = (d: Date) => `${WEEKDAYS[mytDow(d)]} ${fmtDay(d)}`
 const DISPATCHED = new Set(['picked_up', 'in_transit', 'out_for_delivery', 'delivered', 'check_in_due', 'done'])
 const digits = (s: string | null | undefined) => (s ?? '').replace(/\D/g, '').replace(/^60/, '0')
+
+// ── Order found by NAME (not email) ───────────────────────────────────────────────────────
+// The reply may give: order number, order date, items, status, tracking number + link, expected
+// day. Never the address, phone, email or payment details. It names the order and says "if this
+// isn't your order, just send me your order number". Address change / cancel / refund still need
+// the order's email or phone. Never sent automatically, even when the topic is on Auto.
+
+/** Topics that change or undo an order: a name-only match is not enough. */
+export const NAME_ONLY_NEEDS_PERSON = new Set(['change_address', 'cancel_order', 'return_refund'])
+export const NAME_ONLY_REASON = "Order found by name only: an address change, cancel or refund needs the order's email or phone to match — a person checks it"
+export const NAME_ONLY_BANNER = "Order found by name (not email) — check it's the same customer"
+
+/** The "if this isn't your order" line, by language. */
+export const NOT_YOURS_LINE: Record<CsLanguage, string> = {
+  en: "If this isn't your order, just send me your order number.",
+  ms: 'Kalau ini bukan pesanan anda, hantar saja nombor pesanan anda ya.',
+  zh: '如果这不是您的订单，请直接把您的订单号发给我。',
+}
+
+/** Make sure a name-only reply carries the "not your order" line (put just above the sign-off). */
+export function ensureNotYoursLine(body: string, language: CsLanguage): string {
+  if (NOT_YOURS_RE.test(body)) return body
+  const line = NOT_YOURS_LINE[language] ?? NOT_YOURS_LINE.en
+  const i = body.lastIndexOf(SIGN_OFF)
+  if (i < 0) return `${body.trimEnd()}\n\n${line}`
+  return `${body.slice(0, i).trimEnd()}\n\n${line}\n\n${body.slice(i)}`
+}
+
+/** Does the sender match the order by email, or by a phone written in their messages? */
+export function senderMatchesOrder(s: Pick<OrderStatus, 'customer'>, senderEmail: string | null, senderText: string): { emailOk: boolean; phoneOk: boolean } {
+  const emailOk = !!s.customer.email && !!senderEmail && s.customer.email.toLowerCase() === senderEmail.toLowerCase()
+  const ph = digits(s.customer.phone)
+  const phoneOk = ph.length >= 9 && senderText.replace(/\D/g, '').includes(ph.replace(/^0/, ''))
+  return { emailOk, phoneOk }
+}
+
+/** Is this conversation's order linked by NAME only (the sender's email/phone don't match it)? */
+export async function isNameOnly(
+  db: SupabaseClient, convId: string, s: Pick<OrderStatus, 'customer'> | null, senderEmail: string | null, senderText: string,
+  source?: OrderLink['source'],
+): Promise<boolean> {
+  if (!s) return false
+  const m = senderMatchesOrder(s, senderEmail, senderText)
+  if (m.emailOk || m.phoneOk) return false
+  return (source !== undefined ? source : await linkSource(db, convId)) === 'name'
+}
 
 export interface ProcessOptions {
   actor?: string
@@ -52,7 +100,31 @@ function safeIso(s: string | null | undefined, now: Date): string | null {
   return Number.isFinite(t) && t > now.getTime() ? new Date(t).toISOString() : null
 }
 
-function factsFor(s: OrderStatus): OrderFactsForAi {
+/** The order's Shopify SKUs ("KB-8B ×1, …"), from the Shopify 'placed' event, or null. */
+function itemsOf(s: OrderStatus): string | null {
+  const ev = s.timeline.find((e) => e.raw_label?.startsWith(SHOPIFY_SKUS_PREFIX))
+  return ev?.raw_label ? ev.raw_label.slice(SHOPIFY_SKUS_PREFIX.length).trim() || null : null
+}
+const orderDay = (s: OrderStatus) => (s.placed_at ?? s.paid_at) ? dayOnly(new Date((s.placed_at ?? s.paid_at)!)) : null
+
+function factsFor(s: OrderStatus, nameOnly = false): OrderFactsForAi {
+  if (nameOnly) {
+    // Only what a name match may tell: no address, phone, email or payment details.
+    return {
+      order_name: s.order_name,
+      order_date: orderDay(s),
+      order_customer_name: s.customer.name,
+      items: itemsOf(s),
+      channel: s.channel,
+      customer_line: s.customer_line,
+      tracking_no: s.tracking_no,
+      tracking_link: s.tracking_link,
+      expected_ship: s.expected_ship_batch ? dayTime(new Date(s.expected_ship_batch)) : null,
+      expected_delivery: s.expected_delivery_day ? dayOnly(new Date(s.expected_delivery_day)) : null,
+      delivered_on: s.delivered_at ? dayOnly(new Date(s.delivered_at)) : null,
+      delivery_late: s.delivery_late,
+    }
+  }
   return {
     order_name: s.order_name,
     channel: s.channel,
@@ -113,24 +185,32 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
   else if (topic === 'other') reasons.push("Doesn't fit an SOP")
   if (sop.needs_person) reasons.push(`${sop.title}: always needs a person (SOP)`)
   if (cls.asks_for_human) reasons.push('Customer asked for a person')
+  const names = searchNames(cls.customer_full_name, conv.customer_name)
 
   // 2. Link the order (a person's pick sticks until a new message names another order).
   let orderName = conv.shopify_order_name
   let orderTrackingId = conv.order_tracking_id
   let candidates = conv.order_candidates ?? []
+  let linkedNow: OrderLink['source'] | undefined
   const latest = inbound[inbound.length - 1]
   const latestNames = orderNumbersIn(`${latest.subject ?? ''}\n${latest.body_text ?? ''}`)
   const namesOther = [...latestNames.hashed, ...latestNames.bare].some((n) => n !== orderName)
   if (!orderName || namesOther) {
     const link = await linkOrder(
       deps.db,
-      { text: [conv.subject ?? '', ...inbound.map((m) => m.body_text ?? '')].join('\n'), email: conv.customer_email },
-      { byEmail: deps.shopifyByEmail ?? null },
+      { text: [conv.subject ?? '', ...inbound.map((m) => m.body_text ?? '')].join('\n'), email: conv.customer_email, names, now: deps.now },
+      { byEmail: deps.shopifyByEmail ?? null, byName: deps.shopifyByName ?? null },
     )
     if (link.orderName || !orderName) {
+      const changed = link.orderName !== conv.shopify_order_name || link.candidates.join() !== (conv.order_candidates ?? []).join()
       orderName = link.orderName
       orderTrackingId = link.orderTrackingId
       candidates = link.candidates
+      linkedNow = link.source
+      // How it was found (order numbers only, never names): the page and later runs read it.
+      if (changed && link.source) {
+        await logEvent(deps.db, conv.id, 'order_linked', `${link.source}${link.how === 'picker' ? ' picker' : ''}: ${link.orderName ?? link.candidates.join(', ')}`)
+      }
     }
   }
 
@@ -142,16 +222,18 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
   }
   const senderText = inbound.map((m) => m.body_text ?? '').join('\n')
   let senderMatches = true
-  if (status) {
-    const emailOk = !!status.customer.email && !!conv.customer_email && status.customer.email.toLowerCase() === conv.customer_email.toLowerCase()
-    const ph = digits(status.customer.phone)
-    const phoneOk = ph.length >= 9 && senderText.replace(/\D/g, '').includes(ph.replace(/^0/, ''))
+  // Found by name: the email won't match, so the reply goes ahead with limited facts.
+  const src = linkedNow !== undefined ? linkedNow : orderName ? await linkSource(deps.db, conv.id) : null
+  const nameOnly = !!orderName && (status ? await isNameOnly(deps.db, conv.id, status, conv.customer_email, senderText, src) : src === 'name')
+  if (status && !nameOnly) {
+    const { emailOk, phoneOk } = senderMatchesOrder(status, conv.customer_email, senderText)
     senderMatches = emailOk || phoneOk || !status.customer.email
     if (!senderMatches) {
       reasons.push(`Order ${status.order_name} is under a different email/phone: check it's the same customer`)
       status = null // facts withheld from the reply
     }
   }
+  if (nameOnly && NAME_ONLY_NEEDS_PERSON.has(topic)) reasons.push(NAME_ONLY_REASON)
   if (status && ['where_is_my_order', 'not_shipped'].includes(topic)) {
     const stuck = status.stage === 'refused' || /insufficient/i.test(status.flexship_status ?? '') ||
       status.open_cases.some((c) => ['refused_by_flexship', 'insufficient_stock', 'fulfilled_not_shipped', 'flexship_link_down'].includes(c.type))
@@ -161,6 +243,9 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
   // 4. Mode.
   let mode: DraftPromptInput['mode'] = opts.forceMode ?? (reasons.length ? 'holding' : 'reply')
   let extra = opts.extra ?? null
+  if (nameOnly) {
+    extra = [extra, `The order was found by the customer's NAME, not their email. Start by naming it, like "I found order ${orderName}${status && orderDay(status) ? ` placed on ${orderDay(status)}` : ''}${status?.customer.name ? ` under ${status.customer.name}` : ''}". Then add: "${NOT_YOURS_LINE[cls.language] ?? NOT_YOURS_LINE.en}". Never give the address, phone, email or payment details. Do not change, cancel or refund anything.`].filter(Boolean).join('\n')
+  }
   if (topic === 'change_address' && !opts.forceMode && status && !status.can_change_address) {
     mode = 'too_late'
     if (DISPATCHED.has(status.stage)) reasons.push('Address change asked after dispatch')
@@ -171,17 +256,17 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
   const firm = firmUpdateTime(deps.now, deps.settings.firstReplyHours)
   const batches = nextBatches(deps.now, deps.targets.dispatchBatches, 3)
   const statusInstants = status
-    ? [status.expected_ship_batch, status.expected_delivery_day, status.delivered_at, status.sent_at, status.next_update_at].filter(Boolean).map((s) => new Date(s!))
+    ? [status.expected_ship_batch, status.expected_delivery_day, status.delivered_at, status.sent_at, status.next_update_at, status.placed_at ?? status.paid_at].filter(Boolean).map((s) => new Date(s!))
     : []
   const allowedInstants = [...batches, firm, ...statusInstants]
-  const allowedDates = [...new Set([...batches.map(dayTime), dayTime(firm), ...(status ? [factsFor(status).expected_ship, factsFor(status).expected_delivery, factsFor(status).delivered_on].filter(Boolean) as string[] : [])])]
+  const allowedDates = [...new Set([...batches.map(dayTime), dayTime(firm), ...(status ? [factsFor(status).expected_ship, factsFor(status).expected_delivery, factsFor(status).delivered_on, orderDay(status)].filter(Boolean) as string[] : [])])]
   const prompt = draftPrompt({
     mode,
     language: cls.language,
     sop: { key: sop.key, title: sop.title, steps: sop.steps, allowed_promises: sop.allowed_promises },
     conversation: convo,
     customerName: conv.customer_name,
-    order: status ? factsFor(status) : null,
+    order: status ? factsFor(status, nameOnly) : null,
     orderCandidates: status ? [] : candidates,
     allowedDates,
     firmUpdate: dayTime(firm),
@@ -194,9 +279,11 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
   } catch (e) {
     return aiFailed(deps, conv, e)
   }
-  const body = d.body.replace(BANK_PLACEHOLDER, bankBlock(deps.settings)).trim()
+  let body = d.body.replace(BANK_PLACEHOLDER, bankBlock(deps.settings)).trim()
+  if (nameOnly) body = ensureNotYoursLine(body, cls.language)
+  const facts = nameOnly ? [{ label: 'Order found by', value: 'name (not email)' }, ...d.facts] : d.facts
   const actions: DraftAction[] = d.actions.map((a) => ({ key: a.key, label: a.label, done: false }))
-  if (topic === 'change_address' && mode === 'reply' && d.address) {
+  if (topic === 'change_address' && mode === 'reply' && d.address && !nameOnly) {
     const missing = missingParts(d.address)
     if (!missing.length && status) {
       const addr: NewAddress = { ...d.address, name: d.address.name || conv.customer_name || '', phone: d.address.phone || '' }
@@ -213,8 +300,8 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
       body, language: cls.language, topic, orderName: status?.order_name ?? (orderName && senderMatches ? orderName : null), orderCandidates: candidates,
       allowedPromises: sop.allowed_promises, allowedInstants,
       allowedText: `${sop.steps}\n${inbound.map((m) => m.body_text ?? '').join('\n')}`,
-      customerEmail: conv.customer_email, customerPhone: status?.customer.phone ?? null, trackingNo: status?.tracking_no ?? null,
-      settings: deps.settings, now: deps.now,
+      customerEmail: conv.customer_email, customerPhone: nameOnly ? null : status?.customer.phone ?? null, trackingNo: status?.tracking_no ?? null,
+      settings: deps.settings, now: deps.now, nameOnly,
     },
     convoStr,
     allowedDates,
@@ -223,7 +310,7 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
   // 7. Save a new version; older live drafts are superseded.
   const kind: DraftKind = mode === 'reply' ? 'reply' : mode
   const saved = await saveDraft(deps, L, {
-    kind, body, topic, sop_key: sop.key, facts: d.facts, actions, checker_ok: check.ok, checker_reasons: check.reasons,
+    kind, body, topic, sop_key: sop.key, facts, actions, checker_ok: check.ok, checker_reasons: check.reasons,
     status: check.ok ? 'ready' : 'blocked',
   })
   const needsPerson = reasons.length > 0 || !check.ok
@@ -252,7 +339,7 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
 
   // 8. Auto (only when switched on for this topic).
   let autoSent = false
-  if (!opts.noAuto) autoSent = await maybeAutoSend(deps, c, saved, sop, needsPerson)
+  if (!opts.noAuto) autoSent = await maybeAutoSend(deps, c, saved, sop, needsPerson, nameOnly)
   const after = autoSent ? (await loadConversation(deps.db, conv.id))!.conv.status : c.status
   return { status: after, draftId: saved.id, autoSent }
 }
@@ -289,10 +376,15 @@ export async function autoSafety(deps: CsDeps, conv: CsConversation): Promise<st
   return null
 }
 
-async function maybeAutoSend(deps: CsDeps, conv: CsConversation, draft: CsDraft, sop: CsSop, needsPerson: boolean): Promise<boolean> {
+async function maybeAutoSend(deps: CsDeps, conv: CsConversation, draft: CsDraft, sop: CsSop, needsPerson: boolean, nameOnly = false): Promise<boolean> {
   const s = deps.settings
   if (s.sendMode !== 'send' || s.paused || !sop.auto_send || !deps.gmail) return false
   if (draft.status !== 'ready') return false
+  if (nameOnly) {
+    // Never automatic for a name match: it stays at normal approval.
+    await logEvent(deps.db, conv.id, 'auto_skipped', 'Order found by name (not email): a person approves it')
+    return false
+  }
   // A topic on auto that needs a person gets an automatic HOLDING reply only.
   if (needsPerson && draft.kind !== 'holding') return false
   const unsafe = await autoSafety(deps, conv)

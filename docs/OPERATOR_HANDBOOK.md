@@ -1314,8 +1314,16 @@ XCMS reads the customer service mailbox (`CS_MAILBOX` in `lib/cs/types.ts`), sor
   - A thread first seen through our own reply (its customer email was older than 7 days) is Not CS (self) until the customer writes; then it is classified like a new one.
 - **Order link**, tried in this order:
   1. the order number in the email;
-  2. the Shopify customer found by email (a picker if there are several);
-  3. if neither works, the draft asks the customer for the order number.
+  2. the sender's email (order_tracking, then Shopify; a picker if there are several — unless exactly one of them also matches the customer's name, then that one);
+  3. the customer's **name** (since 23 Dec 2026, `linkOrder` in `lib/cs/link.ts`, no migration):
+     - names searched, in order: the full name the customer writes in the email (classifier field `customer_full_name`), then the From display name unless it looks like a company/role (digits, admin, info, shop, sdn bhd, …);
+     - normalised: lowercase, punctuation dropped, leading titles removed (mr, mrs, ms, miss, dr, encik, en, puan, pn, cik, tuan, dato, datin, datuk); bin/binti/a/l/a/p stay;
+     - match = both names have ≥ 2 words and every word of the shorter is in the longer ("Aina Rahman" = "Nur Aina binti Rahman"); a single word never links;
+     - order_tracking paid web orders of the last **90 days**, newest first; if none, Shopify read-only (customers by first/last name → their 10 newest orders); a Shopify error falls through to step 4;
+     - 1 match → linked; 2+ → picker ("Several orders match this customer's name"); 0 → step 4.
+  4. if nothing works, the draft asks the customer for the order number.
+  - How an order was linked is logged as a `cs_events` row `order_linked`, body `number|email|name[ picker]: #order` (order numbers only, no names). `linkSource()` reads it.
+  - **Name-only match** (found by name and the sender's email/phone don't match the order): the reply may give order number, date, items, status, tracking number + link and expected day — never address, phone, email or payment details (the AI isn't given them; the checker blocks address words, postcodes and payment words). It must name the order ("I found order #… placed on … under …") and carry "If this isn't your order, just send me your order number." (added automatically if missing). Address change / cancel / refund → Needs person. The page shows "Order found by name (not email) — check it's the same customer". Never auto-sent, even when the topic is on Auto (`auto_skipped` event).
 - **AI.** Three steps: **classifier → drafter → checker** (`lib/cs/ai.ts`, `prompts.ts`, `checker.ts`).
   - The checker has rule checks (forbidden words, promises the SOP doesn't allow, dates and times, the order number, another customer's data, OTP/password/card, bank details, language, sign-off) plus an AI check.
   - **Blocked** → Needs person, with the reasons shown and the reply editable. "Approve anyway" is logged as an override.

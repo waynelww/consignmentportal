@@ -21,6 +21,8 @@ export interface ClassifyResult {
   confidence: 'high' | 'medium' | 'low'
   order_numbers: string[]
   summary: string
+  /** The customer's full name as they write it in the email ("this is Aina Rahman", a signature); null if none. */
+  customer_full_name?: string | null
 }
 
 export interface DraftResult {
@@ -55,7 +57,7 @@ const nullable = (type: string) => ({ type: [type, 'null'] })
 const CLASSIFY_SCHEMA = (topics: string[]) => ({
   type: 'object',
   additionalProperties: false,
-  required: ['topic', 'language', 'is_angry', 'asks_for_human', 'confidence', 'order_numbers', 'summary'],
+  required: ['topic', 'language', 'is_angry', 'asks_for_human', 'confidence', 'order_numbers', 'summary', 'customer_full_name'],
   properties: {
     topic: { type: 'string', enum: [...topics, 'other'] },
     language: { type: 'string', enum: ['en', 'ms', 'zh'] },
@@ -64,6 +66,7 @@ const CLASSIFY_SCHEMA = (topics: string[]) => ({
     confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
     order_numbers: { type: 'array', items: { type: 'string' } },
     summary: { type: 'string' },
+    customer_full_name: nullable('string'),
   },
 })
 

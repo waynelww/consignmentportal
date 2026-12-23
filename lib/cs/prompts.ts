@@ -58,6 +58,10 @@ export interface DraftPromptInput {
 
 export interface OrderFactsForAi {
   order_name: string
+  /** Only for an order found by name: the order day, the name on it and its items. */
+  order_date?: string | null
+  order_customer_name?: string | null
+  items?: string | null
   channel: string
   customer_line: string
   tracking_no: string | null
@@ -66,8 +70,9 @@ export interface OrderFactsForAi {
   expected_delivery: string | null
   delivered_on: string | null
   delivery_late: boolean
-  can_change_address: boolean
-  ship_state: string | null
+  /** Left out for an order found by name (no address details). */
+  can_change_address?: boolean
+  ship_state?: string | null
 }
 
 const MODE_TEXT: Record<DraftPromptInput['mode'], string> = {
@@ -101,7 +106,7 @@ export function draftPrompt(p: DraftPromptInput): string {
   ].filter(Boolean).join('\n\n')
 }
 
-export const CLASSIFIER_SYSTEM = `You sort emails sent to Xocks customer service (Malaysian sock brand). Pick the ONE topic that fits best from the list. Use "other" when unsure. Detect the customer's language: en, ms (Bahasa Melayu, incl. mixed Manglish leaning Malay) or zh (Chinese). The summary is one short sentence about the request with NO names, phone numbers, emails or addresses.`
+export const CLASSIFIER_SYSTEM = `You sort emails sent to Xocks customer service (Malaysian sock brand). Pick the ONE topic that fits best from the list. Use "other" when unsure. Detect the customer's language: en, ms (Bahasa Melayu, incl. mixed Manglish leaning Malay) or zh (Chinese). The summary is one short sentence about the request with NO names, phone numbers, emails or addresses. customer_full_name: the customer's own full name exactly as THEY write it in the email body (an introduction like "this is Aina Rahman" or their signature); null if they give no name or only a first name. Never take it from the email address, and never a Xocks person's name.`
 
 export const CHECKER_SYSTEM = `You check a customer service email draft for Xocks before a person sees it. Block it (ok=false) and give short reasons if ANY of these is true:
 - It mentions a warehouse, fulfilment partner, Flexship, a courier by name, a system, staff or a team member as an excuse or explanation.

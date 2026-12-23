@@ -6,7 +6,7 @@ import type { Targets } from '@/lib/orders/types'
 import type { CsAi } from './ai'
 import type { AddressDeps } from './address'
 import { ensureLabels, setThreadLabel, type GmailApi, GmailError } from './gmail'
-import type { ShopifyOrdersByEmail } from './link'
+import type { ShopifyOrdersByEmail, ShopifyOrdersByName } from './link'
 import { buildReplyRaw, parseGmailMessage } from './mime'
 import { CS_MAILBOX, type CsConversation, type CsDraft, type CsLabelKey, type CsMessage, type CsSettings, type CsSop } from './types'
 
@@ -19,6 +19,8 @@ export interface CsDeps {
   settings: CsSettings
   targets: Targets
   shopifyByEmail?: ShopifyOrdersByEmail | null
+  /** Read-only Shopify lookup by the customer's name (the NAME step of the order link). */
+  shopifyByName?: ShopifyOrdersByName | null
   address?: AddressDeps | null
   sendEmail?: (p: { to: string[]; subject: string; bodyHtml: string }) => Promise<{ ok: boolean; error?: string }>
   labels?: Record<CsLabelKey, string> | null

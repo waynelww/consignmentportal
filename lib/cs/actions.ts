@@ -9,7 +9,8 @@ import {
   type CsDeps, type Loaded,
 } from './core'
 import { gmailThreadLink } from './gmail'
-import { processConversation, runAddressStep, saveDraft } from './process'
+import { linkSource } from './link'
+import { isNameOnly, processConversation, runAddressStep, saveDraft } from './process'
 import { firmUpdateTime, nextBatches } from './time'
 import { SIGN_OFF, type CsDraft, type CsSop } from './types'
 
@@ -55,6 +56,10 @@ export async function recheck(deps: CsDeps, L: Loaded, draft: CsDraft, body: str
       .filter(Boolean).map((s) => new Date(s!)),
   ]
   const inbound = L.messages.filter((m) => m.direction === 'in')
+  const nameOnly = status
+    ? await isNameOnly(deps.db, L.conv.id, status, L.conv.customer_email, inbound.map((m) => m.body_text ?? '').join('\n'))
+    : !!L.conv.shopify_order_name && (await linkSource(deps.db, L.conv.id)) === 'name'
+  if (status?.placed_at ?? status?.paid_at) instants.push(new Date((status.placed_at ?? status.paid_at)!))
   const convo = conversationText(L.messages).map((m) => `[${m.direction === 'in' ? 'CUSTOMER' : 'XOCKS'} ${m.at}]\n${m.text}`).join('\n\n')
   return runChecker(
     deps.ai,
@@ -62,8 +67,8 @@ export async function recheck(deps: CsDeps, L: Loaded, draft: CsDraft, body: str
       body, language: L.conv.language, topic: draft.topic ?? L.conv.topic ?? 'other', orderName: L.conv.shopify_order_name,
       orderCandidates: L.conv.order_candidates ?? [], allowedPromises: sop?.allowed_promises ?? [], allowedInstants: instants,
       allowedText: `${sop?.steps ?? ''}\n${inbound.map((m) => m.body_text ?? '').join('\n')}\n${draft.body}`,
-      customerEmail: L.conv.customer_email, customerPhone: status?.customer.phone ?? null, trackingNo: status?.tracking_no ?? null,
-      settings: deps.settings, now: deps.now,
+      customerEmail: L.conv.customer_email, customerPhone: nameOnly ? null : status?.customer.phone ?? null, trackingNo: status?.tracking_no ?? null,
+      settings: deps.settings, now: deps.now, nameOnly,
     },
     convo,
     instants.map(dayTime),

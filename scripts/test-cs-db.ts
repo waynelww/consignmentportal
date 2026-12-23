@@ -14,6 +14,7 @@ import type { CsAi, ClassifyResult, DraftResult } from '../lib/cs/ai'
 import { runAction } from '../lib/cs/actions'
 import { runAddressChange, type AddressDeps, type ShopifyOrderLive } from '../lib/cs/address'
 import { loadConversation, type CsDeps } from '../lib/cs/core'
+import { isNameOnly, NAME_ONLY_REASON, NOT_YOURS_LINE } from '../lib/cs/process'
 import { connectGmail, getBackfill, gmailStatus, GmailError, GmailRateLimited, GmailScopeMissing, GmailWrongAccount, GMAIL_SECRET_KEYS, HistoryExpired, httpGmail, type GmailApi, type GmailHistory } from '../lib/cs/gmail'
 import { b64urlEncode, decodeRaw, type GmailMessage } from '../lib/cs/mime'
 import { BACKFILL_QUERY, MAX_FETCH_PER_RUN, pollInbox, RATE_LIMIT_STOP } from '../lib/cs/poll'
@@ -442,6 +443,116 @@ async function main() {
     assert.equal(c.shopify_order_name, null)
     const L = (await loadConversation(db, c.id))!
     assert.equal(L.drafts.at(-1)!.checker_ok, true, L.drafts.at(-1)!.checker_reasons.join(' | '))
+    ai.cls = {}
+    ai.body = SIZES_BODY
+  })
+
+  // ── Order by NAME (no number, a new email address) ──
+  const days = (n: number) => at(n * 1440)
+  await db.from('order_tracking').insert([
+    { shopify_order_id: 'gid://shopify/Order/913010', order_name: '#91310', customer_name: 'Nur Aina binti Rahman', email: 'aina.old@example.test', phone: '60123456789', ship_state: 'Selangor', paid_at: days(3), placed_at: days(3) },
+    { shopify_order_id: 'gid://shopify/Order/913011', order_name: '#91311', customer_name: 'Aina Rahman', email: 'aina.old@example.test', paid_at: days(100), placed_at: days(100) },
+    { shopify_order_id: 'gid://shopify/Order/913012', order_name: '#91312', customer_name: 'Lim Wei Jie', email: 'lwj.a@example.test', paid_at: days(9), placed_at: days(9) },
+    { shopify_order_id: 'gid://shopify/Order/913013', order_name: '#91313', customer_name: 'LIM WEI JIE', email: 'lwj.b@example.test', paid_at: days(2), placed_at: days(2) },
+    { shopify_order_id: 'gid://shopify/Order/913014', order_name: '#91314', customer_name: 'Kim Soo Ah', email: 'kim@example.test', paid_at: days(5), placed_at: days(5) },
+    { shopify_order_id: 'gid://shopify/Order/913015', order_name: '#91315', customer_name: 'Park Ji Min', email: 'kim@example.test', paid_at: days(4), placed_at: days(4) },
+  ])
+  // The fake AI writes what a good drafter would; the "not your order" line is left out on purpose (the system adds it).
+  const NAME_BODY = `Hi Aina! I found order #91310 placed on 19 Dec under Nur Aina binti Rahman 😊 It's being prepared and goes out with our next batch.\n\n${END}`
+  await step('Order by name: new email + no number + name on ONE tracked order → linked how "name"; reply names the order, no address/phone', async () => {
+    ai.cls = { topic: 'where_is_my_order', customer_full_name: null }
+    ai.body = NAME_BODY
+    ai.prompts.length = 0
+    g.deliver({ from: 'Aina Rahman <aina.new@example.test>', threadId: 't-byname', subject: 'My parcel', body: 'Hi, where is my parcel? Thanks', at: at(1) })
+    const d = await deps(g, ai, { shopifyByName: async () => { throw new Error('Shopify must not be asked: the tracker found it') } })
+    await pollInbox(d)
+    const c = await convByThread('t-byname')
+    assert.equal(c.shopify_order_name, '#91310', 'the 100-day-old #91311 is ignored')
+    assert.equal(c.status, 'draft_ready', `normal approval, not Needs person (${c.needs_reason})`)
+    assert.deepEqual((await events(c.id, 'order_linked')).map((e) => e.body), ['name: #91310'])
+    const draft = (await loadConversation(db, c.id))!.drafts.at(-1)!
+    assert.equal(draft.checker_ok, true, draft.checker_reasons.join(' | '))
+    assert.ok(draft.body.includes('#91310'))
+    assert.ok(draft.body.includes(NOT_YOURS_LINE.en), 'the "not your order" line is in')
+    assert.ok(!/0123456789|123456789|aina\.old@|Selangor/i.test(draft.body), 'no phone / email / address')
+    assert.deepEqual(draft.facts[0], { label: 'Order found by', value: 'name (not email)' })
+    const prompt = ai.prompts.at(-1)!
+    assert.ok(/found by the customer's NAME/.test(prompt))
+    assert.ok(!/123456789|aina\.old@|Selangor|ship_state|can_change_address/.test(prompt), 'the AI is never given the address, phone or email')
+    assert.ok(/order_date: \w+ 19 Dec/.test(prompt) && /order_customer_name: Nur Aina binti Rahman/.test(prompt))
+    const L = (await loadConversation(db, c.id))!
+    assert.equal(await isNameOnly(db, c.id, { customer: { name: 'Nur Aina binti Rahman', email: 'aina.old@example.test', phone: '60123456789', ship_state: 'Selangor' } }, c.customer_email, L.messages.map((m) => m.body_text ?? '').join('\n')), true, 'the page shows "Order found by name"')
+    // Approve works like any draft (it becomes a Gmail draft; nothing is sent).
+    const r = await runAction(d, c.id, { action: 'approve' }, 'tester')
+    assert.equal(r.ok, true, r.message)
+  })
+  await step('Order by name: never sent automatically, even with the topic on Auto in send mode', async () => {
+    await db.from('cs_sops').update({ auto_send: true }).eq('key', 'where_is_my_order')
+    const sentBefore = g.sent.length
+    g.deliver({ from: 'Aina Rahman <aina.new3@example.test>', threadId: 't-byname-auto', subject: 'Parcel?', body: 'Is my parcel coming? - Aina Rahman', at: at(1) })
+    await pollInbox(await deps(g, ai, { settings: settings({ sendMode: 'send' }) }))
+    const c = await convByThread('t-byname-auto')
+    assert.equal(g.sent.length, sentBefore, 'nothing sent')
+    assert.equal(c.status, 'draft_ready')
+    assert.ok((await events(c.id, 'auto_skipped')).some((e) => /found by name/.test(e.body ?? '')))
+    await db.from('cs_sops').update({ auto_send: false }).eq('key', 'where_is_my_order')
+  })
+  await step('Order by name: an address-change request → Needs person (needs an email or phone match); no address action', async () => {
+    ai.cls = { topic: 'change_address', customer_full_name: 'Aina Rahman' }
+    ai.extra = { address: { name: 'Aina Rahman', phone: '0123456789', address1: '5 Jalan Lama', address2: '', city: 'Shah Alam', zip: '40000', province: 'Selangor' } }
+    g.deliver({ from: 'A R <aina.new2@example.test>', threadId: 't-byname-addr', subject: 'Change address', body: 'Hi this is Aina Rahman, please change my address to 5 Jalan Lama, 40000 Shah Alam', at: at(1) })
+    await pollInbox(await deps(g, ai))
+    const c = await convByThread('t-byname-addr')
+    assert.equal(c.shopify_order_name, '#91310', 'found by the full name written in the email')
+    assert.equal(c.status, 'needs_person')
+    assert.ok((c.needs_reason ?? '').includes(NAME_ONLY_REASON), c.needs_reason ?? '')
+    const draft = (await loadConversation(db, c.id))!.drafts.at(-1)!
+    assert.equal(draft.kind, 'holding')
+    assert.ok(!draft.actions.some((a) => a.key === 'change_address'), 'no address change offered')
+    ai.extra = {}
+  })
+  await step('Order by name: two orders with the same name → the picker (newest first); a pick keeps the name rules', async () => {
+    ai.cls = { topic: 'where_is_my_order', customer_full_name: null }
+    ai.body = `Hi! I found order #91312 under Lim Wei Jie 😊 It's being prepared.\n\n${END}`
+    g.deliver({ from: 'Mr Lim Wei Jie <lwj.new@example.test>', threadId: 't-byname-pick', subject: 'Order', body: 'where is my order', at: at(1) })
+    const d = await deps(g, ai)
+    await pollInbox(d)
+    const c = await convByThread('t-byname-pick')
+    assert.equal(c.shopify_order_name, null)
+    assert.deepEqual(c.order_candidates, ['#91313', '#91312'])
+    assert.deepEqual((await events(c.id, 'order_linked')).map((e) => e.body), ['name picker: #91313, #91312'])
+    const r = await runAction(d, c.id, { action: 'pick_order', orderName: '#91312' }, 'tester')
+    assert.equal(r.ok, true, r.message)
+    const L = (await loadConversation(db, c.id))!
+    assert.equal(L.conv.shopify_order_name, '#91312')
+    assert.ok(L.drafts.at(-1)!.body.includes(NOT_YOURS_LINE.en), 'a picked name match is still a name match')
+    assert.equal(L.drafts.at(-1)!.facts[0]?.value, 'name (not email)')
+  })
+  await step('Order by name: several orders by email, one also matches the name → that one; company From name ignored', async () => {
+    ai.cls = { topic: 'sizes', customer_full_name: null }
+    ai.body = SIZES_BODY
+    g.deliver({ from: 'Kim Soo Ah <kim@example.test>', threadId: 't-email-name', subject: 'Size', body: 'Which size did I get?', at: at(1) })
+    g.deliver({ from: 'Nur Aina Rahman Sdn Bhd <orders@company.test>', threadId: 't-company', subject: 'Order', body: 'Status please', at: at(1) })
+    const looked: string[] = []
+    await pollInbox(await deps(g, ai, { shopifyByName: async (f, l) => { looked.push(`${f} ${l}`); return [] } }))
+    const k = await convByThread('t-email-name')
+    assert.equal(k.shopify_order_name, '#91314')
+    assert.deepEqual((await events(k.id, 'order_linked')).map((e) => e.body), ['email: #91314'])
+    const co = await convByThread('t-company')
+    assert.equal(co.shopify_order_name, null)
+    assert.deepEqual(co.order_candidates, [])
+    assert.deepEqual(looked, [], 'a company-looking From name is never searched')
+  })
+  await step('Order by name: not in the tracker → Shopify read-only by first/last name; Shopify down → ask for the number', async () => {
+    ai.cls = { topic: 'where_is_my_order', customer_full_name: 'Siti Nurhaliza' }
+    ai.body = ASK_ORDER_BODY
+    g.deliver({ from: 'Siti <siti.new@example.test>', threadId: 't-byname-shop', subject: 'Parcel', body: 'Where is my parcel? Siti Nurhaliza', at: at(1) })
+    const looked: string[] = []
+    await pollInbox(await deps(g, ai, { shopifyByName: async (f, l) => { looked.push(`${f} ${l}`); throw new Error('Shopify 503') } }))
+    const c = await convByThread('t-byname-shop')
+    assert.deepEqual(looked, ['siti nurhaliza'])
+    assert.equal(c.shopify_order_name, null)
+    assert.equal((await loadConversation(db, c.id))!.drafts.at(-1)!.checker_ok, true, 'the reply asks for the order number')
     ai.cls = {}
     ai.body = SIZES_BODY
   })
