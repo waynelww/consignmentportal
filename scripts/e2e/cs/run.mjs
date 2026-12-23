@@ -491,6 +491,21 @@ async function flow(browser, cookies, viewport, phone) {
     await goInbox(page, 'done')
     ok(await page.locator('[data-testid="cs-row"]').filter({ hasText: 'UK 8' }).count() === 1, 'not in Done')
   })
+  await check(S, 'thanks-only: customer replies "Thank you!" → Check now → stays Done, no draft, grey "Closed: customer only acknowledged"; settings "Closed (thanks only) 1"', async () => {
+    const before = (await mockState()).drafts.filter((x) => x.threadId === 't-sizes').length
+    await deliver('t-sizes', 'Re: Which size fits a UK 8?', 'Thank you!\n\nSent from my iPhone')
+    await checkNow(page, S, /thanks-only|Checked:/)
+    ok((await conv('t-sizes')).status === 'done', (await conv('t-sizes')).status)
+    ok((await mockState()).drafts.filter((x) => x.threadId === 't-sizes').length === before, 'a new draft was made')
+    await openFromInbox(page, S, 'done', 'Which size fits a UK 8?')
+    ok(await statusText(page) === 'Done', await statusText(page))
+    ok((await tid(page, 'cs-ack-closed').textContent()).trim() === 'Closed: customer only acknowledged', 'grey line')
+    await page.goto(`${APP}/admin/cs/settings`); await tid(page, 'cs-gmail').waitFor()
+    const t = await tid(page, 'cs-today-counts').textContent()
+    ok(/Closed \(thanks only\) 1/.test(t), t)
+    await page.goto(`${APP}/admin/cs`); await inboxReady(page)
+    return t
+  })
 
   // blocked → edit → approve; blocked → Approve anyway
   await check(S, 'blocked: reasons shown; Approve asks first (Cancel); edit fixes it; Approve', async () => {

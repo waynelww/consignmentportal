@@ -10,10 +10,11 @@ import { codeCheck, datesIn, detectLanguage, runChecker, timesIn, type CheckCont
 import { notCsReason, senderKind } from '../lib/cs/filter'
 import { gateMessage, newestIsOurs, safeNote, senderSkip } from '../lib/cs/gate'
 import { CS_GATE_MODEL, type RelevanceResult } from '../lib/cs/ai'
-import { GATE_SYSTEM } from '../lib/cs/prompts'
+import { ACK_SYSTEM, GATE_SYSTEM } from '../lib/cs/prompts'
+import { ACK_GATE_NOTE, ackByRule, isAcknowledgement, stripSignature } from '../lib/cs/ack'
 import { linkOrder, looksLikeNonPerson, namesMatch, normaliseName, orderNumbersIn, searchNames, type NamedOrder } from '../lib/cs/link'
 import { ensureNotYoursLine, NOT_YOURS_LINE } from '../lib/cs/process'
-import { buildReplyRaw, decodeRaw, parseGmailMessage, type GmailMessage, replySubject, stripQuoted, b64urlEncode } from '../lib/cs/mime'
+import { buildReplyRaw, decodeRaw, GMAIL_REACTION_MIME, parseGmailMessage, type GmailMessage, replySubject, stripQuoted, b64urlEncode } from '../lib/cs/mime'
 import { draftPrompt } from '../lib/cs/prompts'
 import { fmtAddress, missingParts, myState } from '../lib/cs/address'
 import { csSettingsFromRows, BANK_PLACEHOLDER } from '../lib/cs/settings'
@@ -879,6 +880,88 @@ test('gmail: calls are spaced (default ~200 ms ≈ 5 a second)', async () => {
     assert.ok(gaps.every((x) => x >= 190), gaps.join(','))
     assert.ok(g.hits[4].at - g.hits[0].at >= 790)
   } finally { g.close() }
+})
+
+// ---------- acknowledgement only ("thanks", "ok noted", 👍): no reply needed ----------
+const ackAi = (answer: 'ack_only' | 'needs_reply' | Error) => {
+  const calls: string[] = []
+  return { calls, ai: { ack: async (p: { text: string }) => { calls.push(p.text); if (answer instanceof Error) throw answer; return { answer } } } }
+}
+test('ack: thanks / ok noted / terima kasih / 谢谢 / emoji → acknowledgement by rule (no AI)', async () => {
+  const yes: [string, string?][] = [
+    ['thanks!'], ['Thank you'], ['ok noted tq'], ['Ok noted, thank you so much!'], ['tq'], ['noted'], ['alright'], ['great'],
+    ['received'], ['got it, thanks'], ['terima kasih 🙏'], ['Baik, terima kasih banyak'], ['ok baik'], ['谢谢'], ['好的，谢谢！'], ['收到'],
+    ['👍'], ['🙏🙏'], ['😊'], ['👍🏻'], ['no problem, thanks'], ['Thanks Aina', 'Aina Rahman'],
+    ['Thanks!\n\nSent from my iPhone'], ['Thank you\n\nBest regards,\nAina Rahman\nAcme Sdn Bhd'],
+  ]
+  for (const [body, fromName] of yes) {
+    const m = ackAi('needs_reply')
+    assert.equal(ackByRule({ body, fromName }), 'ack', body)
+    assert.deepEqual((await isAcknowledgement({ body, fromName }, m.ai)).ack, true, body)
+    assert.equal(m.calls.length, 0, `no AI call for ${body}`)
+  }
+})
+test('ack: a question or a new problem is NOT an acknowledgement (no AI)', async () => {
+  const no = [
+    'thanks, but where is my parcel?', 'ok, can I change the address?', 'received but one pair is torn', 'Thanks. Still not received',
+    'ok thanks, the size is wrong', 'terima kasih, tapi saya belum terima barang', '谢谢，但是还没收到', 'thanks, my order is #28123',
+    'ok noted, please cancel it', 'thanks ' + 'x '.repeat(200),
+  ]
+  for (const body of no) {
+    const m = ackAi('ack_only')
+    assert.equal(ackByRule({ body }), 'not_ack', body)
+    assert.equal((await isAcknowledgement({ body }, m.ai)).ack, false, body)
+    assert.equal(m.calls.length, 0, `no AI call for ${body}`)
+  }
+  // "Thanks" with a photo attached: a person looks.
+  assert.equal(ackByRule({ body: 'thanks', hasAttachments: true }), 'not_ack')
+  assert.equal(ackByRule({ body: '👍', hasAttachments: true }), 'not_ack')
+})
+test('ack: not obvious → cheap AI decides; unsure / AI error → NOT an acknowledgement', async () => {
+  const body = 'Thanks for sorting this out so quickly, have a blessed Christmas Eve'
+  assert.equal(ackByRule({ body }), 'unsure')
+  let m = ackAi('ack_only')
+  assert.deepEqual(await isAcknowledgement({ body }, m.ai), { ack: true, how: 'ai' })
+  assert.equal(m.calls.length, 1)
+  m = ackAi('needs_reply')
+  assert.equal((await isAcknowledgement({ body }, m.ai)).ack, false)
+  m = ackAi(new Error('AI down'))
+  assert.equal((await isAcknowledgement({ body }, m.ai)).ack, false)
+  assert.equal((await isAcknowledgement({ body }, null)).ack, false, 'no AI → not an ack')
+  // The AI sees at most 600 characters, signature cut.
+  m = ackAi('needs_reply')
+  await isAcknowledgement({ body: `Thanks for everything team ${'lovely '.repeat(30)}\n\nSent from my iPhone` }, m.ai)
+  assert.ok(m.calls[0].length <= 600 && !/iPhone/.test(m.calls[0]))
+  assert.equal(stripSignature('ok thanks\n--\nAina\n012-345 6789'), 'ok thanks')
+  assert.ok(/ack_only/.test(ACK_SYSTEM) && /needs_reply/.test(ACK_SYSTEM) && /not sure/.test(ACK_SYSTEM))
+})
+test('ack: a Gmail emoji reaction (text/vnd.google.email-reaction+json) is an acknowledgement', async () => {
+  const msgOf = (parts: GmailMessage['payload'][]): GmailMessage => ({
+    id: 'r1', threadId: 't1', labelIds: ['INBOX'], internalDate: String(NOW.getTime()),
+    payload: { mimeType: 'multipart/alternative', headers: [{ name: 'From', value: 'Amy <amy@example.test>' }, { name: 'Subject', value: 'Re: order' }], parts: parts as never },
+  })
+  const p = parseGmailMessage(msgOf([
+    { mimeType: 'text/plain', body: { data: b64urlEncode('Amy reacted via Gmail') } },
+    { mimeType: GMAIL_REACTION_MIME, body: { data: b64urlEncode(JSON.stringify({ version: 1, emoji: '👍' })) } },
+  ]))
+  assert.equal(p.reaction, '👍')
+  const m = ackAi('needs_reply')
+  assert.deepEqual(await isAcknowledgement({ body: p.body, reaction: p.reaction }, m.ai), { ack: true, how: 'reaction' })
+  assert.equal(m.calls.length, 0)
+  // Unreadable JSON: still a reaction. A normal email: reaction null.
+  assert.equal(parseGmailMessage(msgOf([{ mimeType: GMAIL_REACTION_MIME, body: { data: b64urlEncode('{oops') } }])).reaction, '')
+  assert.equal(parseGmailMessage(msgOf([{ mimeType: 'text/plain', body: { data: b64urlEncode('thanks') } }])).reaction, null)
+})
+test('ack: the gate skips a NEW thread that is only thanks ("not CS", "Acknowledgement only"), before the relevance AI', async () => {
+  const { calls, ctx } = gateCtx(IMPORT)
+  const m = ackAi('needs_reply')
+  const c = { ...ctx, ai: { ...ctx.ai, ...m.ai } }
+  assert.deepEqual(await gateMessage(gp({ body: 'Thank you so much! 🙏', subject: 'Re: your order' }), c), { import: false, reason: 'not_cs', note: ACK_GATE_NOTE })
+  assert.equal(calls.ai, 0, 'relevance AI not asked')
+  assert.deepEqual(await gateMessage(gp({ body: '', reaction: '❤️' }), c), { import: false, reason: 'not_cs', note: ACK_GATE_NOTE })
+  // A real question still goes through the relevance check.
+  assert.deepEqual(await gateMessage(gp({ body: 'thanks, but where is my parcel?' }), c), { import: true, note: null })
+  assert.equal(calls.ai, 1)
 })
 
 ;(async () => {

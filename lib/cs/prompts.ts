@@ -146,3 +146,8 @@ SKIP (decision "skip") when it is:
 
 If you are unsure, answer "unsure" (a person will look at it).
 "note": at most 12 words saying what kind of email it is (e.g. "Supplier pitch for knitting machines"). Never quote the email and never include names, emails, phone numbers or addresses.`
+
+/** The acknowledgement check (cheap model): is a customer's message ONLY thanks / ok? */
+export const ACK_SYSTEM = `A customer of Xocks, a Malaysian sock brand, wrote this message in an existing customer-service email conversation. It may be in English, Malay or Chinese.
+Answer "ack_only" ONLY if the message just acknowledges or thanks us (e.g. "thanks", "ok noted", "received", "terima kasih", "baik", "谢谢", "好的", an emoji) AND it asks nothing, reports no new or remaining problem, and needs no action from us.
+Answer "needs_reply" if it asks anything (even politely, even without a question mark), reports a problem (wrong, damaged, missing, late, not received), asks for a change, cancel, refund or exchange, gives new information we must act on, or you are not sure.`

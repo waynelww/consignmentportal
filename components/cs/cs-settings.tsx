@@ -20,7 +20,7 @@ interface Data {
   gmail: { connected: boolean; account: string | null; connectedAt: string | null; status: string; lastPollAt: string | null; lastPoll: { at: string; ok: boolean; text: string; fetched: number; left: number } | null; backfillLeft: number | null; missingEnv: string[]; redirectUri: string }
   settings: { enabled: boolean; sendMode: 'gmail_draft' | 'send'; paused: boolean; escalationEmails: string; model: string; firstReplyHours: number; bankSet: boolean }
   anthropicKey: boolean
-  today: { imported: number; skipped: number; sender: number; already_replied: number; not_cs: number }
+  today: { imported: number; skipped: number; sender: number; already_replied: number; not_cs: number; closedThanks?: number }
   topics: TopicRow[]
 }
 
@@ -112,7 +112,7 @@ export function CsSettingsPage() {
         {g.lastPoll ? (
           <p className={cn('text-xs', g.lastPoll.ok ? 'text-gray-600' : 'text-red-700')} data-testid="cs-last-poll">Last check {fmtDayTime(g.lastPoll.at)}: {g.lastPoll.text}</p>
         ) : g.lastPollAt && <p className="text-xs text-gray-500">Inbox last read {fmtDayTime(g.lastPollAt)}</p>}
-        {data.today && <p className="text-sm text-gray-800" data-testid="cs-today-counts">Today: Imported {data.today.imported} · Skipped {data.today.skipped} (sender {data.today.sender} / already replied {data.today.already_replied} / not CS {data.today.not_cs})</p>}
+        {data.today && <p className="text-sm text-gray-800" data-testid="cs-today-counts">Today: Imported {data.today.imported} · Skipped {data.today.skipped} (sender {data.today.sender} / already replied {data.today.already_replied} / not CS {data.today.not_cs}) · Closed (thanks only) {data.today.closedThanks ?? 0}</p>}
         <p className="text-xs text-gray-500 break-all">Redirect URI (add it to the Google OAuth client): <code>{g.redirectUri}</code></p>
         <div className="flex flex-wrap gap-2">
           <a data-testid="cs-connect" href="/api/cs/gmail/connect" className={cn(btnDark, g.missingEnv.length && 'pointer-events-none opacity-50')} aria-disabled={g.missingEnv.length > 0}>

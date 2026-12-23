@@ -25,7 +25,7 @@ import { getBackfill, GmailDisconnected, GmailError, GmailRateLimited, GMAIL_SEC
 import { parseGmailMessage, type GmailMessage, type ParsedMessage } from './mime'
 import { notCsReason, senderKind } from './filter'
 import { gateMessage, isOurs, newestIsOurs, type SkipReason } from './gate'
-import { processConversation } from './process'
+import { handleAcknowledgement, processConversation } from './process'
 import { CS_MAILBOX, type CsConversation, type CsDraft } from './types'
 
 export const BACKFILL_QUERY = 'newer_than:7d -in:spam -in:trash -in:drafts -in:chats'
@@ -50,6 +50,8 @@ export interface PollSummary {
   /** Messages the gate skipped, by reason (not stored; one cs_skipped row each). */
   skipped: Record<SkipReason, number>
   replies: number
+  /** Customer messages that only acknowledged ("thanks", 👍): stored, no draft. */
+  acknowledged: number
   processed: number
   aiErrors: number
   backToReady: number
@@ -59,7 +61,7 @@ export interface PollSummary {
   rateLimited?: boolean
 }
 
-const empty = (): PollSummary => ({ ok: true, fetched: 0, newConversations: 0, skipped: { sender: 0, already_replied: 0, not_cs: 0 }, replies: 0, processed: 0, aiErrors: 0, backToReady: 0, overdue: 0, leftForNextRun: 0 })
+const empty = (): PollSummary => ({ ok: true, fetched: 0, newConversations: 0, skipped: { sender: 0, already_replied: 0, not_cs: 0 }, replies: 0, acknowledged: 0, processed: 0, aiErrors: 0, backToReady: 0, overdue: 0, leftForNextRun: 0 })
 
 /** Ids already stored (cs_messages) or already judged and skipped (cs_skipped): never fetched again. */
 async function storedIds(deps: CsDeps, ids: string[], tables: ('cs_messages' | 'cs_skipped')[] = ['cs_messages', 'cs_skipped']): Promise<Set<string>> {
@@ -243,7 +245,7 @@ export async function pollInbox(deps: CsDeps, opts: { budgetMs?: number; actor?:
   await setHrSecret(deps.db, GMAIL_SECRET_KEYS.lastPollAt, deps.now.toISOString())
   await logEvent(
     deps.db, null, 'poll',
-    `${s.mode ?? 'poll'}: ${s.fetched} message(s) read, ${s.newConversations} imported, ${skippedTotal(s)} skipped (sender ${s.skipped.sender} / already replied ${s.skipped.already_replied} / not CS ${s.skipped.not_cs}), ${s.replies} reply(ies) seen, ${s.processed} drafted (${s.aiErrors} AI error), ${s.backToReady} back to Ready, ${s.overdue} overdue alert(s)${s.leftForNextRun ? `, ${s.leftForNextRun} left for the next run` : ''}${s.rateLimited ? ` — ${RATE_LIMIT_STOP}` : ''}`,
+    `${s.mode ?? 'poll'}: ${s.fetched} message(s) read, ${s.newConversations} imported, ${skippedTotal(s)} skipped (sender ${s.skipped.sender} / already replied ${s.skipped.already_replied} / not CS ${s.skipped.not_cs}), ${s.replies} reply(ies) seen, ${s.acknowledged} thanks-only, ${s.processed} drafted (${s.aiErrors} AI error), ${s.backToReady} back to Ready, ${s.overdue} overdue alert(s)${s.leftForNextRun ? `, ${s.leftForNextRun} left for the next run` : ''}${s.rateLimited ? ` — ${RATE_LIMIT_STOP}` : ''}`,
     opts.actor ?? 'system',
   )
   await saveLastResult(deps, s)
@@ -437,6 +439,12 @@ async function ingest(deps: CsDeps, p: ParsedMessage, s: PollSummary, conv: CsCo
   }
   if (conv.status === 'not_cs') {
     await updateConversation(db, conv.id, { last_customer_at: p.sentAt })
+    return
+  }
+  // Only "thanks" / "ok noted" / 👍: no reply needed (closed if nothing is pending). Stored above.
+  const ack = await handleAcknowledgement(deps, conv, { body: p.body, fromName: p.fromName, reaction: p.reaction ?? null, hasAttachments: p.hasAttachments })
+  if (ack.ack) {
+    s.acknowledged += 1
     return
   }
   await updateConversation(db, conv.id, { status: 'new', last_customer_at: p.sentAt, draft_missing_since: null })

@@ -8,6 +8,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { SHOPIFY_SKUS_PREFIX } from '@/lib/orders/shopify'
 import { getOrderStatus, type OrderStatus } from '@/lib/orders/status'
 import { fmtDay, fmtTime, mytDow } from '@/lib/orders/time'
+import { ACK_CLOSED_EVENT, ACK_CLOSED_TEXT, ACK_PENDING_EVENT, ACK_PENDING_TEXT, isAcknowledgement, type AckInput, type AckResult } from './ack'
 import { AiError, type ClassifyResult } from './ai'
 import { fmtAddress, missingParts, runAddressChange, type AddressOutcome } from './address'
 import { NOT_YOURS_RE, runChecker } from './checker'
@@ -72,6 +73,55 @@ export async function isNameOnly(
   const m = senderMatchesOrder(s, senderEmail, senderText)
   if (m.emailOk || m.phoneOk) return false
   return (source !== undefined ? source : await linkSource(db, convId)) === 'name'
+}
+
+// ── The customer only acknowledged ("thanks", "ok noted", 👍) ─────────────────────────────
+// Checked when a new customer message arrives on an existing conversation, BEFORE it is classified
+// or drafted (lib/cs/poll.ts ingest calls handleAcknowledgement). The message is always stored.
+//   settled (nothing open) → 'done', no draft, no escalation, no overdue alert;
+//   something still pending → status unchanged, no new draft, no alert; the event says what is pending.
+// A later real message reopens the conversation as normal.
+
+/** What is still open on a conversation (empty = settled). Plain words, no customer data. */
+export async function pendingWork(db: SupabaseClient, conv: CsConversation, now: Date): Promise<string[]> {
+  const out: string[] = []
+  if (conv.status === 'new') out.push('a customer message waiting for a draft')
+  if (conv.status === 'draft_ready') out.push('a reply waiting for approval')
+  if (conv.status === 'needs_person') out.push(`needs a person${conv.needs_reason ? ` (${conv.needs_reason.slice(0, 120)})` : ''}`)
+  if (conv.status === 'approved_draft_in_gmail') out.push('the approved reply is still a draft in Gmail (not sent)')
+  if (conv.flexship_pending) out.push('address change waiting for Flexship')
+  if (conv.promised_update_at && Date.parse(conv.promised_update_at) > now.getTime()) out.push(`an update promised by ${dayTime(new Date(conv.promised_update_at))}`)
+  // Open checklist items (refund, reship, pickup, address change…) on the newest live or approved draft.
+  const { data } = await db.from('cs_drafts').select('actions, status').eq('conversation_id', conv.id).in('status', ['ready', 'blocked', 'approved']).order('version', { ascending: false }).limit(1)
+  const open = ((data?.[0]?.actions ?? []) as DraftAction[]).filter((a) => !a.done)
+  for (const a of open.slice(0, 3)) out.push(`open: ${a.label.split(':')[0].slice(0, 80)}`)
+  return out
+}
+
+export interface AckOutcome { ack: boolean; closed: boolean; pending: string[]; how: AckResult['how'] }
+
+/**
+ * A new customer message (already stored) on an existing conversation: if it ONLY acknowledges,
+ * close or keep the conversation without a draft. Returns ack:false when it needs normal handling.
+ */
+export async function handleAcknowledgement(deps: CsDeps, conv: CsConversation, msg: AckInput & { sentAt?: string }): Promise<AckOutcome> {
+  const r = await isAcknowledgement(msg, deps.ai)
+  if (!r.ack) return { ack: false, closed: false, pending: [], how: null }
+  const pending = await pendingWork(deps.db, conv, deps.now)
+  const via = r.how === 'reaction' ? ' (emoji reaction)' : r.how === 'ai' ? ' (AI check)' : ''
+  if (!pending.length) {
+    // Settled: done. escalated_at / overdue_alerted_at are moved on so nothing alerts for this message.
+    const nowIso = deps.now.toISOString()
+    const c = await updateConversation(deps.db, conv.id, {
+      status: 'done', needs_reason: null, draft_missing_since: null, escalated_at: nowIso, overdue_alerted_at: nowIso,
+    })
+    await logEvent(deps.db, conv.id, ACK_CLOSED_EVENT, `${ACK_CLOSED_TEXT}${via}`)
+    await label(deps, c, 'done')
+    return { ack: true, closed: true, pending, how: r.how }
+  }
+  // Still pending: keep the status as it is, no draft, no alert for this message.
+  await logEvent(deps.db, conv.id, ACK_PENDING_EVENT, `${ACK_PENDING_TEXT} ${pending.join('; ')}${via}`.slice(0, 400))
+  return { ack: true, closed: false, pending, how: r.how }
 }
 
 export interface ProcessOptions {

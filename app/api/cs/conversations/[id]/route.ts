@@ -12,6 +12,10 @@ import { loadCsSettings } from '@/lib/cs/settings'
 import { isNameOnly, NAME_ONLY_BANNER } from '@/lib/cs/process'
 import { linkSource } from '@/lib/cs/link'
 
+/** Events that change a conversation's status: the newest one says how it got to 'done'. */
+const STATUS_EVENTS = new Set(['ack_closed', 'done', 'received', 'reply_seen', 'drafted', 'auto_sent', 'approved', 'not_cs', 'back_to_cs', 'handed', 'redraft', 'rejected', 'retry', 'write_myself', 'imported_anyway', 'back_to_ready'])
+import { ACK_CLOSED_EVENT, ACK_CLOSED_LINE } from '@/lib/cs/ack'
+
 export const preferredRegion = 'sin1'
 export const maxDuration = 300
 
@@ -67,6 +71,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     events: events ?? [],
     order,
     foundByName,
+    ackClosed: L.conv.status === 'done' && (events ?? []).find((e) => STATUS_EVENTS.has(e.kind as string))?.kind === ACK_CLOSED_EVENT ? ACK_CLOSED_LINE : null,
     pickerByName: source === 'name' && (L.conv.order_candidates?.length ?? 0) > 0,
     flexship,
     overdue: overdueReason(L.conv, now, settings),

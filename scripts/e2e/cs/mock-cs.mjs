@@ -86,6 +86,8 @@ function aiAnswer(req) {
     const actions = holding && tag('holding') ? [{ key: 'reship_pair', label: 'Reship the missing pair (person)' }] : []
     return { body, facts: [{ label: 'Topic', value: holding ? 'needs a person' : 'from the SOP' }], actions, promised_update_at: null, needs_person: false, needs_person_reason: null, address: null, missing_address_fields: [] }
   }
+  // The thanks-only check: [ack] → ack_only, anything else → needs_reply.
+  if (required.includes('answer')) return { answer: tag('ack') ? 'ack_only' : 'needs_reply' }
   return { ok: true, reasons: [] }
 }
 
