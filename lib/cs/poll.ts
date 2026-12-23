@@ -20,6 +20,7 @@
 //   • Run summaries hold counts only: never names, addresses, phones or email text.
 import { deleteHrSecrets, getHrSecret, setHrSecret } from '@/lib/hr/secrets'
 import { label, logEvent, updateConversation, STATUS_LABEL, type CsDeps } from './core'
+import { QUOTED_ORDER_EVENT } from './link'
 import { alertOverdue } from './escalate'
 import { getBackfill, GmailDisconnected, GmailError, GmailRateLimited, GMAIL_SECRET_KEYS, HistoryExpired, type BackfillCheckpoint, type LastPollResult } from './gmail'
 import { parseGmailMessage, type GmailMessage, type ParsedMessage } from './mime'
@@ -308,12 +309,14 @@ async function recordSkip(deps: CsDeps, p: ParsedMessage, reason: SkipReason, no
 const isOutgoing = (p: Pick<ParsedMessage, 'fromEmail' | 'labelIds'>) => p.fromEmail === CS_MAILBOX || p.labelIds.includes('SENT')
 
 async function storeMessage(deps: CsDeps, convId: string, p: ParsedMessage): Promise<void> {
-  const { error } = await deps.db.from('cs_messages').upsert({
+  const { data, error } = await deps.db.from('cs_messages').upsert({
     conversation_id: convId, gmail_message_id: p.gmailId, rfc_message_id: p.rfcMessageId, direction: isOutgoing(p) ? 'out' : 'in',
     from_email: p.fromEmail, from_name: p.fromName.slice(0, 120) || null, sent_at: p.sentAt, subject: p.subject.slice(0, 300),
     body_text: p.body.slice(0, 20000), has_attachments: p.hasAttachments, attachment_names: p.attachmentNames.slice(0, 10),
-  }, { onConflict: 'gmail_message_id', ignoreDuplicates: true })
+  }, { onConflict: 'gmail_message_id', ignoreDuplicates: true }).select('id')
   if (error) throw new Error(`message not saved: ${error.message}`)
+  // A reply quoting OUR order confirmation: keep only the order number (never the quoted text).
+  if (data?.length && p.quotedOrder && !isOutgoing(p)) await logEvent(deps.db, convId, QUOTED_ORDER_EVENT, p.quotedOrder)
 }
 
 export type ImportResult = { ok: true; conversationId: string; added: number; created: boolean } | { ok: false; error: string }

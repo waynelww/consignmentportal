@@ -15,7 +15,7 @@ import { alertOverdue } from '../lib/cs/escalate'
 import { runAction } from '../lib/cs/actions'
 import { runAddressChange, type AddressDeps, type ShopifyOrderLive } from '../lib/cs/address'
 import { loadConversation, type CsDeps } from '../lib/cs/core'
-import { isNameOnly, NAME_ONLY_REASON, NOT_YOURS_LINE } from '../lib/cs/process'
+import { ALWAYS_HERE_LINE } from '../lib/cs/prompts'
 import { connectGmail, getBackfill, gmailStatus, GmailError, GmailRateLimited, GmailScopeMissing, GmailWrongAccount, GMAIL_SECRET_KEYS, HistoryExpired, httpGmail, type GmailApi, type GmailHistory } from '../lib/cs/gmail'
 import { b64urlEncode, decodeRaw, type GmailMessage } from '../lib/cs/mime'
 import { BACKFILL_QUERY, importThread, MAX_FETCH_PER_RUN, pollInbox, RATE_LIMIT_STOP } from '../lib/cs/poll'
@@ -40,10 +40,10 @@ async function step(name: string, fn: () => Promise<void>) {
 }
 
 const NOW = new Date('2026-12-22T02:00:00Z') // Tue 10:00 MYT
-const END = `I'll always be here until this issue is solved.\n\n${SIGN_OFF}`
+const END = SIGN_OFF
 const SIZES_BODY = `Hi there! Thanks for writing to us 😊\n\nOur socks come in sizes S, M and L, and M fits most feet.\n\n${END}`
 const ASK_ORDER_BODY = `Hi there! Thanks for writing to us 😊\n\nCould you share your order number so we can check it for you?\n\n${END}`
-const HOLD_BODY = `Hi there! Thanks for your patience 🙏\n\nA teammate is checking this for you now and will update you soon.\n\n${END}`
+const HOLD_BODY = `Hi there! Thanks for your patience 🙏\n\nA teammate is checking this for you now and will update you soon.\n\n${ALWAYS_HERE_LINE.en}\n\n${SIGN_OFF}`
 
 // ── Fake Gmail ──────────────────────────────────────────────────────────────────────────────
 interface FakeGmail extends GmailApi {
@@ -144,6 +144,8 @@ function fakeGmail(prefix = 'm'): FakeGmail {
 // ── Fake AI ─────────────────────────────────────────────────────────────────────────────────
 interface FakeAi extends CsAi {
   cls: Partial<ClassifyResult>; body: string; extra: Partial<DraftResult>; fail: number; prompts: string[]
+  /** What the drafter answers to a rewrite request (null → the normal body); rewriteFail → the rewrite errors. */
+  rewriteBody: string | null; rewriteFail: boolean
   /** The gate's relevance answers (default: job applications and shop notifications are skipped). */
   rel: (p: RelevanceInput) => RelevanceResult; relCalls: string[]
   /** The acknowledgement check's answers (default: needs a reply). */
@@ -151,7 +153,7 @@ interface FakeAi extends CsAi {
 }
 function fakeAi(): FakeAi {
   const ai: FakeAi = {
-    cls: {}, body: SIZES_BODY, extra: {}, fail: 0, prompts: [], relCalls: [], ackCalls: [],
+    cls: {}, body: SIZES_BODY, extra: {}, fail: 0, prompts: [], rewriteBody: null, rewriteFail: false, relCalls: [], ackCalls: [],
     ackAnswer: () => 'needs_reply',
     async ack(p) { ai.ackCalls.push(p.text); return { answer: ai.ackAnswer(p.text) } },
     rel: (p) => (/resume|vacancy|new order/i.test(`${p.subject} ${p.text}`) ? { decision: 'skip', note: 'Job application or shop notification' } : { decision: 'import', note: 'Customer question' }),
@@ -163,7 +165,9 @@ function fakeAi(): FakeAi {
     async draft(prompt) {
       ai.prompts.push(prompt)
       const holding = prompt.includes("TASK: A person must handle this")
-      return { body: holding ? HOLD_BODY : ai.body, facts: [], actions: [], promised_update_at: null, needs_person: false, needs_person_reason: null, address: null, missing_address_fields: [], ...ai.extra }
+      const rewrite = prompt.includes('YOUR PREVIOUS DRAFT WAS BLOCKED')
+      if (rewrite && ai.rewriteFail) throw new Error('AI is down (rewrite)')
+      return { body: holding ? HOLD_BODY : rewrite && ai.rewriteBody != null ? ai.rewriteBody : ai.body, facts: [], actions: [], promised_update_at: null, needs_person: false, needs_person_reason: null, address: null, missing_address_fields: [], ...ai.extra }
     },
     async check() { return { ok: true, reasons: [] } },
   }
@@ -496,114 +500,153 @@ async function main() {
     ai.body = SIZES_BODY
   })
 
-  // ── Order by NAME (no number, a new email address) ──
+  // ── Order linking: only an order the customer gave us (confirmation reply / typed number / person's pick) ──
   const days = (n: number) => at(n * 1440)
   await db.from('order_tracking').insert([
     { shopify_order_id: 'gid://shopify/Order/913010', order_name: '#91310', customer_name: 'Nur Aina binti Rahman', email: 'aina.old@example.test', phone: '60123456789', ship_state: 'Selangor', paid_at: days(3), placed_at: days(3) },
-    { shopify_order_id: 'gid://shopify/Order/913011', order_name: '#91311', customer_name: 'Aina Rahman', email: 'aina.old@example.test', paid_at: days(100), placed_at: days(100) },
     { shopify_order_id: 'gid://shopify/Order/913012', order_name: '#91312', customer_name: 'Lim Wei Jie', email: 'lwj.a@example.test', paid_at: days(9), placed_at: days(9) },
-    { shopify_order_id: 'gid://shopify/Order/913013', order_name: '#91313', customer_name: 'LIM WEI JIE', email: 'lwj.b@example.test', paid_at: days(2), placed_at: days(2) },
-    { shopify_order_id: 'gid://shopify/Order/913014', order_name: '#91314', customer_name: 'Kim Soo Ah', email: 'kim@example.test', paid_at: days(5), placed_at: days(5) },
-    { shopify_order_id: 'gid://shopify/Order/913015', order_name: '#91315', customer_name: 'Park Ji Min', email: 'kim@example.test', paid_at: days(4), placed_at: days(4) },
+    { shopify_order_id: 'gid://shopify/Order/913020', order_name: '#91320', customer_name: 'Kim Soo Ah', email: 'kim@example.test', paid_at: days(4), placed_at: days(4), tracking_no: '630099887766', label_at: days(2) },
+    { shopify_order_id: 'gid://shopify/Order/913021', order_name: '#91321', customer_name: 'Kim Soo Ah', email: 'kim@example.test', paid_at: days(5), placed_at: days(5) },
   ])
-  // The fake AI writes what a good drafter would; the "not your order" line is left out on purpose (the system adds it).
-  const NAME_BODY = `Hi Aina! I found order #91310 placed on 19 Dec under Nur Aina binti Rahman 😊 It's being prepared and goes out with our next batch.\n\n${END}`
-  await step('Order by name: new email + no number + name on ONE tracked order → linked how "name"; reply names the order, no address/phone', async () => {
+  await step('Fresh "where is my parcel?" from a known email → NOT linked; reply asks for the number; team suggestion shown; "Use this order" → next draft uses it', async () => {
     ai.cls = { topic: 'where_is_my_order', customer_full_name: null }
-    ai.body = NAME_BODY
+    ai.body = ASK_ORDER_BODY
     ai.prompts.length = 0
-    g.deliver({ from: 'Aina Rahman <aina.new@example.test>', threadId: 't-byname', subject: 'My parcel', body: 'Hi, where is my parcel? Thanks', at: at(1) })
-    const d = await deps(g, ai, { shopifyByName: async () => { throw new Error('Shopify must not be asked: the tracker found it') } })
-    await pollInbox(d)
-    const c = await convByThread('t-byname')
-    assert.equal(c.shopify_order_name, '#91310', 'the 100-day-old #91311 is ignored')
-    assert.equal(c.status, 'draft_ready', `normal approval, not Needs person (${c.needs_reason})`)
-    assert.deepEqual((await events(c.id, 'order_linked')).map((e) => e.body), ['name: #91310'])
-    const draft = (await loadConversation(db, c.id))!.drafts.at(-1)!
-    assert.equal(draft.checker_ok, true, draft.checker_reasons.join(' | '))
-    assert.ok(draft.body.includes('#91310'))
-    assert.ok(draft.body.includes(NOT_YOURS_LINE.en), 'the "not your order" line is in')
-    assert.ok(!/0123456789|123456789|aina\.old@|Selangor/i.test(draft.body), 'no phone / email / address')
-    assert.deepEqual(draft.facts[0], { label: 'Order found by', value: 'name (not email)' })
-    const prompt = ai.prompts.at(-1)!
-    assert.ok(/found by the customer's NAME/.test(prompt))
-    assert.ok(!/123456789|aina\.old@|Selangor|ship_state|can_change_address/.test(prompt), 'the AI is never given the address, phone or email')
-    assert.ok(/order_date: \w+ 19 Dec/.test(prompt) && /order_customer_name: Nur Aina binti Rahman/.test(prompt))
-    const L = (await loadConversation(db, c.id))!
-    assert.equal(await isNameOnly(db, c.id, { customer: { name: 'Nur Aina binti Rahman', email: 'aina.old@example.test', phone: '60123456789', ship_state: 'Selangor' } }, c.customer_email, L.messages.map((m) => m.body_text ?? '').join('\n')), true, 'the page shows "Order found by name"')
-    // Approve works like any draft (it becomes a Gmail draft; nothing is sent).
-    const r = await runAction(d, c.id, { action: 'approve' }, 'tester')
-    assert.equal(r.ok, true, r.message)
-  })
-  await step('Order by name: never sent automatically, even with the topic on Auto in send mode', async () => {
-    await db.from('cs_sops').update({ auto_send: true }).eq('key', 'where_is_my_order')
-    const sentBefore = g.sent.length
-    g.deliver({ from: 'Aina Rahman <aina.new3@example.test>', threadId: 't-byname-auto', subject: 'Parcel?', body: 'Is my parcel coming? - Aina Rahman', at: at(1) })
-    await pollInbox(await deps(g, ai, { settings: settings({ sendMode: 'send' }) }))
-    const c = await convByThread('t-byname-auto')
-    assert.equal(g.sent.length, sentBefore, 'nothing sent')
-    assert.equal(c.status, 'draft_ready')
-    assert.ok((await events(c.id, 'auto_skipped')).some((e) => /found by name/.test(e.body ?? '')))
-    await db.from('cs_sops').update({ auto_send: false }).eq('key', 'where_is_my_order')
-  })
-  await step('Order by name: an address-change request → Needs person (needs an email or phone match); no address action', async () => {
-    ai.cls = { topic: 'change_address', customer_full_name: 'Aina Rahman' }
-    ai.extra = { address: { name: 'Aina Rahman', phone: '0123456789', address1: '5 Jalan Lama', address2: '', city: 'Shah Alam', zip: '40000', province: 'Selangor' } }
-    g.deliver({ from: 'A R <aina.new2@example.test>', threadId: 't-byname-addr', subject: 'Change address', body: 'Hi this is Aina Rahman, please change my address to 5 Jalan Lama, 40000 Shah Alam', at: at(1) })
-    await pollInbox(await deps(g, ai))
-    const c = await convByThread('t-byname-addr')
-    assert.equal(c.shopify_order_name, '#91310', 'found by the full name written in the email')
-    assert.equal(c.status, 'needs_person')
-    assert.ok((c.needs_reason ?? '').includes(NAME_ONLY_REASON), c.needs_reason ?? '')
-    const draft = (await loadConversation(db, c.id))!.drafts.at(-1)!
-    assert.equal(draft.kind, 'holding')
-    assert.ok(!draft.actions.some((a) => a.key === 'change_address'), 'no address change offered')
-    ai.extra = {}
-  })
-  await step('Order by name: two orders with the same name → the picker (newest first); a pick keeps the name rules', async () => {
-    ai.cls = { topic: 'where_is_my_order', customer_full_name: null }
-    ai.body = `Hi! I found order #91312 under Lim Wei Jie 😊 It's being prepared.\n\n${END}`
-    g.deliver({ from: 'Mr Lim Wei Jie <lwj.new@example.test>', threadId: 't-byname-pick', subject: 'Order', body: 'where is my order', at: at(1) })
+    g.deliver({ from: 'Aina Rahman <aina.old@example.test>', threadId: 't-known', subject: 'My parcel', body: 'Hi, where is my parcel? Thanks', at: at(1) })
     const d = await deps(g, ai)
     await pollInbox(d)
-    const c = await convByThread('t-byname-pick')
-    assert.equal(c.shopify_order_name, null)
-    assert.deepEqual(c.order_candidates, ['#91313', '#91312'])
-    assert.deepEqual((await events(c.id, 'order_linked')).map((e) => e.body), ['name picker: #91313, #91312'])
-    const r = await runAction(d, c.id, { action: 'pick_order', orderName: '#91312' }, 'tester')
+    const c = await convByThread('t-known')
+    assert.equal(c.shopify_order_name, null, 'never auto-linked by email')
+    assert.deepEqual(c.order_candidates, ['#91310'], 'team-only suggestion')
+    assert.deepEqual((await events(c.id, 'order_linked')).map((e) => e.body), ['none (team suggestions #91310)'])
+    const draft = (await loadConversation(db, c.id))!.drafts.at(-1)!
+    assert.equal(draft.checker_ok, true, draft.checker_reasons.join(' | '))
+    assert.equal(c.status, 'draft_ready')
+    assert.ok(/order number/i.test(draft.body) && !draft.body.includes('#91310'), 'the reply asks, and never names the suggestion')
+    assert.ok(!ai.prompts.some((p) => p.includes('#91310')), 'suggestions never reach the AI')
+    // The person checks it and clicks "Use this order".
+    ai.body = `Hi Aina! Thanks for waiting 😊\n\nYour order is being prepared and goes out with our next batch.\n\n${SIGN_OFF}`
+    const r = await runAction(d, c.id, { action: 'pick_order', orderName: '#91310' }, 'tester')
     assert.equal(r.ok, true, r.message)
     const L = (await loadConversation(db, c.id))!
-    assert.equal(L.conv.shopify_order_name, '#91312')
-    assert.ok(L.drafts.at(-1)!.body.includes(NOT_YOURS_LINE.en), 'a picked name match is still a name match')
-    assert.equal(L.drafts.at(-1)!.facts[0]?.value, 'name (not email)')
+    assert.equal(L.conv.shopify_order_name, '#91310')
+    assert.deepEqual((await events(c.id, 'order_linked')).map((e) => e.body), ['none (team suggestions #91310)', 'person_picked: #91310'])
+    assert.ok(ai.prompts.at(-1)!.includes('#91310'), 'the next draft gets the picked order')
+    const after = L.drafts.at(-1)!
+    assert.ok(after.body.includes('Your order #91310 is being prepared'), after.body)
+    assert.equal(after.checker_ok, true, after.checker_reasons.join(' | '))
+    // A later run keeps the person's pick.
+    g.deliver({ from: 'Aina Rahman <aina.old@example.test>', threadId: 't-known', subject: 'Re: My parcel', body: 'Any news?', at: at(0) })
+    await pollInbox(d)
+    assert.equal((await convByThread('t-known')).shopify_order_name, '#91310')
   })
-  await step('Order by name: several orders by email, one also matches the name → that one; company From name ignored', async () => {
-    ai.cls = { topic: 'sizes', customer_full_name: null }
-    ai.body = SIZES_BODY
-    g.deliver({ from: 'Kim Soo Ah <kim@example.test>', threadId: 't-email-name', subject: 'Size', body: 'Which size did I get?', at: at(1) })
-    g.deliver({ from: 'Nur Aina Rahman Sdn Bhd <orders@company.test>', threadId: 't-company', subject: 'Order', body: 'Status please', at: at(1) })
-    const looked: string[] = []
-    await pollInbox(await deps(g, ai, { shopifyByName: async (f, l) => { looked.push(`${f} ${l}`); return [] } }))
-    const k = await convByThread('t-email-name')
-    assert.equal(k.shopify_order_name, '#91314')
-    assert.deepEqual((await events(k.id, 'order_linked')).map((e) => e.body), ['email: #91314'])
-    const co = await convByThread('t-company')
-    assert.equal(co.shopify_order_name, null)
-    assert.deepEqual(co.order_candidates, [])
-    assert.deepEqual(looked, [], 'a company-looking From name is never searched')
-  })
-  await step('Order by name: not in the tracker → Shopify read-only by first/last name; Shopify down → ask for the number', async () => {
-    ai.cls = { topic: 'where_is_my_order', customer_full_name: 'Siti Nurhaliza' }
+  await step('A name match from a new address → suggestion only; never in the prompt or the reply', async () => {
     ai.body = ASK_ORDER_BODY
-    g.deliver({ from: 'Siti <siti.new@example.test>', threadId: 't-byname-shop', subject: 'Parcel', body: 'Where is my parcel? Siti Nurhaliza', at: at(1) })
-    const looked: string[] = []
-    await pollInbox(await deps(g, ai, { shopifyByName: async (f, l) => { looked.push(`${f} ${l}`); throw new Error('Shopify 503') } }))
-    const c = await convByThread('t-byname-shop')
-    assert.deepEqual(looked, ['siti nurhaliza'])
+    ai.prompts.length = 0
+    g.deliver({ from: 'Lim Wei Jie <lwj.new@example.test>', threadId: 't-byname', subject: 'Order', body: 'where is my order', at: at(1) })
+    await pollInbox(await deps(g, ai))
+    const c = await convByThread('t-byname')
     assert.equal(c.shopify_order_name, null)
-    assert.equal((await loadConversation(db, c.id))!.drafts.at(-1)!.checker_ok, true, 'the reply asks for the order number')
+    assert.deepEqual(c.order_candidates, ['#91312'])
+    assert.ok(!ai.prompts.some((p) => p.includes('#91312')))
+    assert.ok(!(await loadConversation(db, c.id))!.drafts.at(-1)!.body.includes('#91312'))
+  })
+  await step('Confirmation reply ("Re: Order #N confirmed") → linked; the reply gives the tracking number with the carrier', async () => {
+    ai.body = `Hi Kim! Thanks for your message 😊\n\nYour order #91320 is on its way with J&T, tracking number 630099887766.\n\n${SIGN_OFF}`
+    ai.prompts.length = 0
+    g.deliver({ from: 'Kim Soo Ah <kim@example.test>', threadId: 't-confirm', subject: 'Re: Order #91320 confirmed', body: 'When will it arrive?', at: at(1) })
+    await pollInbox(await deps(g, ai))
+    const c = await convByThread('t-confirm')
+    assert.equal(c.shopify_order_name, '#91320', 'the confirmation wins over the other order on that email')
+    assert.deepEqual((await events(c.id, 'order_linked')).map((e) => e.body), ['confirmation_reply: #91320'])
+    assert.ok(ai.prompts.at(-1)!.includes('630099887766'), 'the tracking number is in the facts')
+    const draft = (await loadConversation(db, c.id))!.drafts.at(-1)!
+    assert.equal(draft.checker_ok, true, draft.checker_reasons.join(' | '))
+    assert.equal(c.status, 'draft_ready')
+  })
+  await step('Quoted confirmation in the reply body → linked; the quote itself is not stored', async () => {
+    ai.body = `Hi Kim! 😊\n\nYour order #91321 is being prepared.\n\n${SIGN_OFF}`
+    g.deliver({ from: 'Kim Soo Ah <kim@example.test>', threadId: 't-quoted', subject: 'hello', body: 'Can I add one more pair?\n\nOn Sat, 19 Dec 2026, Xocks wrote:\n> Thank you for your purchase!\n> Order #91321\n> We\'re getting your order ready to be shipped.', at: at(1) })
+    await pollInbox(await deps(g, ai))
+    const c = await convByThread('t-quoted')
+    assert.equal(c.shopify_order_name, '#91321')
+    assert.deepEqual((await events(c.id, 'order_linked')).map((e) => e.body), ['confirmation_reply: #91321'])
+    const L = (await loadConversation(db, c.id))!
+    assert.ok(!(L.messages[0].body_text ?? '').includes('Thank you for your purchase'), 'quote not stored')
+    assert.deepEqual((await events(c.id, 'quoted_order')).map((e) => e.body), ['#91321'], 'only the order number is kept')
+  })
+  await step('A sender who is not on the order is still caught (sender check kept)', async () => {
+    g.deliver({ from: 'Someone <other@example.test>', threadId: 't-notyours', subject: 'Re: Order #91320 confirmed', body: 'Where is it?', at: at(1) })
+    await pollInbox(await deps(g, ai))
+    const c = await convByThread('t-notyours')
+    assert.equal(c.status, 'needs_person')
+    assert.ok(/email|sender|not the/i.test(c.needs_reason ?? ''), c.needs_reason ?? '')
     ai.cls = {}
     ai.body = SIZES_BODY
+  })
+
+  // ── One rewrite ──
+  const NO_ASK_BODY = `Hi there! Thanks for writing to us 😊\n\nWe're checking where your parcel is right now.\n\n${SIGN_OFF}`
+  await step('Rewrite: a draft blocked for not asking for the order number is fixed by one rewrite → Ready', async () => {
+    ai.cls = { topic: 'where_is_my_order' }
+    ai.body = NO_ASK_BODY
+    ai.rewriteBody = ASK_ORDER_BODY
+    ai.prompts.length = 0
+    g.deliver({ from: 'Rae <rae@example.test>', threadId: 't-rewrite', subject: 'Parcel', body: 'Where is my parcel?', at: at(1) })
+    await pollInbox(await deps(g, ai))
+    const c = await convByThread('t-rewrite')
+    assert.equal(c.status, 'draft_ready', c.needs_reason ?? '')
+    const rw = ai.prompts.find((p) => p.includes('YOUR PREVIOUS DRAFT WAS BLOCKED'))
+    assert.ok(rw && rw.includes("doesn't ask for the order number") && rw.includes(NO_ASK_BODY.split('\n')[2]), 'the rewrite gets the reasons and the old draft')
+    const L = (await loadConversation(db, c.id))!
+    assert.equal(L.drafts.at(-1)!.body, ASK_ORDER_BODY)
+    assert.equal(L.drafts.at(-1)!.checker_ok, true)
+    assert.ok((await events(c.id, 'drafted')).some((e) => /after one rewrite/.test(e.body ?? '')))
+  })
+  await step('Rewrite: still wrong after one rewrite → blocked + Needs person, with both reason lists', async () => {
+    ai.rewriteBody = NO_ASK_BODY.replace('right now', 'right now, see you on 30 Dec')
+    g.deliver({ from: 'Sam <sam@example.test>', threadId: 't-rewrite2', subject: 'Parcel', body: 'Where is my parcel?', at: at(1) })
+    await pollInbox(await deps(g, ai))
+    const c = await convByThread('t-rewrite2')
+    assert.equal(c.status, 'needs_person')
+    const d = (await loadConversation(db, c.id))!.drafts.at(-1)!
+    assert.equal(d.status, 'blocked')
+    assert.ok(d.checker_reasons.some((r) => /30 Dec/.test(r)), 'the rewrite\'s reasons')
+    assert.ok(d.checker_reasons.some((r) => /^First draft: .*doesn't ask for the order number/.test(r)), d.checker_reasons.join(' | '))
+    assert.ok((await events(c.id, 'drafted')).some((e) => /still blocked after one rewrite/.test(e.body ?? '')))
+  })
+  await step('Rewrite: an AI error on the rewrite keeps the first blocked draft', async () => {
+    ai.rewriteBody = null
+    ai.rewriteFail = true
+    g.deliver({ from: 'Tia <tia@example.test>', threadId: 't-rewrite3', subject: 'Parcel', body: 'Where is my parcel?', at: at(1) })
+    await pollInbox(await deps(g, ai))
+    const c = await convByThread('t-rewrite3')
+    const d = (await loadConversation(db, c.id))!.drafts.at(-1)!
+    assert.equal(d.status, 'blocked')
+    assert.equal(d.body, NO_ASK_BODY)
+    assert.ok((await events(c.id, 'drafted')).some((e) => /rewrite failed/.test(e.body ?? '')))
+    ai.rewriteFail = false
+    ai.cls = {}
+    ai.body = SIZES_BODY
+  })
+
+  // ── A7: automated / non-customer senders ──
+  await step('A7: the classifier says "not from a customer" (e.g. a stock report) → Not CS, no holding reply', async () => {
+    ai.cls = { topic: 'other', not_customer: true }
+    g.deliver({ from: 'Reports <reports@pos.example.test>', threadId: 't-report', subject: 'Closing Stock Report', body: 'Attached is the closing stock report for 22 Dec.', at: at(1) })
+    await pollInbox(await deps(g, ai))
+    const c = await convByThread('t-report')
+    assert.equal(c.status, 'not_cs')
+    assert.match(c.not_cs_reason ?? '', /Not from a customer/)
+    assert.equal((await loadConversation(db, c.id))!.drafts.length, 0, 'no holding reply')
+    // A person moves it back to CS: it is drafted, and the next message does not send it to Not CS again.
+    const d = await deps(g, ai)
+    assert.equal((await runAction(d, c.id, { action: 'back_to_cs' }, 'tester')).ok, true)
+    assert.notEqual((await convByThread('t-report')).status, 'not_cs')
+    g.deliver({ from: 'Reports <reports@pos.example.test>', threadId: 't-report', subject: 'Re: Closing Stock Report', body: 'Updated report attached.', at: at(0) })
+    await pollInbox(d)
+    assert.notEqual((await convByThread('t-report')).status, 'not_cs', 'a person\'s "Back to CS" is kept')
+    ai.cls = {}
   })
 
   // ── Address change ──

@@ -9,8 +9,8 @@ import {
   type CsDeps, type Loaded,
 } from './core'
 import { gmailThreadLink } from './gmail'
-import { linkSource } from './link'
-import { isNameOnly, processConversation, runAddressStep, saveDraft } from './process'
+import { quotedOrders } from './link'
+import { allowedFactsFor, customerOrdersIn, processConversation, runAddressStep, saveDraft } from './process'
 import { firmUpdateTime, nextBatches } from './time'
 import { SIGN_OFF, type CsDraft, type CsSop } from './types'
 
@@ -56,19 +56,27 @@ export async function recheck(deps: CsDeps, L: Loaded, draft: CsDraft, body: str
       .filter(Boolean).map((s) => new Date(s!)),
   ]
   const inbound = L.messages.filter((m) => m.direction === 'in')
-  const nameOnly = status
-    ? await isNameOnly(deps.db, L.conv.id, status, L.conv.customer_email, inbound.map((m) => m.body_text ?? '').join('\n'))
-    : !!L.conv.shopify_order_name && (await linkSource(deps.db, L.conv.id)) === 'name'
+  const inboundText = inbound.map((m) => m.body_text ?? '').join('\n')
   if (status?.placed_at ?? status?.paid_at) instants.push(new Date((status.placed_at ?? status.paid_at)!))
   const convo = conversationText(L.messages).map((m) => `[${m.direction === 'in' ? 'CUSTOMER' : 'XOCKS'} ${m.at}]\n${m.text}`).join('\n\n')
+  const firstSubject = inbound[0]?.subject ?? L.conv.subject ?? ''
+  const openActions = draft.actions.some((x) => !x.done)
+  const promisedLater = !!L.conv.promised_update_at && Date.parse(L.conv.promised_update_at) > deps.now.getTime()
   return runChecker(
     deps.ai,
     {
       body, language: L.conv.language, topic: draft.topic ?? L.conv.topic ?? 'other', orderName: L.conv.shopify_order_name,
-      orderCandidates: L.conv.order_candidates ?? [], allowedPromises: sop?.allowed_promises ?? [], allowedInstants: instants,
-      allowedText: `${sop?.steps ?? ''}\n${inbound.map((m) => m.body_text ?? '').join('\n')}\n${draft.body}`,
-      customerEmail: L.conv.customer_email, customerPhone: nameOnly ? null : status?.customer.phone ?? null, trackingNo: status?.tracking_no ?? null,
-      settings: deps.settings, now: deps.now, nameOnly,
+      customerOrders: customerOrdersIn(firstSubject, inboundText, await quotedOrders(deps.db, L.conv.id)),
+      issueOpen: draft.kind !== 'reply' || L.conv.status === 'needs_person' || openActions || promisedLater,
+      carrier: status?.tracking_no ? status.courier : null,
+      allowedFacts: allowedFactsFor({
+        firm: dayTime(firm), batches: batches.map(dayTime), status, sopSteps: sop?.steps ?? '',
+        promised: L.conv.promised_update_at ? dayTime(new Date(L.conv.promised_update_at)) : null,
+      }),
+      allowedPromises: sop?.allowed_promises ?? [], allowedInstants: instants,
+      allowedText: `${sop?.steps ?? ''}\n${inboundText}\n${draft.body}`,
+      customerEmail: L.conv.customer_email, customerPhone: status?.customer.phone ?? null, trackingNo: status?.tracking_no ?? null,
+      settings: deps.settings, now: deps.now,
     },
     convo,
     instants.map(dayTime),
@@ -239,8 +247,10 @@ export async function runAction(deps: CsDeps, id: string, a: CsAction, actor: st
       const name = a.orderName.trim().replace(/^#?/, '#')
       if (!/^#\d{3,7}$/.test(name)) return fail('Pick an order number like #28123')
       const { data } = await deps.db.from('order_tracking').select('id').eq('order_name', name).maybeSingle()
+      // "Use this order": the team picked it. The next draft may use it (normal facts + sender check).
       await updateConversation(deps.db, id, { shopify_order_name: name, order_tracking_id: (data?.id as string) ?? null, order_candidates: [] })
       await log('order_picked', `Order set to ${name}`)
+      await log('order_linked', `person_picked: ${name}`)
       const r = await processConversation(deps, id, { actor, noAuto: true })
       return r.error ? fail(r.error) : { ok: true, message: `Order ${name} linked and redrafted` }
     }

@@ -33,7 +33,7 @@ const APP = 'http://localhost:3000'
 // The app's own constants (never typed here).
 const consts = JSON.parse(execFileSync('npx', ['tsx', '-e', "import { CS_MAILBOX, SIGN_OFF } from './lib/cs/types'; process.stdout.write(JSON.stringify({ CS_MAILBOX, SIGN_OFF }))"], { cwd: root, encoding: 'utf8' }))
 const MAILBOX = consts.CS_MAILBOX
-const END = `I'll always be here until this issue is solved.\n\n${consts.SIGN_OFF}`
+const END = consts.SIGN_OFF
 const SIZES_BODY = `Hi there! Thanks for writing to us 😊\n\nOur socks come in sizes S, M and L, and M fits most feet.\n\n${END}`
 
 const results = []
@@ -336,7 +336,8 @@ async function flow(browser, cookies, viewport, phone) {
   await deliver('t-redraft', 'Do you have XL?', 'Do you have XL socks?')
   await deliver('t-hand', 'Can someone call me?', 'Please call me about sizes')
   await deliver('t-order', 'Ankle socks sizes?', 'Which ankle socks size should I get?')
-  await deliver('t-byname', 'Where is my parcel?', 'Hi, where is my parcel? Thanks', 'Aina Rahman <aina.new@example.test>')
+  await deliver('t-byname', 'Where is my parcel?', 'Hi, where is my parcel? Thanks', 'Aina Rahman <aina.old@example.test>')
+  await deliver('t-report', '[report] Closing Stock Report', 'Automated closing stock report attached.', 'Reports <reports@pos.example.test>')
   await check(S, 'settings: Test shows the 3 newest subjects and writes nothing', async () => {
     const before = (await mockState()).writes.length
     await press(page, S, 'cs-test', 'Test', /Gmail read OK/)
@@ -379,11 +380,11 @@ async function flow(browser, cookies, viewport, phone) {
 
   // ── 3. Inbox in Testing mode ─────────────────────────────────────────────────────────────
   await ctl('set', { aiDown: true })
-  await check(S, 'inbox: Check now reads the 17 emails (first run backfills); the gate imports 13 and skips 4', async () => {
+  await check(S, 'inbox: Check now reads the 18 emails (first run backfills); the gate imports 14 and skips 4', async () => {
     await page.goto(`${APP}/admin/cs`); await inboxReady(page)
     const r = await checkNow(page, S)
     ok(r.status === 200, `HTTP ${r.status}`)
-    ok(/17 email\(s\) read/.test(r.text), r.text)
+    ok(/18 email\(s\) read/.test(r.text), r.text)
     const sk = await rest('cs_skipped?select=gmail_thread_id,reason,subject&order=gmail_thread_id')
     ok(sk.map((x) => `${x.gmail_thread_id}:${x.reason}`).join() === 't-noreply:sender,t-replied:already_replied,t-replied:sender,t-shop:not_cs', JSON.stringify(sk.map((x) => [x.gmail_thread_id, x.reason])))
     ok(!(await rest('cs_conversations?select=id&gmail_thread_id=in.(t-shop,t-noreply,t-replied)')).length, 'a skipped thread was stored')
@@ -399,7 +400,7 @@ async function flow(browser, cookies, viewport, phone) {
     const n = (label) => Number(counts.find((c) => c.startsWith(label))?.match(/\((\d+)\)/)?.[1])
     ok(n('Ready to approve') === 6, `ready ${counts}`)
     ok(n('Needs person') === 7, `person ${counts}`)
-    ok(n('Not CS') === 0, `notcs ${counts}`)
+    ok(n('Not CS') === 1, `notcs ${counts}`) // the automated stock report (classifier: not from a customer)
     ok(n('Skipped') === 4, `skipped ${counts}`)
     await press(page, S, 'cs-tab-person', 'tab person')
     await page.waitForLoadState('networkidle')
@@ -625,22 +626,35 @@ async function flow(browser, cookies, viewport, phone) {
     await press(page, S, 'cs-done', 'Mark done', /done|Done/)
     await page.waitForFunction(() => document.querySelector('[data-testid="cs-status"]')?.textContent?.trim() === 'Done')
   })
-  await check(S, 'order found by NAME (new email, no number): banner + order card note + "not your order" line, normal approval', async () => {
+  await check(S, 'fresh email from a known address: NOT linked; team-only "Possible orders" + "Use this order" → next draft uses it', async () => {
     const c = await conv('t-byname')
-    ok(c.shopify_order_name === '#91390', `linked ${c.shopify_order_name}`)
-    ok(c.status === 'draft_ready', c.status)
+    ok(c.shopify_order_name === null, `linked ${c.shopify_order_name}`)
+    ok(JSON.stringify(c.order_candidates) === '["#91390"]', JSON.stringify(c.order_candidates))
     const ev = await rest(`cs_events?select=body&kind=eq.order_linked&conversation_id=eq.${c.id}`)
-    ok(ev.length === 1 && ev[0].body === 'name: #91390', JSON.stringify(ev))
+    ok(ev.length === 1 && ev[0].body === 'none (team suggestions #91390)', JSON.stringify(ev))
     await openFromInbox(page, S, 'ready', 'Where is my parcel?')
-    ok(/Order found by name \(not email\) — check it's the same customer/.test(await tid(page, 'cs-found-by-name').textContent()), 'banner')
-    ok(await tid(page, 'cs-order-by-name').isVisible(), 'order card note')
+    ok(/No order linked — the reply asks for the order number/.test(await tid(page, 'cs-order').textContent()), 'order card')
+    const picker = await tid(page, 'cs-order-picker').textContent()
+    ok(/Possible orders \(not confirmed by the customer\): #91390/.test(picker) && /never in the reply/.test(picker), picker)
+    ok(!(await tid(page, 'cs-draft-body').inputValue()).includes('#91390'), 'suggestion in the reply')
+    await layoutChecks(page, S, 'conversation (possible orders)')
+    await press(page, S, 'cs-use-order', 'Use this order #91390')
+    await page.waitForFunction(() => document.querySelector('[data-testid="cs-order-how"]')?.textContent?.includes('picked by a person'))
     ok((await tid(page, 'cs-order').textContent()).includes('#91390'), 'order card')
-    const body = await tid(page, 'cs-draft-body').inputValue()
-    ok(body.includes("If this isn't your order, just send me your order number."), body)
-    ok(!/123456789|aina\.old@|Selangor/.test(body), 'no phone / email / address')
+    await page.waitForFunction(() => document.querySelector('[data-testid="cs-draft-body"]')?.value?.includes('#91390'))
+    const after = await conv('t-byname')
+    ok(after.shopify_order_name === '#91390', `linked ${after.shopify_order_name}`)
+    const ev2 = await rest(`cs_events?select=body&kind=eq.order_linked&conversation_id=eq.${c.id}&order=at.asc`)
+    ok(ev2.at(-1)?.body === 'person_picked: #91390', JSON.stringify(ev2))
+    ok(after.status === 'draft_ready', `${after.status} ${after.needs_reason}`)
     ok(await tid(page, 'cs-approve').isEnabled(), 'Approve enabled')
   })
-  await layoutChecks(page, S, 'conversation (order found by name)')
+  await check(S, 'automated sender the classifier recognises → Not CS, no holding reply', async () => {
+    const c = await conv('t-report')
+    ok(c.status === 'not_cs' && /Not from a customer/.test(c.not_cs_reason ?? ''), `${c.status} ${c.not_cs_reason}`)
+    const d = await rest(`cs_drafts?select=id&conversation_id=eq.${c.id}`)
+    ok(d.length === 0, `${d.length} drafts`)
+  })
   await check(S, 'order: set an order number on the conversation → order card + Order page link', async () => {
     await openFromInbox(page, S, 'ready', 'Ankle socks sizes?')
     ok(/No order linked/.test(await tid(page, 'cs-order').textContent()), 'order card')
