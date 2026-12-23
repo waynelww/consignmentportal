@@ -863,6 +863,40 @@ async function main() {
     assert.ok(c.last_reply_at)
     assert.equal((await db.from('cs_skipped').select('id').eq('gmail_thread_id', 't-ans')).data!.length, 0)
   })
+  await step('overdue: a FUTURE promised update → no alert; promise passes → exactly one alert; new customer message → one more; 4 h guard', async () => {
+    const H = 3600_000
+    const { data: row } = await db.from('cs_conversations').insert({
+      channel: 'email', gmail_thread_id: 't-overdue', status: 'needs_person', customer_email: 'ova@example.test', sender_kind: 'person',
+      needs_reason: 'Refund needs a person', last_customer_at: new Date(NOW.getTime() - 26 * H).toISOString(), // first-reply window long gone
+      promised_update_at: new Date(NOW.getTime() + 3 * H).toISOString(), escalated_at: new Date(NOW.getTime() - H).toISOString(),
+      // As in prod on 23 Dec: alerted earlier, before the (future) promise time.
+      overdue_alerted_at: new Date(NOW.getTime() - 30 * 60_000).toISOString(),
+    }).select('id').single()
+    const id = row!.id as string
+    const alerts = async () => (await events(id, 'overdue')).length
+    const notes = async () => (await db.from('notifications').select('id').eq('reference_id', id)).data!.length
+    const pollAt = async (msFromNow: number) => { await alertOverdue(await deps(g, ai, { now: new Date(NOW.getTime() + msFromNow) })) }
+    // 12 consecutive 5-minute polls while the promise is still ahead: nothing.
+    for (let i = 0; i < 12; i++) await pollAt(i * 5 * 60_000)
+    assert.equal(await alerts(), 0, 'alerted while the promise is in the future')
+    assert.equal(await notes(), 0)
+    // The promise passes: 12 polls → exactly one alert.
+    for (let i = 1; i <= 12; i++) await pollAt(3 * H + i * 5 * 60_000)
+    assert.equal(await alerts(), 1, 'one alert per episode')
+    const perAlert = await notes()
+    assert.ok(perAlert >= 1, 'in-app notification')
+    // The customer writes again at +5 h: a new episode, but not within 4 h of the last alert (+3h05).
+    await db.from('cs_conversations').update({ last_customer_at: new Date(NOW.getTime() + 5 * H).toISOString() }).eq('id', id)
+    for (let i = 1; i <= 12; i++) await pollAt(5 * H + i * 5 * 60_000) // up to +6 h
+    assert.equal(await alerts(), 1, '4 h guard')
+    for (let i = 0; i < 12; i++) await pollAt(7 * H + 10 * 60_000 + i * 5 * 60_000) // +7h10 … +8h05
+    assert.equal(await alerts(), 2, 'one new alert for the new customer message')
+    assert.equal(await notes(), perAlert * 2)
+    // Hours later, same episode: still no repeat.
+    for (let i = 0; i < 12; i++) await pollAt(14 * H + i * 5 * 60_000)
+    assert.equal(await alerts(), 2, 'no repeat in the same episode')
+    await db.from('cs_conversations').update({ status: 'done' }).eq('id', id)
+  })
   await step('quiet import: newest customer message older than 48 h → no escalation, no overdue alert; skipped mail never alerts', async () => {
     const d = await deps(g, ai, { settings: settings({ escalationEmails: ['ops@example.test'] }) })
     const notesBefore = (await db.from('notifications').select('id').eq('reference_type', 'cs_conversation')).data!.length

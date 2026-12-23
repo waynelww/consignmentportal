@@ -48,9 +48,37 @@ export async function escalate(
 
 const OPEN = new Set(['new', 'draft_ready', 'needs_person', 'approved_draft_in_gmail'])
 
-/** Past the promised update time, or the customer has had no reply within cs_first_reply_hours. */
+/** Never alert the same conversation more than once in this many hours, whatever the data says. */
+export const OVERDUE_MIN_GAP_HOURS = 4
+
+const ms = (t: string | null | undefined): number | null => {
+  if (!t) return null
+  const v = new Date(t).getTime()
+  return Number.isFinite(v) ? v : null
+}
+
+/** True while a promised update time is still ahead: the conversation is not overdue then. */
+export function promiseInFuture(c: Pick<CsConversation, 'promised_update_at'>, now: Date): boolean {
+  const p = ms(c.promised_update_at)
+  return p !== null && p > now.getTime()
+}
+
+/**
+ * Start of the current overdue episode: the latest of last_customer_at and a promised_update_at
+ * that is already past (never a future time). One alert per episode.
+ */
+export function overdueEpisodeStart(c: Pick<CsConversation, 'promised_update_at' | 'last_customer_at'>, now: Date): number | null {
+  const times = [ms(c.last_customer_at), ms(c.promised_update_at)].filter((t): t is number => t !== null && t <= now.getTime())
+  return times.length ? Math.max(...times) : null
+}
+
+/**
+ * Past the promised update time, or the customer has had no reply within cs_first_reply_hours.
+ * Never overdue while a promised update time is still in the future.
+ */
 export function overdueReason(c: Pick<CsConversation, 'status' | 'promised_update_at' | 'last_customer_at' | 'last_reply_at'>, now: Date, s: Pick<CsSettings, 'firstReplyHours'>): string | null {
   if (!OPEN.has(c.status)) return null
+  if (promiseInFuture(c, now)) return null
   if (c.promised_update_at && now.getTime() > new Date(c.promised_update_at).getTime() && (!c.last_reply_at || c.last_reply_at < c.promised_update_at)) {
     return `Promised an update by ${fmtDayTime(c.promised_update_at)}`
   }
@@ -61,7 +89,7 @@ export function overdueReason(c: Pick<CsConversation, 'status' | 'promised_updat
   return null
 }
 
-/** One alert per overdue episode. Returns how many were alerted. */
+/** One alert per overdue episode (see overdueEpisodeStart), at most once per OVERDUE_MIN_GAP_HOURS. Returns how many were alerted. */
 export async function alertOverdue(deps: CsDeps): Promise<number> {
   const { data } = await deps.db.from('cs_conversations').select('*').in('status', [...OPEN]).limit(500)
   const due = ((data ?? []) as CsConversation[]).map((c) => ({ c, why: overdueReason(c, deps.now, deps.settings) })).filter((x) => x.why)
@@ -80,8 +108,11 @@ export async function alertOverdue(deps: CsDeps): Promise<number> {
     if (!why) continue
     const q = quiet.get(c.id)
     if (q && (!c.last_customer_at || new Date(q).getTime() >= new Date(c.last_customer_at).getTime())) continue
-    const since = [c.last_customer_at, c.promised_update_at].filter(Boolean).sort().pop()!
-    if (c.overdue_alerted_at && c.overdue_alerted_at >= since) continue
+    // One alert per episode, and never twice within OVERDUE_MIN_GAP_HOURS.
+    const since = overdueEpisodeStart(c, deps.now)
+    const alerted = ms(c.overdue_alerted_at)
+    if (alerted !== null && since !== null && alerted >= since) continue
+    if (alerted !== null && deps.now.getTime() - alerted < OVERDUE_MIN_GAP_HOURS * 3600_000) continue
     await notifyTeamInApp(deps.db, {
       title: `Customer service overdue: ${c.shopify_order_name ?? 'no order'} · ${topicName(c.topic)}`,
       message: `${why}. Open Customer service to reply.`,
