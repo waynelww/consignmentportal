@@ -64,10 +64,22 @@ export function overdueReason(c: Pick<CsConversation, 'status' | 'promised_updat
 /** One alert per overdue episode. Returns how many were alerted. */
 export async function alertOverdue(deps: CsDeps): Promise<number> {
   const { data } = await deps.db.from('cs_conversations').select('*').in('status', [...OPEN]).limit(500)
+  const due = ((data ?? []) as CsConversation[]).map((c) => ({ c, why: overdueReason(c, deps.now, deps.settings) })).filter((x) => x.why)
+  // Quiet imports (old mail first imported > 48 h after the customer wrote): no overdue alert until
+  // the customer writes again (a 'quiet_import' event at or after their newest message).
+  const quiet = new Map<string, string>()
+  for (let i = 0; i < due.length; i += 100) {
+    const { data: ev } = await deps.db.from('cs_events').select('conversation_id, at').eq('kind', 'quiet_import').in('conversation_id', due.slice(i, i + 100).map((x) => x.c.id))
+    for (const e of ev ?? []) {
+      const prev = quiet.get(e.conversation_id as string)
+      if (!prev || (e.at as string) > prev) quiet.set(e.conversation_id as string, e.at as string)
+    }
+  }
   let n = 0
-  for (const c of (data ?? []) as CsConversation[]) {
-    const why = overdueReason(c, deps.now, deps.settings)
+  for (const { c, why } of due) {
     if (!why) continue
+    const q = quiet.get(c.id)
+    if (q && (!c.last_customer_at || new Date(q).getTime() >= new Date(c.last_customer_at).getTime())) continue
     const since = [c.last_customer_at, c.promised_update_at].filter(Boolean).sort().pop()!
     if (c.overdue_alerted_at && c.overdue_alerted_at >= since) continue
     await notifyTeamInApp(deps.db, {

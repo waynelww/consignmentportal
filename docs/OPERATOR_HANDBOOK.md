@@ -1303,7 +1303,22 @@ XCMS reads the customer service mailbox (`CS_MAILBOX` in `lib/cs/types.ts`), sor
 
 - **Inbox.** The poll uses the Gmail History API; the first run backfills 7 days.
   - One Gmail thread = one conversation. Messages dedupe on the Gmail id.
-  - Shop, marketplace, bulk and no-reply senders go to **Not CS**, with "Move back" for a wrong guess.
+  - **Email gate** (since 23 Dec 2026, `lib/cs/gate.ts`): each new email is checked **before** anything is stored. Only a customer-service enquiry that still needs our reply is imported. Checks run in this order:
+    1. **Sender, no AI.** Skips: our own address (CS mailbox, SENT label or @xocks.co), no-reply senders, marketplace senders, auto-replies (Auto-Submitted, X-Autoreply, "out of office"…), and mailing lists or bulk mail (List-Unsubscribe, Precedence: bulk). Platform domains such as mailer@shopify.com are **not** skipped here, so a Shopify contact form can still get through; the AI decides those.
+    2. **Already replied.** If the newest message in the Gmail thread (ignoring drafts, spam and trash) is ours, the email is skipped. If the customer writes again later, that new message is checked again.
+    3. **Relevance, AI** (`claude-haiku-5-5`, `CS_GATE_MODEL`; prompt `GATE_SYSTEM` in `prompts.ts`). It sees only the subject and the first 1,500 characters of the newest customer message.
+       - Import: a retail customer or would-be customer asking about an order, delivery, a wrong/defective/missing item, return/refund/exchange, changing address/design or cancelling, payment, a discount code, sizes/products/restock, the Central Market store, the free gift, or custom/OEM socks.
+       - Skip: suppliers, consignment/stockist stores, invoices/receipts, job applications, pitches, newsletters, platform notifications, spam and internal mail.
+       - **Unsure → import. An AI error → import.** The note says so, for a person to check.
+  - A thread that is **already a conversation** skips the gate: its new messages are always stored, and our own replies still mark it Replied.
+  - **Skipped mail is not stored** in `cs_messages` / `cs_conversations`, and no body is kept. Each skipped email is one `cs_skipped` row: gmail ids, sender email/name, subject (≤ 200), received_at, reason `sender | already_replied | not_cs`, and a short AI note (≤ 200). `safeNote` drops a note that quotes the email or holds an email address or phone number.
+    - A Gmail id in `cs_skipped` or `cs_messages` is never fetched or judged again.
+    - Skipped mail gets no XCMS label, no escalation email and no overdue alert.
+  - **Skipped tab** on /admin/cs shows date, sender, subject, reason and the AI note. The search box filters by sender or subject.
+    - **Import anyway** (`POST /api/cs/skipped/import`) fetches the whole thread from Gmail and imports it as a normal conversation. It removes that thread's `cs_skipped` rows, logs `imported_anyway` with the person's name, and drafts a reply if the newest message is the customer's.
+  - **Quiet import.** A new conversation whose newest customer message is more than **48 h** old when first imported (`QUIET_IMPORT_HOURS`) lands quietly: no escalation email and no overdue alert. `escalated_at` and `overdue_alerted_at` are set at import, and a `quiet_import` event is logged. A later customer message escalates as normal.
+  - The ~155 older **Not CS** conversations from before the gate stay as they are. The Not CS tab still shows them; the default Ready tab doesn't. Inbox counts and alerts count imported conversations only.
+  - "Move back" on a Not CS conversation still corrects a wrong guess.
   - **Check now** on the inbox runs the same poll.
   - **Gmail quota** (since 22 Dec 2026, after the first prod backfill hit "Quota exceeded … Units per minute per user" every run and stored nothing):
     - `httpGmail` (`lib/cs/gmail.ts`) spaces calls ~200 ms apart (`CS_GMAIL_MIN_GAP_MS`). It treats 429, and a 403 whose reason/message says rateLimitExceeded / userRateLimitExceeded / "Quota exceeded", as a **rate limit**: it waits 1 s, 4 s, 10 s (+ jitter, or Retry-After up to 15 s) and tries again. Still limited → `GmailRateLimited`. Any other 403 (e.g. insufficient permission) is a real error: `poll_error`, `ok:false`.
@@ -1328,7 +1343,7 @@ XCMS reads the customer service mailbox (`CS_MAILBOX` in `lib/cs/types.ts`), sor
   - The checker has rule checks (forbidden words, promises the SOP doesn't allow, dates and times, the order number, another customer's data, OTP/password/card, bank details, language, sign-off) plus an AI check.
   - **Blocked** → Needs person, with the reasons shown and the reply editable. "Approve anyway" is logged as an override.
   - An AI error is retried once. After that the page shows "AI couldn't draft this: …" with **Retry** and **Write it myself**.
-- **Tabs:** Ready to approve, Needs person, Waiting on customer, Done, Not CS.
+- **Tabs:** Ready to approve, Needs person, Waiting on customer, Done, Not CS, Skipped (with Import anyway).
 - **Buttons:** Approve, Save and check, Redraft (with a note), Reject (a reason is required), Hand to person, Mark done, Not CS, Move back.
 - **Reply seen.**
   - When the thread has a SENT message from the mailbox, the conversation becomes **Replied**.
@@ -1371,6 +1386,15 @@ When it runs:
 - **Testing mode:** it runs on **Approve**.
 - **Automatically:** only when `change_address` is on Auto **and** the mode is `send`.
 
+**Settings page counts.** Below the last poll, the Settings page shows today's counts (Malaysia day): "Today: Imported X · Skipped Y (sender A / already replied B / not CS C)". Imported = conversations created today that are not Not CS.
+
+### Setup for the email gate
+
+Apply `supabase/migrations/20261226_cs_skipped.sql` through the usual migration path (never psql on prod), with the operator's OK.
+- It only creates `cs_skipped` with RLS on and no policies; it revokes all from public/anon/authenticated, grants to service_role, and adds two indexes.
+- It changes no existing `cs_*` row.
+- Until it is applied, the poll fails when it records a skip, so apply it **before** deploying the gate code.
+
 ### Settings (`settings` table)
 
 | Key | Default | What it does |
@@ -1396,6 +1420,9 @@ eval "$(scripts/e2e/order-tracker/local-stack.sh env | sed 's/^/export /')"
 2. Apply the CS migration locally (the `cron.schedule` line errors locally; that is expected):
 ```bash
 scripts/e2e/order-tracker/local-stack.sh sql < supabase/migrations/20261225_cs_email.sql
+```
+```bash
+scripts/e2e/order-tracker/local-stack.sh sql < supabase/migrations/20261226_cs_skipped.sql
 ```
 3. Unit tests (MIME, filter, checker, prompts, time):
 ```bash

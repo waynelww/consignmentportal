@@ -3,7 +3,7 @@
 // checked before the output is read. One app-level retry; errors surface as AiError with a short
 // reason (never email text). Injectable (CsAi) so tests run on a mock.
 import Anthropic from '@anthropic-ai/sdk'
-import { CHECKER_SYSTEM, CLASSIFIER_SYSTEM, FIXED_RULES, LANGUAGE_NAMES } from './prompts'
+import { CHECKER_SYSTEM, CLASSIFIER_SYSTEM, FIXED_RULES, GATE_SYSTEM, LANGUAGE_NAMES } from './prompts'
 import type { CsLanguage, DraftFact, NewAddress } from './types'
 
 export class AiError extends Error {}
@@ -46,7 +46,17 @@ export interface CheckInput {
 }
 export interface CheckResult { ok: boolean; reasons: string[] }
 
+/** The email gate: is this a customer-service enquiry that needs our reply? */
+export interface RelevanceInput { subject: string; text: string }
+export interface RelevanceResult { decision: 'import' | 'skip' | 'unsure'; note: string }
+
+/** The cheap model for the email gate (a short prompt per new thread). */
+export const CS_GATE_MODEL = 'claude-haiku-5-5'
+/** How much of the newest customer message the gate reads. */
+export const GATE_TEXT_CHARS = 1500
+
 export interface CsAi {
+  relevance(p: RelevanceInput): Promise<RelevanceResult>
   classify(p: ClassifyInput): Promise<ClassifyResult>
   draft(prompt: string): Promise<DraftResult>
   check(p: CheckInput): Promise<CheckResult>
@@ -102,6 +112,13 @@ const DRAFT_SCHEMA = {
   },
 }
 
+const RELEVANCE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['decision', 'note'],
+  properties: { decision: { type: 'string', enum: ['import', 'skip', 'unsure'] }, note: { type: 'string' } },
+}
+
 const CHECK_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -154,6 +171,14 @@ async function structured<T>(model: string, system: string, user: string, schema
 
 export function anthropicAi(model: string): CsAi {
   return {
+    relevance: async (p) =>
+      structured<RelevanceResult>(
+        CS_GATE_MODEL,
+        GATE_SYSTEM,
+        `SUBJECT: ${p.subject.slice(0, 200)}\n\nNEWEST MESSAGE (first ${GATE_TEXT_CHARS} characters):\n${p.text.slice(0, GATE_TEXT_CHARS)}`,
+        RELEVANCE_SCHEMA,
+        1000,
+      ),
     classify: async (p) => {
       const topics = p.topics.map((t) => `- ${t.key}: ${t.title} — ${t.when_to_use}`).join('\n')
       const r = await structured<ClassifyResult>(

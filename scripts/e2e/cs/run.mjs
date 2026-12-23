@@ -65,7 +65,7 @@ async function rest(p, init = {}) {
 const GMAIL_KEYS = ['google_gmail_refresh_token', 'google_gmail_account', 'google_gmail_connected_at', 'google_gmail_status', 'cs_gmail_history_id', 'cs_gmail_last_poll_at', 'cs_gmail_backfill', 'cs_gmail_last_poll_result']
 let sopsBefore = null
 async function resetData() {
-  for (const t of ['cs_events', 'cs_drafts', 'cs_messages', 'cs_conversations']) await rest(`${t}?id=not.is.null`, { method: 'DELETE' })
+  for (const t of ['cs_events', 'cs_drafts', 'cs_messages', 'cs_conversations', 'cs_skipped']) await rest(`${t}?id=not.is.null`, { method: 'DELETE' })
   // One paid web order the "find by name" step links to (the email comes from a different address, no order number).
   await rest('order_tracking?order_name=eq.%2391390', { method: 'DELETE' })
   const paid = new Date(Date.now() - 3 * 86_400_000).toISOString()
@@ -84,7 +84,7 @@ const conv = async (thread) => (await rest(`cs_conversations?select=*&gmail_thre
 const setting = async (key) => (await rest(`settings?select=value&key=eq.${key}`))[0]?.value
 const ctl = async (p, body = {}) => (await fetch(`${MOCK}/ctl/${p}`, { method: 'POST', body: JSON.stringify(body) })).json()
 const mockState = () => ctl('state')
-const deliver = (threadId, subject, body, from = 'Amy Tan <amy@example.test>') => ctl('deliver', { threadId, subject, body, from })
+const deliver = (threadId, subject, body, from = 'Amy Tan <amy@example.test>', extra = {}) => ctl('deliver', { threadId, subject, body, from, ...extra })
 
 async function cookiesFor(email) {
   const jar = new Map()
@@ -210,8 +210,8 @@ async function layoutChecks(page, scope, label) {
 }
 async function inboxReady(page) {
   await page.waitForLoadState('networkidle')
-  await page.locator('[data-testid="cs-list"]').waitFor({ state: 'attached' })
-  await page.waitForFunction(() => !document.body.innerText.includes('Loading…') && (document.querySelector('[data-testid="cs-empty"]') || document.querySelector('[data-testid="cs-row"]')))
+  await page.locator('[data-testid="cs-list"], [data-testid="cs-skipped-list"]').first().waitFor({ state: 'attached' })
+  await page.waitForFunction(() => !document.body.innerText.includes('Loading…') && (document.querySelector('[data-testid="cs-empty"]') || document.querySelector('[data-testid="cs-row"]') || document.querySelector('[data-testid="cs-skipped-row"]')))
 }
 async function goInbox(page, tab = 'ready') {
   await page.goto(`${APP}/admin/cs?tab=${tab}`)
@@ -266,10 +266,11 @@ async function flow(browser, cookies, viewport, phone) {
   })
   await layoutChecks(page, S, 'inbox (empty)')
   await check(S, 'inbox: every tab opens', async () => {
-    for (const t of ['ready', 'person', 'waiting', 'done', 'notcs']) {
+    for (const t of ['ready', 'person', 'waiting', 'done', 'notcs', 'skipped']) {
       await press(page, S, `cs-tab-${t}`, `tab ${t}`)
       await page.waitForURL(new RegExp(`tab=${t}`))
       await page.waitForLoadState('networkidle')
+      await tid(page, 'cs-empty').waitFor({ timeout: 10_000 }).catch(() => {})
       ok(await tid(page, 'cs-empty').isVisible(), `${t} not empty`)
     }
   })
@@ -322,7 +323,11 @@ async function flow(browser, cookies, viewport, phone) {
   await deliver('t-hold', '[holding] One pair missing', 'Hi, my parcel came with only 2 of the 3 pairs. [holding]')
   await deliver('t-block', '[blocked] Did my payment go through', 'Did my payment go through? [blocked]')
   await deliver('t-block2', '[blocked] Payment question again', 'Payment again? [blocked]')
-  await deliver('t-shop', 'Order #9999 placed', 'You have a new order', 'Shopify <mailer@shopify.com>')
+  // The gate: a shop notification the AI calls not CS, a no-reply sender, and a thread we already answered.
+  await deliver('t-shop', '[notcs] Order #9999 placed', 'You have a new order', 'Shopify <mailer@shopify.com>')
+  await deliver('t-noreply', 'Your weekly report', 'Numbers for the week', 'Reports <noreply@tools.example.test>')
+  await deliver('t-replied', 'Do you ship to Sabah?', 'Hi, do you ship to Sabah?', 'Sam <sam@example.test>', { minutesAgo: 30 })
+  await deliver('t-replied', 'Re: Do you ship to Sabah?', 'Yes, we ship to Sabah!', `Xocks <${MAILBOX}>`, { minutesAgo: 20, labels: ['SENT'] })
   await deliver('t-err1', '[aierror] Socks question', 'A question [aierror]')
   await deliver('t-err2', '[aierror] Another socks question', 'Another question [aierror]')
   await deliver('t-err3', '[aierror] Third socks question', 'Third question [aierror]')
@@ -374,11 +379,14 @@ async function flow(browser, cookies, viewport, phone) {
 
   // ── 3. Inbox in Testing mode ─────────────────────────────────────────────────────────────
   await ctl('set', { aiDown: true })
-  await check(S, 'inbox: Check now reads the 14 emails (first run backfills)', async () => {
+  await check(S, 'inbox: Check now reads the 17 emails (first run backfills); the gate imports 13 and skips 4', async () => {
     await page.goto(`${APP}/admin/cs`); await inboxReady(page)
     const r = await checkNow(page, S)
     ok(r.status === 200, `HTTP ${r.status}`)
-    ok(/14 email\(s\) read/.test(r.text), r.text)
+    ok(/17 email\(s\) read/.test(r.text), r.text)
+    const sk = await rest('cs_skipped?select=gmail_thread_id,reason,subject&order=gmail_thread_id')
+    ok(sk.map((x) => `${x.gmail_thread_id}:${x.reason}`).join() === 't-noreply:sender,t-replied:already_replied,t-replied:sender,t-shop:not_cs', JSON.stringify(sk.map((x) => [x.gmail_thread_id, x.reason])))
+    ok(!(await rest('cs_conversations?select=id&gmail_thread_id=in.(t-shop,t-noreply,t-replied)')).length, 'a skipped thread was stored')
     ok(await rest('settings?select=key&key=eq.cs_gmail_history_id').then(() => true), '')
     const hist = await rest('hr_secrets?select=key&key=eq.cs_gmail_history_id')
     ok(hist.length === 1, 'history id not saved')
@@ -386,12 +394,13 @@ async function flow(browser, cookies, viewport, phone) {
   })
   await check(S, 'inbox: tabs sort every email (ready / needs person / not CS) with badges', async () => {
     // The inbox reloads after Check now: wait for the new counts.
-    await page.waitForFunction(() => [...document.querySelectorAll('[role="tab"]')].some((t) => /Not CS\s*\(1\)/.test(t.textContent ?? '')))
+    await page.waitForFunction(() => [...document.querySelectorAll('[role="tab"]')].some((t) => /Skipped\s*\(4\)/.test(t.textContent ?? '')))
     const counts = await page.locator('[role="tab"]').allTextContents()
     const n = (label) => Number(counts.find((c) => c.startsWith(label))?.match(/\((\d+)\)/)?.[1])
     ok(n('Ready to approve') === 6, `ready ${counts}`)
     ok(n('Needs person') === 7, `person ${counts}`)
-    ok(n('Not CS') === 1, `notcs ${counts}`)
+    ok(n('Not CS') === 0, `notcs ${counts}`)
+    ok(n('Skipped') === 4, `skipped ${counts}`)
     await press(page, S, 'cs-tab-person', 'tab person')
     await page.waitForLoadState('networkidle')
     const rows = page.locator('[data-testid="cs-row"]')
@@ -404,7 +413,7 @@ async function flow(browser, cookies, viewport, phone) {
     const st = await mockState()
     ok(st.threadLabels['t-sizes']?.join() === 'XCMS/Draft ready', `t-sizes ${st.threadLabels['t-sizes']}`)
     ok(st.threadLabels['t-hold']?.join() === 'XCMS/Needs person', `t-hold ${st.threadLabels['t-hold']}`)
-    ok(st.threadLabels['t-shop']?.join() === 'XCMS/Not CS', `t-shop ${st.threadLabels['t-shop']}`)
+    ok(!st.threadLabels['t-shop']?.length && !st.threadLabels['t-replied']?.length, `skipped mail is not labelled: ${st.threadLabels['t-shop']}`)
     ok(!st.systemLabelTouched.length, st.systemLabelTouched.join())
   })
   await check(S, 'inbox: search finds a conversation', async () => {
@@ -418,6 +427,34 @@ async function flow(browser, cookies, viewport, phone) {
     await page.waitForLoadState('networkidle')
   })
   await layoutChecks(page, S, 'inbox (full)')
+  await check(S, 'Skipped tab: date, sender, subject, reason and AI note; no email text', async () => {
+    await press(page, S, 'cs-tab-skipped', 'tab skipped')
+    await page.waitForURL(/tab=skipped/)
+    const rows = page.locator('[data-testid="cs-skipped-row"]')
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="cs-skipped-row"]').length === 4)
+    const shop = rows.filter({ hasText: 'Order #9999 placed' })
+    ok(/Not CS/.test(await shop.getByTestId('cs-skipped-reason').textContent()), 'reason')
+    ok(/Supplier pitch/.test(await shop.textContent()), 'AI note')
+    ok(/mailer@shopify\.com/.test(await shop.textContent()), 'sender')
+    const sabah = rows.filter({ hasText: 'Do you ship to Sabah?' })
+    ok(await sabah.count() === 2, `${await sabah.count()} Sabah rows`)
+    ok(/Already replied/.test(await sabah.filter({ hasNotText: 'Re:' }).getByTestId('cs-skipped-reason').textContent()), 'customer email: already replied')
+    ok(/Sender/.test(await sabah.filter({ hasText: 'Re:' }).getByTestId('cs-skipped-reason').textContent()), 'our reply: sender')
+    const all = (await rows.allTextContents()).join(' ')
+    ok(!/You have a new order|Numbers for the week|do you ship to Sabah\?/.test(all.replace('Do you ship to Sabah?', '')), 'email text shown')
+    await tid(page, 'cs-search').fill('weekly')
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="cs-skipped-row"]').length === 1)
+    await tid(page, 'cs-search').fill('')
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="cs-skipped-row"]').length === 4)
+  })
+  await layoutChecks(page, S, 'inbox (skipped tab)')
+  await check(S, 'settings: today\'s counts "Imported 13 · Skipped 4 (sender 2 / already replied 1 / not CS 1)"', async () => {
+    await page.goto(`${APP}/admin/cs/settings`); await tid(page, 'cs-gmail').waitFor()
+    const t = await tid(page, 'cs-today-counts').textContent()
+    ok(/Imported 13 · Skipped 4 \(sender 2 \/ already replied 1 \/ not CS 1\)/.test(t), t)
+    await page.goto(`${APP}/admin/cs`); await inboxReady(page)
+    return t
+  })
 
   // ready → edit → approve → (person sends in Gmail) → replied → done
   await check(S, 'testing: ready → edit → Save and check → Approve → Gmail draft in the thread', async () => {
@@ -602,8 +639,34 @@ async function flow(browser, cookies, viewport, phone) {
     await page.goBack()
     await tid(page, 'cs-status').waitFor()
   })
-  await check(S, 'not CS → Move back to CS (drafted) → Not CS again', async () => {
-    await openFromInbox(page, S, 'notcs', 'Order #9999 placed')
+  await check(S, 'Skipped → Import anyway: the thread moves into the inbox, the row goes, who did it is logged', async () => {
+    await goInbox(page, 'skipped')
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="cs-skipped-row"]').length === 4)
+    const row = page.locator('[data-testid="cs-skipped-row"]').filter({ hasText: 'Order #9999 placed' })
+    await row.getByTestId('cs-import-anyway').click()
+    clicks.push(`${S} · Import anyway`)
+    await toast(page, /Imported into the inbox/)
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="cs-skipped-row"]').length === 3)
+    const c = await conv('t-shop')
+    ok(c && c.status !== 'not_cs', `status ${c?.status}`)
+    ok(!(await rest('cs_skipped?select=id&gmail_thread_id=eq.t-shop')).length, 'cs_skipped row left')
+    const ev = await rest(`cs_events?select=kind,actor&conversation_id=eq.${c.id}&kind=eq.imported_anyway`)
+    ok(ev.length === 1 && ev[0].actor && ev[0].actor !== 'system', JSON.stringify(ev))
+    const msgs = await rest(`cs_messages?select=body_text&conversation_id=eq.${c.id}`)
+    ok(msgs.length === 1 && /new order/.test(msgs[0].body_text), 'message stored')
+    return c.status
+  })
+  await check(S, 'Import anyway twice → "Already imported" (no second conversation)', async () => {
+    const r = await api(cookies.admin, '/api/cs/skipped/import', { method: 'POST', body: JSON.stringify({ id: '00000000-0000-0000-0000-000000000000' }) })
+    ok(r.status === 404, `HTTP ${r.status}`)
+    ok((await rest('cs_conversations?select=id&gmail_thread_id=eq.t-shop')).length === 1, 'doubled')
+  })
+  await check(S, 'imported → Not CS → Move back to CS (drafted) → Not CS again', async () => {
+    const c = await conv('t-shop')
+    await page.goto(`${APP}/admin/cs/${c.id}`)
+    await tid(page, 'cs-status').waitFor()
+    await press(page, S, 'cs-not-cs', 'Not CS', /Not CS/)
+    await page.waitForFunction(() => document.querySelector('[data-testid="cs-status"]')?.textContent?.trim() === 'Not CS')
     ok(/Move back/.test(await tid(page, 'cs-next').textContent()), 'next step')
     await press(page, S, 'cs-back-to-cs', 'Move back to CS', /Moved back/)
     await page.waitForFunction(() => document.querySelector('[data-testid="cs-status"]')?.textContent?.trim() !== 'Not CS')
@@ -781,10 +844,15 @@ async function accessChecks(cookies) {
     const r = await api(null, '/admin/cs')
     ok(r.status >= 300 && r.status < 400 && /\/login/.test(r.location ?? ''), `${r.status} ${r.location}`)
   })
-  for (const p of ['/api/cs/conversations?tab=ready', '/api/cs/settings', '/api/cs/sops']) {
+  for (const p of ['/api/cs/conversations?tab=ready', '/api/cs/settings', '/api/cs/sops', '/api/cs/skipped']) {
     await check(S, `signed-out: ${p} is 401`, async () => { const r = await api(null, p); ok(r.status === 401, String(r.status)) })
     await check(S, `store owner: ${p} is 403`, async () => { const r = await api(cookies.store, p); ok(r.status === 403, String(r.status)) })
   }
+  await check(S, 'Import anyway: signed-out 401, store owner 403', async () => {
+    const init = { method: 'POST', body: JSON.stringify({ id: '00000000-0000-0000-0000-000000000000' }) }
+    ok((await api(null, '/api/cs/skipped/import', init)).status === 401, 'signed-out')
+    ok((await api(cookies.store, '/api/cs/skipped/import', init)).status === 403, 'store owner')
+  })
   await check(S, 'store owner: /admin/cs redirects away', async () => {
     const r = await api(cookies.store, '/admin/cs')
     ok(r.status >= 300 && r.status < 400 && !/\/admin\/cs/.test(r.location ?? ''), `${r.status} ${r.location}`)
@@ -796,7 +864,7 @@ async function accessChecks(cookies) {
   await check(S, 'ops manager: inbox API is 200', async () => { const r = await api(cookies.ops, '/api/cs/conversations?tab=ready'); ok(r.status === 200, String(r.status)) })
   await check(S, 'cron poll without a token is 401', async () => { const r = await api(null, '/api/cron/cs-poll'); ok(r.status === 401, String(r.status)) })
   await check(S, 'anon key reads nothing from the CS tables', async () => {
-    for (const t of ['cs_conversations', 'cs_messages', 'cs_drafts', 'cs_sops', 'cs_events']) {
+    for (const t of ['cs_conversations', 'cs_messages', 'cs_drafts', 'cs_sops', 'cs_events', 'cs_skipped']) {
       const res = await fetch(`${SUPA}/rest/v1/${t}?select=*`, { headers: { apikey: ANON, Authorization: `Bearer ${ANON}` } })
       const body = await res.json().catch(() => null)
       ok(!res.ok || (Array.isArray(body) && body.length === 0), `${t}: ${res.status} ${Array.isArray(body) ? body.length : ''}`)

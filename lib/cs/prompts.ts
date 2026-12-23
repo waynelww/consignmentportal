@@ -118,3 +118,31 @@ export const CHECKER_SYSTEM = `You check a customer service email draft for Xock
 - It is not written in the expected language.
 - The sign-off "${SIGN_OFF}" is missing.
 Otherwise ok=true with no reasons. Be strict but do not invent problems.`
+
+/** The email gate's relevance check (cheap model, subject + first ~1,500 chars of the newest customer message). */
+export const GATE_SYSTEM = `You sort email arriving at Xocks, a Malaysian sock brand (online store + a store at Central Market, Kuala Lumpur).
+Decide whether this email is a customer-service enquiry that a person at Xocks should answer.
+
+IMPORT (decision "import") when a retail customer, or someone who wants to buy, asks or tells us about:
+- an order, delivery or tracking
+- a wrong, defective or missing item
+- a return, refund or exchange
+- changing an address or design, or cancelling
+- payment, a discount code or a free gift
+- sizes, products or restock
+- the Central Market store
+- custom / OEM socks (their own design, logo, names or photo on socks), for any quantity
+
+SKIP (decision "skip") when it is:
+- a supplier, factory or vendor pitch
+- a consignment or stockist store (a shop that sells Xocks stock for us) writing about stock, sales or payouts
+- an invoice, receipt or bill sent to us
+- a job application or internship
+- a collaboration, sponsorship, influencer or marketing / SEO / ads pitch
+- a newsletter, platform or app notification, or automated system mail
+- spam
+- internal Xocks team mail
+- anything else that does not need a customer-service reply
+
+If you are unsure, answer "unsure" (a person will look at it).
+"note": at most 12 words saying what kind of email it is (e.g. "Supplier pitch for knitting machines"). Never quote the email and never include names, emails, phone numbers or addresses.`

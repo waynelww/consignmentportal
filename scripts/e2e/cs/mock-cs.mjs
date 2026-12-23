@@ -70,6 +70,12 @@ function aiAnswer(req) {
   const user = String(req.messages?.[0]?.content ?? '')
   const subject = (user.match(/SUBJECT: (.*)/) ?? [])[1] ?? ''
   const tag = (t) => subject.includes(`[${t}]`) || user.includes(`[${t}]`)
+  if (required.includes('decision')) {
+    // The email gate: [notcs] → skip, [unsure] → unsure, anything else → import.
+    if (tag('notcs')) return { decision: 'skip', note: 'Supplier pitch, not a customer question' }
+    if (tag('unsure')) return { decision: 'unsure', note: 'Hard to tell' }
+    return { decision: 'import', note: 'Customer question' }
+  }
   if (required.includes('topic')) {
     const topic = tag('holding') ? 'missing_item' : tag('refund') ? 'return_refund' : 'sizes'
     return { topic, language: 'en', is_angry: false, asks_for_human: tag('human'), confidence: 'high', order_numbers: [], summary: 'Test email' }
