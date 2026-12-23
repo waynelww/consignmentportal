@@ -1365,6 +1365,12 @@ XCMS reads the customer service mailbox (`CS_MAILBOX` in `lib/cs/types.ts`), sor
   - emails the escalation list. The subject has no addresses or phones.
 
   Overdue conversations get a badge and an alert, and a list in the daily digest (`lib/orders/reports.ts`).
+  - **Overdue rule** (`lib/cs/escalate.ts`; fixed 23 Dec 2026 after 7 needs_person conversations with a future `promised_update_at` re-alerted every 5 min: 65 `overdue` events and 130 notifications in 40 min).
+    - **While `promised_update_at` is in the future, a conversation is not overdue.** It gets no alert and no inbox badge (`overdueReason`, also used by the inbox, the conversation page and the digest).
+    - Otherwise it is overdue once a past promise has had no reply since, or the customer has had no reply within `cs_first_reply_hours` working hours.
+    - **One alert per episode.** The episode starts at the latest of `last_customer_at` and a `promised_update_at` that is already past (`overdueEpisodeStart`), never a future time. No alert is sent if `overdue_alerted_at` ≥ the episode start.
+    - **Guard:** never more than one alert per conversation in 4 h (`OVERDUE_MIN_GAP_HOURS`), whatever the data says.
+    - Times are compared as times, not strings.
 - **Gmail disconnected** (`invalid_grant`) triggers four things:
   - the status becomes "Disconnected — reconnect";
   - **one** admin alert is raised;

@@ -20,7 +20,7 @@ import { fmtAddress, missingParts, myState } from '../lib/cs/address'
 import { csSettingsFromRows, BANK_PLACEHOLDER } from '../lib/cs/settings'
 import { topicStats } from '../lib/cs/stats'
 import { addWorkingHours, nextBatches } from '../lib/cs/time'
-import { overdueReason } from '../lib/cs/escalate'
+import { overdueReason, overdueEpisodeStart, promiseInFuture } from '../lib/cs/escalate'
 import { GmailError, GmailRateLimited, httpGmail, isGmailRateLimit, signState, verifyState, type GmailApi } from '../lib/cs/gmail'
 import { sendFailureKind, sendReply } from '../lib/cs/core'
 import { CS_MAILBOX, SIGN_OFF, type CsConversation, type CsMessage } from '../lib/cs/types'
@@ -555,6 +555,21 @@ test('escalate: overdue when the promised update time has passed', () => {
   const r = overdueReason({ status: 'needs_person', promised_update_at: '2026-12-22T01:00:00Z', last_customer_at: '2026-12-22T00:00:00Z', last_reply_at: null }, NOW, { firstReplyHours: 4 })
   assert.ok(r)
   assert.equal(overdueReason({ status: 'done', promised_update_at: '2026-12-22T01:00:00Z', last_customer_at: null, last_reply_at: null }, NOW, { firstReplyHours: 4 }), null)
+})
+test('escalate: a promised update time in the future → not overdue, even past the first-reply window', () => {
+  const c = { status: 'needs_person' as const, promised_update_at: '2026-12-22T05:00:00Z', last_customer_at: '2026-12-21T01:00:00Z', last_reply_at: null }
+  assert.equal(promiseInFuture(c, NOW), true)
+  assert.equal(overdueReason(c, NOW, { firstReplyHours: 4 }), null)
+  // Once the promise has passed it is overdue again.
+  assert.match(overdueReason(c, new Date('2026-12-22T05:01:00Z'), { firstReplyHours: 4 })!, /Promised an update/)
+})
+test('escalate: overdue episode starts at the latest of last customer message and a PAST promise, never a future one', () => {
+  const c = { promised_update_at: '2026-12-22T05:00:00Z', last_customer_at: '2026-12-22T01:00:00Z' }
+  assert.equal(overdueEpisodeStart(c, NOW), Date.parse('2026-12-22T01:00:00Z'))
+  assert.equal(overdueEpisodeStart(c, new Date('2026-12-22T06:00:00Z')), Date.parse('2026-12-22T05:00:00Z'))
+  assert.equal(overdueEpisodeStart({ promised_update_at: '2026-12-22T05:00:00Z', last_customer_at: null }, NOW), null)
+  // Different timestamp formats compare as times, not strings.
+  assert.equal(overdueEpisodeStart({ promised_update_at: '2026-12-22T01:30:00+00:00', last_customer_at: '2026-12-22T01:00:00.000Z' }, NOW), Date.parse('2026-12-22T01:30:00Z'))
 })
 test('stats: ready for auto = ≥20 decided, ≥95% unchanged, 0 blocked in 7 days', () => {
   const row = (status: string, edited = false, ok = true, daysAgo = 1) => ({ topic: 'where_is_my_order', kind: 'reply', status, edited, checker_ok: ok, created_at: new Date(NOW.getTime() - daysAgo * 86400_000).toISOString() })
