@@ -23,7 +23,14 @@ export interface CheckContext {
   trackingNo: string | null
   settings: Pick<CsSettings, 'bank' | 'companyPhones'>
   now: Date
+  /** The order was found by NAME (not email): no address / phone / email / payment details, and the "not your order" line. */
+  nameOnly?: boolean
 }
+
+/** The "if this isn't your order, just send me your order number" line (EN / BM / ZH). */
+export const NOT_YOURS_RE = /isn['’]t your order|is not your order|not your order|bukan pesanan anda|bukan order anda|不是您的订单|不是你的订单/i
+const ADDRESS_WORDS = /\b(jalan|jln|lorong|lrg|taman|tmn|persiaran|lebuh|lebuhraya|kampung|kg|apartment|apartmen|kondominium|condo|blok|block|unit no|postcode|poskod)\b|地址/i
+const PAYMENT_WORDS = /\b(card ending|credit card|debit card|payment method|kaedah pembayaran|paid (?:with|via|by|using)|bayar (?:guna|melalui|dengan)|fpx|online banking|visa|mastercard|amex|touch ?'?n ?go|tng|grabpay|shopeepay|atome|paypal)\b|付款方式|信用卡|借记卡/i
 
 const MONTHS_EN = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
 const MONTHS_MS = ['jan', 'feb', 'mac', 'apr', 'mei', 'jun', 'jul', 'ogos', 'sep', 'okt', 'nov', 'dis']
@@ -207,6 +214,17 @@ export function codeCheck(c: CheckContext): string[] {
   }
   if (/akaun|account no|account number|账号|户口/i.test(main) && /\d{6,}/.test(main.replace(/[\s-]/g, '')) && !main.replace(/[\s-]/g, '').includes(digits(c.settings.bank.accountNo))) {
     reasons.push('Bank account number doesn\'t match Settings')
+  }
+
+  // Found by name only: what the reply may not say, and the line it must say.
+  if (c.nameOnly) {
+    if (!NOT_YOURS_RE.test(main)) reasons.push('Order found by name: the reply must say "if this isn\'t your order, just send me your order number"')
+    const addr = main.match(ADDRESS_WORDS)
+    const orderDigits = (c.orderName ?? '').replace(/\D/g, '')
+    const postcode = [...main.matchAll(/(?<![#\d])\b(\d{5})\b(?!\d)/g)].find((m) => m[1] !== orderDigits)
+    if (addr || postcode) reasons.push('Order found by name: the reply must not give the address')
+    const pay = main.match(PAYMENT_WORDS)
+    if (pay) reasons.push(`Order found by name: the reply must not give payment details (${pay[0]})`)
   }
 
   // Language.

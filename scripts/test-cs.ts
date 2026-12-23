@@ -8,7 +8,8 @@ import type { AddressInfo } from 'node:net'
 import { anthropicAi, AiError } from '../lib/cs/ai'
 import { codeCheck, datesIn, detectLanguage, runChecker, timesIn, type CheckContext } from '../lib/cs/checker'
 import { notCsReason, senderKind } from '../lib/cs/filter'
-import { orderNumbersIn } from '../lib/cs/link'
+import { linkOrder, looksLikeNonPerson, namesMatch, normaliseName, orderNumbersIn, searchNames, type NamedOrder } from '../lib/cs/link'
+import { ensureNotYoursLine, NOT_YOURS_LINE } from '../lib/cs/process'
 import { buildReplyRaw, decodeRaw, parseGmailMessage, type GmailMessage, replySubject, stripQuoted, b64urlEncode } from '../lib/cs/mime'
 import { draftPrompt } from '../lib/cs/prompts'
 import { fmtAddress, missingParts, myState } from '../lib/cs/address'
@@ -312,6 +313,88 @@ test('link: order numbers from text (hash first, bare 2xxxx)', () => {
   assert.deepEqual(orderNumbersIn('Order #28123 and # 28124'), { hashed: ['#28123', '#28124'], bare: [] })
   assert.deepEqual(orderNumbersIn('my order 28123 pls, call 0123456789'), { hashed: [], bare: ['#28123'] })
   assert.deepEqual(orderNumbersIn('#28123 also 28123'), { hashed: ['#28123'], bare: [] })
+})
+
+// ---------- order by NAME ----------
+test('name: normaliser (lowercase, titles off, punctuation ignored, bin/binti/a/l kept)', () => {
+  assert.equal(normaliseName('  Mr. Lim  Wei-Jie '), 'lim wei jie')
+  assert.equal(normaliseName('Puan Nur Aina binti Rahman'), 'nur aina binti rahman')
+  assert.equal(normaliseName('Dato Dr. Rajesh a/l Kumar'), 'rajesh al kumar')
+  assert.equal(normaliseName('Ms. Siti, Aminah!'), 'siti aminah')
+  assert.equal(normaliseName('ENCIK  Ahmad   bin Ali'), 'ahmad bin ali')
+  assert.equal(normaliseName('Tan Mei Ling'), 'tan mei ling', 'Tan is a surname, not a title')
+  assert.equal(normaliseName(null), '')
+})
+test('name: matcher — every word of the shorter name in the other, both 2+ words', () => {
+  assert.equal(namesMatch('Aina Rahman', 'Nur Aina binti Rahman'), true)
+  assert.equal(namesMatch('Nur Aina binti Rahman', 'aina rahman'), true, 'either way round')
+  assert.equal(namesMatch('Mr Lim Wei Jie', 'Lim Wei Jie'), true)
+  assert.equal(namesMatch('Lim Wei-Jie', 'LIM WEI JIE'), true)
+  assert.equal(namesMatch('Aina', 'Nur Aina binti Rahman'), false, 'a single word never links')
+  assert.equal(namesMatch('Aina Rahman', 'Aina'), false)
+  assert.equal(namesMatch('Mr Aina', 'Aina Rahman'), false, 'one word once the title is off')
+  assert.equal(namesMatch('Aina Rahman', 'Aina Ramli'), false)
+  assert.equal(namesMatch('Lim Wei Jie', 'Lim Wei Ming'), false)
+  assert.equal(namesMatch('', 'Lim Wei Jie'), false)
+})
+test('name: company-looking From names are ignored; the written full name comes first', () => {
+  for (const n of ['Admin Xyz', 'Info Kedai', 'Aina Shop', 'ABC Trading Sdn Bhd', 'Lim 88', 'Sales Team', 'Ahmad Enterprise']) assert.equal(looksLikeNonPerson(n), true, n)
+  for (const n of ['Aina Rahman', 'Lim Wei Jie', 'Nur Aina binti Rahman']) assert.equal(looksLikeNonPerson(n), false, n)
+  assert.deepEqual(searchNames('Aina Rahman', 'Lim Wei Jie'), ['aina rahman', 'lim wei jie'])
+  assert.deepEqual(searchNames(null, 'ABC Trading Sdn Bhd'), [])
+  assert.deepEqual(searchNames(null, 'Info Xocks Fan'), [])
+  assert.deepEqual(searchNames('Aina', 'Mr Lim Wei Jie'), ['lim wei jie'], 'a one-word written name is skipped')
+  assert.deepEqual(searchNames('Aina Rahman', 'aina rahman'), ['aina rahman'], 'no duplicates')
+})
+
+// A db whose order_tracking has nothing (the Shopify fallback decides).
+const emptyDb = (() => {
+  const chain: Record<string, unknown> = {}
+  const p = new Proxy(chain, { get: (_t, k) => (k === 'then' ? (r: (v: unknown) => void) => r({ data: [] }) : () => p) })
+  return { from: () => p } as never
+})()
+const shop = (orders: NamedOrder[], seen: string[] = []) => async (first: string, last: string) => { seen.push(`${first} ${last}`); return orders }
+const daysAgo = (d: number) => new Date(NOW.getTime() - d * 86_400_000).toISOString()
+test('name link (Shopify fallback): one match → linked how "name"; two → picker; older than 90 days ignored', async () => {
+  const seen: string[] = []
+  const one = await linkOrder(emptyDb, { text: 'where is my parcel?', email: 'new@example.test', names: ['aina rahman'], now: NOW },
+    { byName: shop([{ name: '#28123', customerName: 'Nur Aina binti Rahman', at: daysAgo(3) }, { name: '#27001', customerName: 'Aina Ramli', at: daysAgo(4) }], seen) })
+  assert.deepEqual(one, { orderName: '#28123', orderTrackingId: null, candidates: [], how: 'name', source: 'name' })
+  assert.deepEqual(seen, ['aina rahman'], 'customers searched by first and last name')
+  const two = await linkOrder(emptyDb, { text: 'hi', email: 'new@example.test', names: ['lim wei jie'], now: NOW },
+    { byName: shop([{ name: '#28001', customerName: 'Lim Wei Jie', at: daysAgo(10) }, { name: '#28100', customerName: 'Lim Wei Jie', at: daysAgo(2) }]) })
+  assert.deepEqual(two, { orderName: null, orderTrackingId: null, candidates: ['#28100', '#28001'], how: 'picker', source: 'name' }, 'newest first')
+  const old = await linkOrder(emptyDb, { text: 'hi', email: 'new@example.test', names: ['lim wei jie'], now: NOW },
+    { byName: shop([{ name: '#25001', customerName: 'Lim Wei Jie', at: daysAgo(91) }]) })
+  assert.equal(old.how, 'none')
+  const single = await linkOrder(emptyDb, { text: 'hi', email: 'new@example.test', names: searchNames('Aina', 'Aina'), now: NOW },
+    { byName: shop([{ name: '#28123', customerName: 'Aina Rahman', at: daysAgo(3) }]) })
+  assert.equal(single.how, 'none', 'a single-word name never links')
+  const company = await linkOrder(emptyDb, { text: 'hi', email: 'shop@example.test', names: searchNames(null, 'Aina Rahman Sdn Bhd'), now: NOW },
+    { byName: shop([{ name: '#28123', customerName: 'Aina Rahman', at: daysAgo(3) }]) })
+  assert.equal(company.how, 'none', 'a company-looking From name is not searched')
+  const down = await linkOrder(emptyDb, { text: 'hi', email: 'new@example.test', names: ['aina rahman'], now: NOW }, { byName: async () => { throw new Error('Shopify 503') } })
+  assert.equal(down.how, 'none', 'Shopify errors fall through to "ask for the number"')
+  const named = await linkOrder(emptyDb, { text: 'about #28555', email: 'new@example.test', names: ['aina rahman'], now: NOW }, { byName: shop([{ name: '#28123', customerName: 'Aina Rahman', at: daysAgo(3) }]) })
+  assert.equal(named.how, 'named', 'an order number still wins')
+})
+test('name-only reply: checker needs the "not your order" line; blocks address, order phone/email, payment', () => {
+  const BODY = `Hi Aina! I found order #28123 placed on 20 Dec under Aina Rahman 😊 It goes out with the 2pm batch today, 22 Dec.\n\n${NOT_YOURS_LINE.en}\n\n${END}`
+  const c = (body: string) => codeCheck(ctx(body, { nameOnly: true, customerPhone: null, customerEmail: 'new@example.test', allowedText: '20 Dec' }))
+  assert.deepEqual(c(BODY), [])
+  assert.ok(c(BODY.replace(NOT_YOURS_LINE.en, '')).some((r) => /not your order|isn't your order/.test(r)))
+  assert.ok(c(BODY.replace('😊', '😊 It goes to 12 Jalan Baru 3, 47300 Petaling Jaya.')).some((r) => /address/.test(r)))
+  assert.ok(c(BODY.replace('😊', '😊 Paid with your card ending 4242.')).some((r) => /payment/.test(r)))
+  assert.ok(c(BODY.replace('😊', '😊 We will call 012-345 6789.')).some((r) => /phone/.test(r)), "the order's phone is not the sender's")
+  assert.ok(c(BODY.replace('😊', '😊 We emailed aina.rahman@example.test.')).some((r) => /email/.test(r)))
+  assert.deepEqual(codeCheck(ctx(BODY.replace(NOT_YOURS_LINE.en, ''), { allowedText: '20 Dec' })), [], 'the extra rules apply only to a name-only reply')
+  // The line is put in (once) just above the sign-off, in the customer's language.
+  const fixed = ensureNotYoursLine(BODY.replace(`${NOT_YOURS_LINE.en}\n\n`, ''), 'en')
+  assert.ok(fixed.includes(`${NOT_YOURS_LINE.en}\n\n${SIGN_OFF}`))
+  assert.equal(ensureNotYoursLine(fixed, 'en'), fixed)
+  assert.ok(ensureNotYoursLine(GOOD_MS, 'ms').includes(NOT_YOURS_LINE.ms))
+  assert.deepEqual(codeCheck(ctx(ensureNotYoursLine(GOOD_MS, 'ms'), { language: 'ms', nameOnly: true })), [])
+  assert.deepEqual(codeCheck(ctx(ensureNotYoursLine(GOOD_ZH, 'zh'), { language: 'zh', nameOnly: true })), [])
 })
 
 // ---------- MIME ----------

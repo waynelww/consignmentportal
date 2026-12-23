@@ -7,7 +7,7 @@ import { httpAddressDeps } from './address'
 import { anthropicAi } from './ai'
 import type { CsDeps } from './core'
 import { gmailStatus, httpGmail } from './gmail'
-import { shopifyOrdersByEmail } from './link'
+import { shopifyOrdersByEmail, shopifyOrdersByName } from './link'
 import { loadCsSettings } from './settings'
 
 export async function realDeps(db: SupabaseClient, now = new Date()): Promise<CsDeps> {
@@ -20,6 +20,7 @@ export async function realDeps(db: SupabaseClient, now = new Date()): Promise<Cs
     settings,
     targets,
     shopifyByEmail: shopifyConfigured() ? shopifyOrdersByEmail : null,
+    shopifyByName: shopifyConfigured() ? shopifyOrdersByName : null,
     address: shopifyConfigured() ? httpAddressDeps(db) : null,
     sendEmail: sendTeamEmail,
   }
