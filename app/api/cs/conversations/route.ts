@@ -28,6 +28,7 @@ export async function GET(request: Request) {
     })),
     gmailStatus(auth.db),
   ])
+  const { count: skipped } = await auth.db.from('cs_skipped').select('id', { count: 'exact', head: true })
   if (error) return json({ error: error.message }, 500)
   const convs = (data ?? []) as CsConversation[]
   const ids = convs.map((c) => c.id)
@@ -50,7 +51,7 @@ export async function GET(request: Request) {
     }
   })
   return json({
-    rows, counts: Object.fromEntries(counts),
+    rows, counts: { ...Object.fromEntries(counts), skipped: skipped ?? 0 },
     banner: {
       noEscalationEmails: settings.escalationEmails.length === 0,
       gmail: gmail.status, gmailMissingEnv: gmail.missingEnv, lastPollAt: gmail.lastPollAt, backfillLeft: gmail.backfillLeft,

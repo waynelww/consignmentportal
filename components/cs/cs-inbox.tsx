@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { toast } from 'sonner'
-import { BookOpen, Loader2, RefreshCw, Search, Settings } from 'lucide-react'
+import { BookOpen, Download, Loader2, RefreshCw, Search, Settings } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { fmtDayTime } from '@/lib/orders/time'
 import { CS_TABS, type CsTab } from '@/lib/cs/types'
@@ -15,32 +15,57 @@ interface Row {
   id: string; customer: string; email: string | null; subject: string | null; order: string | null; topic: string | null
   language: string; status: string; needsReason: string | null; notCsReason: string | null; since: string; badges: string[]; overdue: string | null
 }
-interface Data { rows: Row[]; counts: Record<CsTab, number>; banner: Banner }
+interface Data { rows: Row[]; counts: Record<CsTab, number> & { skipped?: number }; banner: Banner }
+interface SkippedRow {
+  id: string; from_email: string | null; from_name: string | null; subject: string | null; received_at: string | null
+  reason: 'sender' | 'already_replied' | 'not_cs'; ai_note: string | null; created_at: string
+}
+/** The inbox tabs plus "Skipped": emails the gate did not import (Import anyway moves one in). */
+type View = CsTab | 'skipped'
+const REASON: Record<SkippedRow['reason'], string> = { sender: 'Sender', already_replied: 'Already replied', not_cs: 'Not CS' }
 
 export function CsInbox() {
-  const [tab, setTab] = useState<CsTab>('ready')
+  const [tab, setTab] = useState<View>('ready')
   const [q, setQ] = useState('')
   const [data, setData] = useState<Data | null>(null)
+  const [skipped, setSkipped] = useState<SkippedRow[] | null>(null)
+  const [importing, setImporting] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [checking, setChecking] = useState(false)
 
-  const load = useCallback(async (t: CsTab, query: string) => {
+  const load = useCallback(async (t: View, query: string) => {
     setLoading(true)
-    const r = await api<Data>(`/api/cs/conversations?tab=${t}&q=${encodeURIComponent(query)}`)
+    const [r, sk] = await Promise.all([
+      api<Data>(`/api/cs/conversations?tab=${t === 'skipped' ? 'ready' : t}&q=${encodeURIComponent(query)}`),
+      t === 'skipped' ? api<{ rows: SkippedRow[] }>('/api/cs/skipped') : Promise.resolve(null),
+    ])
     setLoading(false)
     if (!r.ok) { setError(r.data.error ?? 'Could not load'); return }
-    setError(null); setData(r.data)
+    if (sk && !sk.ok) { setError(sk.data.error ?? 'Could not load'); return }
+    setError(null); setData(r.data); setSkipped(sk ? sk.data.rows : null)
   }, [])
 
   useEffect(() => {
-    const t = new URLSearchParams(window.location.search).get('tab') as CsTab | null
-    const start = t && t in CS_TABS ? t : 'ready'
+    const t = new URLSearchParams(window.location.search).get('tab') as View | null
+    const start: View = t && (t in CS_TABS || t === 'skipped') ? t : 'ready'
     setTab(start)
     void load(start, '')
   }, [load])
 
-  const pick = (t: CsTab) => { setTab(t); history.replaceState(null, '', `/admin/cs?tab=${t}`); void load(t, q) }
+  const importAnyway = async (row: SkippedRow) => {
+    setImporting(row.id)
+    const r = await api<{ ok: boolean; conversationId: string }>('/api/cs/skipped/import', { method: 'POST', body: JSON.stringify({ id: row.id }) })
+    setImporting(null)
+    if (!r.ok) { toast.error(r.data.error ?? 'Import failed'); return }
+    toast.success('Imported into the inbox', { action: { label: 'Open', onClick: () => { window.location.href = `/admin/cs/${r.data.conversationId}` } } })
+    void load(tab, q)
+  }
+
+  const needle = q.trim().toLowerCase()
+  const skippedShown = (skipped ?? []).filter((r) => !needle || [r.from_email, r.from_name, r.subject].some((v) => (v ?? '').toLowerCase().includes(needle)))
+
+  const pick = (t: View) => { setTab(t); history.replaceState(null, '', `/admin/cs?tab=${t}`); void load(t, q) }
 
   const checkNow = async () => {
     setChecking(true)
@@ -73,18 +98,45 @@ export function CsInbox() {
             {CS_TABS[t].label}{data ? <span className="ml-1 opacity-80">({data.counts[t] ?? 0})</span> : null}
           </button>
         ))}
+        <button role="tab" aria-selected={tab === 'skipped'} data-testid="cs-tab-skipped" onClick={() => pick('skipped')}
+          className={cn('shrink-0 min-h-10 rounded-lg px-3 text-sm font-medium whitespace-nowrap', tab === 'skipped' ? 'bg-[#0A0A0A] text-[#FFD700]' : 'bg-gray-100 text-gray-500 hover:bg-gray-200')}>
+          Skipped{data?.counts.skipped != null ? <span className="ml-1 opacity-80">({data.counts.skipped})</span> : null}
+        </button>
       </div>
+      {tab === 'skipped' && <p className="text-xs text-gray-500" data-testid="cs-skipped-help">Emails XCMS read but did not import (not customer service, or already answered). Only the sender, subject and reason are kept. Import anyway moves the whole thread into the inbox.</p>}
 
-      <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void load(tab, q) }}>
-        <input data-testid="cs-search" className={input} placeholder="Search subject, email, name or order" value={q} onChange={(e) => setQ(e.target.value)} />
+      <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (tab !== 'skipped') void load(tab, q) }}>
+        <input data-testid="cs-search" className={input} placeholder={tab === 'skipped' ? 'Filter sender or subject' : 'Search subject, email, name or order'} value={q} onChange={(e) => setQ(e.target.value)} />
         <button data-testid="cs-search-go" className={btnLight} type="submit" aria-label="Search"><Search className="h-4 w-4" /></button>
       </form>
 
       {error && <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error} <button className="underline min-h-10" onClick={() => load(tab, q)}>Try again</button></div>}
       {loading && !data ? <div className="flex items-center gap-2 text-sm text-gray-500"><Loader2 className="h-4 w-4 animate-spin" /> Loading…</div> : null}
 
-      {data && !data.rows.length && <p className="rounded-lg border border-dashed p-6 text-center text-sm text-gray-500" data-testid="cs-empty">Nothing here.</p>}
-      <ul className="space-y-2" data-testid="cs-list">
+      {tab === 'skipped' && skipped && !skippedShown.length && <p className="rounded-lg border border-dashed p-6 text-center text-sm text-gray-500" data-testid="cs-empty">Nothing here.</p>}
+      {tab === 'skipped' && skipped && (
+        <ul className="space-y-2" data-testid="cs-skipped-list">
+          {skippedShown.map((r) => (
+            <li key={r.id} data-testid="cs-skipped-row" className="rounded-xl border bg-white p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold truncate max-w-full">{r.from_name || r.from_email || '—'}</span>
+                {r.from_name && r.from_email && <span className="text-xs text-gray-500 truncate max-w-full">{r.from_email}</span>}
+                <span className="ml-auto text-xs text-gray-500">{fmtDayTime(r.received_at ?? r.created_at)}</span>
+              </div>
+              <div className="mt-1 text-sm text-gray-700 break-words">{r.subject || '(no subject)'}</div>
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                <span className="rounded-full bg-gray-100 px-2 py-0.5" data-testid="cs-skipped-reason">{REASON[r.reason] ?? r.reason}</span>
+                {r.ai_note && <span className="text-gray-600 break-words">{r.ai_note}</span>}
+                <button data-testid="cs-import-anyway" className={cn(btnLight, 'ml-auto')} disabled={importing === r.id} onClick={() => importAnyway(r)}>
+                  {importing === r.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} Import anyway
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {tab !== 'skipped' && data && !data.rows.length && <p className="rounded-lg border border-dashed p-6 text-center text-sm text-gray-500" data-testid="cs-empty">Nothing here.</p>}
+      {tab !== 'skipped' && <ul className="space-y-2" data-testid="cs-list">
         {data?.rows.map((r) => (
           <li key={r.id}>
             <Link href={`/admin/cs/${r.id}`} data-testid="cs-row" className="block rounded-xl border bg-white p-3 hover:border-gray-400">
@@ -103,7 +155,7 @@ export function CsInbox() {
             </Link>
           </li>
         ))}
-      </ul>
+      </ul>}
     </div>
   )
 }

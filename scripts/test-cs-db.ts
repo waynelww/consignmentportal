@@ -10,14 +10,15 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { createClient } from '@supabase/supabase-js'
-import type { CsAi, ClassifyResult, DraftResult } from '../lib/cs/ai'
+import type { CsAi, ClassifyResult, DraftResult, RelevanceInput, RelevanceResult } from '../lib/cs/ai'
+import { alertOverdue } from '../lib/cs/escalate'
 import { runAction } from '../lib/cs/actions'
 import { runAddressChange, type AddressDeps, type ShopifyOrderLive } from '../lib/cs/address'
 import { loadConversation, type CsDeps } from '../lib/cs/core'
 import { isNameOnly, NAME_ONLY_REASON, NOT_YOURS_LINE } from '../lib/cs/process'
 import { connectGmail, getBackfill, gmailStatus, GmailError, GmailRateLimited, GmailScopeMissing, GmailWrongAccount, GMAIL_SECRET_KEYS, HistoryExpired, httpGmail, type GmailApi, type GmailHistory } from '../lib/cs/gmail'
 import { b64urlEncode, decodeRaw, type GmailMessage } from '../lib/cs/mime'
-import { BACKFILL_QUERY, MAX_FETCH_PER_RUN, pollInbox, RATE_LIMIT_STOP } from '../lib/cs/poll'
+import { BACKFILL_QUERY, importThread, MAX_FETCH_PER_RUN, pollInbox, RATE_LIMIT_STOP } from '../lib/cs/poll'
 import { csSettingsFromRows } from '../lib/cs/settings'
 import { CS_LABELS, CS_MAILBOX, SIGN_OFF, type CsConversation, type CsSettings, type NewAddress } from '../lib/cs/types'
 import type { FlexshipEditClient } from '../lib/flexship/edit'
@@ -141,10 +142,16 @@ function fakeGmail(prefix = 'm'): FakeGmail {
 }
 
 // ── Fake AI ─────────────────────────────────────────────────────────────────────────────────
-interface FakeAi extends CsAi { cls: Partial<ClassifyResult>; body: string; extra: Partial<DraftResult>; fail: number; prompts: string[] }
+interface FakeAi extends CsAi {
+  cls: Partial<ClassifyResult>; body: string; extra: Partial<DraftResult>; fail: number; prompts: string[]
+  /** The gate's relevance answers (default: job applications and shop notifications are skipped). */
+  rel: (p: RelevanceInput) => RelevanceResult; relCalls: string[]
+}
 function fakeAi(): FakeAi {
   const ai: FakeAi = {
-    cls: {}, body: SIZES_BODY, extra: {}, fail: 0, prompts: [],
+    cls: {}, body: SIZES_BODY, extra: {}, fail: 0, prompts: [], relCalls: [],
+    rel: (p) => (/resume|vacancy|new order/i.test(`${p.subject} ${p.text}`) ? { decision: 'skip', note: 'Job application or shop notification' } : { decision: 'import', note: 'Customer question' }),
+    async relevance(p) { ai.relCalls.push(p.subject); return ai.rel(p) },
     async classify() {
       if (ai.fail > 0) { ai.fail--; throw new Error('AI is down') }
       return { topic: 'sizes', language: 'en', is_angry: false, asks_for_human: false, confidence: 'high', order_numbers: [], summary: 'Asks about sizes', ...ai.cls }
@@ -173,6 +180,7 @@ async function deps(g: GmailApi | null, ai: FakeAi, over: Partial<CsDeps> = {}):
 
 async function reset() {
   await db.from('cs_events').delete().neq('kind', '__none__')
+  await db.from('cs_skipped').delete().neq('reason', '__none__')
   await db.from('cs_drafts').delete().neq('kind', '__none__')
   await db.from('cs_messages').delete().neq('direction', '__none__')
   await db.from('cs_conversations').delete().neq('status', '__none__')
@@ -211,18 +219,27 @@ async function main() {
     assert.ok(g.calls.includes(`list:${BACKFILL_QUERY}`))
     assert.ok(BACKFILL_QUERY.includes('newer_than:7d'))
     assert.equal(s.fetched, 4, 'the DRAFT message is skipped')
-    assert.equal(s.newConversations, 4)
+    assert.equal(s.newConversations, 1, 'only the customer question is imported')
+    assert.deepEqual(s.skipped, { sender: 1, already_replied: 0, not_cs: 2 })
     const hid = (await db.from('hr_secrets').select('value').eq('key', GMAIL_SECRET_KEYS.historyId).single()).data!.value
     assert.equal(hid, String(g.historyId))
   })
 
-  await step('poll: Not-CS filter keeps Shopify / job application / bulk mail as Not CS (with the reason)', async () => {
-    for (const t of ['t-shopify', 't-job', 't-bulk']) {
-      const c = await convByThread(t)
-      assert.equal(c.status, 'not_cs', t)
-      assert.ok(c.not_cs_reason, t)
+  await step('gate: Shopify / job application / bulk mail are skipped, not stored (one cs_skipped row each, no body)', async () => {
+    const want: Record<string, string> = { 't-shopify': 'not_cs', 't-job': 'not_cs', 't-bulk': 'sender' }
+    for (const [t, reason] of Object.entries(want)) {
+      assert.equal((await db.from('cs_conversations').select('id').eq('gmail_thread_id', t)).data!.length, 0, `${t}: no conversation`)
+      const rows = (await db.from('cs_skipped').select('*').eq('gmail_thread_id', t)).data!
+      assert.equal(rows.length, 1, t)
+      assert.equal(rows[0].reason, reason, t)
+      assert.ok(rows[0].subject && rows[0].from_email && rows[0].received_at, t)
+      // Only these columns exist: no message body is kept anywhere for skipped mail.
+      assert.deepEqual(Object.keys(rows[0]).sort(), ['ai_note', 'created_at', 'from_email', 'from_name', 'gmail_message_id', 'gmail_thread_id', 'id', 'reason', 'received_at', 'subject'])
+      assert.ok(!/resume attached|new order|Sale now/i.test(JSON.stringify(rows[0])), `${t}: body text kept`)
     }
-    assert.equal((await convByThread('t-bulk')).sender_kind, 'bulk')
+    assert.equal((await db.from('cs_messages').select('id')).data!.length, 1, 'only the imported email is in cs_messages')
+    assert.equal((await db.from('cs_skipped').select('ai_note').eq('gmail_thread_id', 't-bulk').single()).data!.ai_note, 'Mailing list / bulk mail')
+    assert.deepEqual(ai.relCalls.sort(), ['Job application: designer', 'Order #9999 placed', 'Which size?'], 'the bulk sender never reached the AI')
     assert.equal((await db.from('cs_conversations').select('id').eq('gmail_thread_id', 't-draft')).data!.length, 0, 'drafts in the mailbox are never read in')
   })
 
@@ -242,10 +259,17 @@ async function main() {
 
   await step('poll: idempotent (same messages again → nothing new, no extra draft)', async () => {
     await db.from('hr_secrets').delete().eq('key', GMAIL_SECRET_KEYS.historyId) // force a second backfill of the same mail
+    const relBefore = ai.relCalls.length
+    g.calls.length = 0
     const s = await pollInbox(await deps(g, ai), { actor: 'test' })
     assert.equal(s.fetched, 0)
     assert.equal(s.newConversations, 0)
-    assert.equal((await db.from('cs_messages').select('id')).data!.length, 4)
+    assert.equal(ai.relCalls.length, relBefore, 'a skipped message is never judged again')
+    const skippedIds = ((await db.from('cs_skipped').select('gmail_message_id')).data ?? []).map((r) => `get:${r.gmail_message_id}`)
+    assert.equal(skippedIds.length, 3)
+    assert.ok(!g.calls.some((c) => skippedIds.includes(c)), 'nor fetched again')
+    assert.equal((await db.from('cs_messages').select('id')).data!.length, 1)
+    assert.equal((await db.from('cs_skipped').select('id')).data!.length, 3)
     const c = await convByThread('t-sizes')
     assert.equal((await loadConversation(db, c.id))!.drafts.length, 1)
   })
@@ -280,10 +304,31 @@ async function main() {
     assert.match(s.stopped ?? '', /switched off/)
   })
 
+  // ── Import anyway ──
+  await step('Import anyway: the skipped thread becomes a normal CS conversation; the cs_skipped row goes; who did it is logged', async () => {
+    const row = (await db.from('cs_skipped').select('*').eq('gmail_thread_id', 't-job').single()).data!
+    const d = await deps(g, ai)
+    const r = await importThread(d, row.gmail_thread_id, null, { actor: 'tester', anyway: true })
+    assert.equal(r.ok, true)
+    const c = await convByThread('t-job')
+    assert.equal(c.status, 'new')
+    assert.equal(c.customer_email, 'ben@example.test')
+    assert.equal((await db.from('cs_skipped').select('id').eq('gmail_thread_id', 't-job')).data!.length, 0)
+    const L = (await loadConversation(db, c.id))!
+    assert.equal(L.messages.length, 1)
+    assert.match(L.messages[0].body_text ?? '', /resume/)
+    assert.ok((await events(c.id)).some((e) => e.kind === 'imported_anyway' && e.actor === 'tester'))
+    assert.equal(d.emails.length, 0)
+    // The next poll run drafts it like any new conversation.
+    await pollInbox(d, { actor: 'test' })
+    assert.equal((await convByThread('t-job')).status, 'draft_ready')
+  })
+
   // ── Not CS → back ──
   await step('Not CS → Move back drafts it; Not CS again labels it', async () => {
     const c = await convByThread('t-job')
     const d = await deps(g, ai)
+    await runAction(d, c.id, { action: 'not_cs' }, 'tester')
     const r = await runAction(d, c.id, { action: 'back_to_cs' }, 'tester')
     assert.equal(r.ok, true, r.message)
     assert.equal((await convByThread('t-job')).status, 'draft_ready')
@@ -785,11 +830,61 @@ async function main() {
     assert.ok(c.promised_update_at, 'a firm update time is set')
   })
   await step('auto: never to no-reply / bulk senders', async () => {
-    const c = await convByThread('t-bulk')
     const d = await deps(g, ai, { settings: settings({ sendMode: 'send' }) })
+    assert.equal((await importThread(d, 't-bulk', null, { actor: 'tester', anyway: true })).ok, true)
+    const c = await convByThread('t-bulk')
+    assert.equal(c.sender_kind, 'bulk')
     await runAction(d, c.id, { action: 'back_to_cs' }, 'tester')
     assert.ok(!g.sent.some((s) => s.threadId === 't-bulk'))
     await db.from('cs_sops').update({ auto_send: false }).eq('key', 'sizes')
+  })
+
+  // ── Gate: already answered, customer writes again; quiet import of old mail ──
+  await step('gate: newest message is our reply → skipped "already replied"; the customer writes again → imported with the thread', async () => {
+    g.deliver({ from: 'Cara <cara@example.test>', threadId: 't-ans', subject: 'Sizes?', body: 'Do you have size L?', at: at(9) })
+    g.deliver({ from: `Xocks <${CS_MAILBOX}>`, threadId: 't-ans', subject: 'Re: Sizes?', body: 'Yes we do!', at: at(8), labels: ['SENT'] })
+    const s1 = await pollInbox(await deps(g, ai), { actor: 'test' })
+    assert.equal(s1.skipped.already_replied, 1)
+    assert.equal(s1.skipped.sender, 1)
+    assert.equal((await db.from('cs_conversations').select('id').eq('gmail_thread_id', 't-ans')).data!.length, 0)
+    const relBefore = ai.relCalls.length
+    g.deliver({ from: 'Cara <cara@example.test>', threadId: 't-ans', subject: 'Re: Sizes?', body: 'Great, and size M for kids?', at: at(7) })
+    const s2 = await pollInbox(await deps(g, ai), { actor: 'test' })
+    assert.equal(s2.newConversations, 1)
+    assert.equal(ai.relCalls.length, relBefore + 1, 'only the new message is judged')
+    const c = await convByThread('t-ans')
+    assert.equal(c.status, 'draft_ready')
+    const L = (await loadConversation(db, c.id))!
+    assert.deepEqual(L.messages.map((m) => m.direction), ['in', 'out', 'in'])
+    assert.ok(c.last_reply_at)
+    assert.equal((await db.from('cs_skipped').select('id').eq('gmail_thread_id', 't-ans')).data!.length, 0)
+  })
+  await step('quiet import: newest customer message older than 48 h → no escalation, no overdue alert; skipped mail never alerts', async () => {
+    const d = await deps(g, ai, { settings: settings({ escalationEmails: ['ops@example.test'] }) })
+    const notesBefore = (await db.from('notifications').select('id').eq('reference_type', 'cs_conversation')).data!.length
+    ai.cls = { asks_for_human: true, is_angry: true }
+    g.deliver({ from: 'Old Olly <olly@example.test>', threadId: 't-quiet', subject: 'Still waiting!!', body: 'I want to talk to a person, my socks?', at: at(60 * 72) })
+    g.deliver({ from: 'Angry Bot <alerts@spam.example.test>', threadId: 't-skip-angry', subject: 'URGENT', body: 'Talk to a person now', at: at(1), headers: { 'Precedence': 'bulk' } })
+    await pollInbox(d, { actor: 'test' })
+    const c = await convByThread('t-quiet')
+    assert.equal(c.status, 'needs_person')
+    assert.equal(d.emails.length, 0, 'no escalation email')
+    assert.equal((await db.from('notifications').select('id').eq('reference_type', 'cs_conversation')).data!.length, notesBefore, 'no in-app alert either')
+    assert.equal((await events(c.id, 'escalated')).length, 0)
+    assert.equal((await events(c.id, 'quiet_import')).length, 1)
+    assert.equal((await db.from('cs_skipped').select('reason').eq('gmail_thread_id', 't-skip-angry').single()).data!.reason, 'sender')
+    // Overdue is checked later too (a day on): still quiet, the customer has not written again.
+    await db.from('cs_conversations').update({ overdue_alerted_at: null }).eq('id', c.id)
+    const later = await deps(g, ai, { now: new Date(NOW.getTime() + 24 * 3600_000), settings: settings({ escalationEmails: ['ops@example.test'] }) })
+    await alertOverdue(later)
+    assert.equal(later.emails.length, 0, 'no overdue alert')
+    // The customer writes again → alerts work as usual.
+    g.deliver({ from: 'Old Olly <olly@example.test>', threadId: 't-quiet', subject: 'Re: Still waiting!!', body: 'Hello? A person please.', at: at(-60) })
+    const again = await deps(g, ai, { now: new Date(NOW.getTime() + 2 * 3600_000), settings: settings({ escalationEmails: ['ops@example.test'] }) })
+    await pollInbox(again, { actor: 'test' })
+    ai.cls = {}
+    assert.equal((await events(c.id, 'escalated')).length, 1, 'a new customer message escalates again')
+    assert.equal(again.emails.length, 1)
   })
 
   // ── Gmail connect / disconnect ──
@@ -869,14 +964,15 @@ async function main() {
     assert.equal(s.stopped, RATE_LIMIT_STOP)
     assert.equal(s.fetched, 10)
     assert.equal(s.leftForNextRun, 21)
-    assert.equal((await stored('q')).length, 10, 'the 10 fetched messages are stored')
+    assert.equal((await stored('q')).length, 9, 'the 10 fetched messages are kept: 9 stored, our reply skipped')
+    assert.equal(s.skipped.sender, 1)
+    assert.equal((await db.from('cs_skipped').select('reason').eq('gmail_thread_id', 'tq-old').single()).data!.reason, 'sender')
     assert.equal(await secret(GMAIL_SECRET_KEYS.historyId), undefined, 'historyId only saved at the end')
     const cp = (await getBackfill(db))!
     assert.equal(cp.historyId, startHistory)
     assert.equal(cp.pending.length, 21)
     assert.equal(cp.total, 31)
     assert.ok(s.processed >= 1, 'drafting still ran for stored conversations')
-    assert.equal((await convByThread('tq-old')).status, 'not_cs')
     const st = await gmailStatus(db)
     assert.equal(st.backfillLeft, 21)
     assert.match(st.lastPoll!.text, /Read 10 emails.*21 left.*Gmail rate limit — continues next run/)
@@ -894,8 +990,9 @@ async function main() {
     assert.equal(s.fetched, 21)
     assert.equal(s.leftForNextRun, 0)
     const ids = await stored('q')
-    assert.equal(ids.length, 31)
+    assert.equal(ids.length, 30, 'our reply in tq-old is skipped (sender), not stored')
     assert.equal(new Set(ids).size, ids.length, 'no duplicate cs_messages')
+    assert.equal((await db.from('cs_conversations').select('id').eq('gmail_thread_id', 'tq-old')).data!.length, 0)
     assert.equal(await getBackfill(db), null, 'checkpoint gone')
     assert.equal(await secret(GMAIL_SECRET_KEYS.historyId), String(Number(q.historyId) - 1), 'the historyId taken when the backfill started')
     assert.equal((await gmailStatus(db)).backfillLeft, null)
@@ -903,7 +1000,7 @@ async function main() {
     const h = await pollInbox(await deps(q, ai), { actor: 'test' })
     assert.equal(h.mode, 'history')
     assert.equal(h.fetched, 1)
-    assert.equal((await stored('q')).length, 32)
+    assert.equal((await stored('q')).length, 31)
   })
   await step('a thread first seen through our own reply becomes a CS conversation when the customer writes', async () => {
     q.deliver({ from: 'Old Cust <old@example.test>', threadId: 'tq-old', subject: 'Re: my socks', body: 'One more question: which size for kids?', at: at(3) })
@@ -913,6 +1010,10 @@ async function main() {
     assert.notEqual(c.status, 'not_cs')
     assert.equal(c.customer_email, 'old@example.test')
     assert.equal(c.sender_kind, 'person')
+    const L = (await loadConversation(db, c.id))!
+    assert.deepEqual(L.messages.map((m) => m.direction), ['out', 'in'], 'our earlier (skipped) reply comes in with the thread')
+    assert.equal((await db.from('cs_skipped').select('id').eq('gmail_thread_id', 'tq-old')).data!.length, 0)
+    assert.equal((await stored('q')).length, 33)
   })
   await step('rate limit in history mode: the next run re-reads from the same startHistoryId; nothing lost or doubled', async () => {
     const start = (await secret(GMAIL_SECRET_KEYS.historyId))!
@@ -1005,12 +1106,14 @@ async function main() {
 
   // ── RLS ──
   await step('RLS: anon/no-login sees nothing in any CS table and cannot write', async () => {
-    for (const t of ['cs_conversations', 'cs_messages', 'cs_drafts', 'cs_sops', 'cs_events']) {
+    for (const t of ['cs_conversations', 'cs_messages', 'cs_drafts', 'cs_sops', 'cs_events', 'cs_skipped']) {
       const { data } = await anon.from(t).select('*').limit(5)
       assert.equal((data ?? []).length, 0, `${t} readable by anon`)
     }
     const { error } = await anon.from('cs_sops').insert({ key: 'x', title: 'x', when_to_use: 'x', steps: 'x' })
     assert.ok(error, 'anon insert must fail')
+    const { error: e2 } = await anon.from('cs_skipped').insert({ gmail_message_id: 'x', gmail_thread_id: 'x', reason: 'sender' })
+    assert.ok(e2, 'anon insert into cs_skipped must fail')
     const { data: secrets } = await anon.from('hr_secrets').select('*').limit(5)
     assert.equal((secrets ?? []).length, 0, 'the Gmail token is not readable without the service role')
   })

@@ -36,6 +36,8 @@ export interface ParsedMessage {
   attachmentNames: string[]
   /** Bulk / list / auto-generated mail (List-Unsubscribe, Precedence bulk, Auto-Submitted). */
   bulk: boolean
+  /** An automatic reply (Auto-Submitted, X-Autoreply/X-Autorespond, Precedence auto_reply). Optional for older callers. */
+  autoReply?: boolean
 }
 
 export function b64urlDecode(data: string): string {
@@ -142,6 +144,7 @@ export function parseGmailMessage(m: GmailMessage): ParsedMessage {
     hasAttachments: attachments.length > 0,
     attachmentNames: attachments.slice(0, 20),
     bulk: !!header(p, 'List-Unsubscribe') || ['bulk', 'list', 'junk'].includes(precedence) || (!!autoSubmitted && autoSubmitted !== 'no'),
+    autoReply: (!!autoSubmitted && autoSubmitted !== 'no') || precedence === 'auto_reply' || !!header(p, 'X-Autoreply') || !!header(p, 'X-Autorespond'),
   }
 }
 

@@ -21,7 +21,7 @@ async function run(request: Request) {
   const deps = await realDeps(db)
   const s = await pollInbox(deps, { budgetMs: (maxDuration - 40) * 1000 })
   // Counts only: never names, addresses, phones or email text in logs.
-  console.log(`[cron cs-poll] ${s.stopped ?? 'ok'} · ${s.mode ?? '-'} · fetched=${s.fetched} new=${s.newConversations} notCs=${s.notCs} replies=${s.replies} drafted=${s.processed} aiErrors=${s.aiErrors} backToReady=${s.backToReady} overdue=${s.overdue} left=${s.leftForNextRun} · ${Date.now() - start}ms`)
+  console.log(`[cron cs-poll] ${s.stopped ?? 'ok'} · ${s.mode ?? '-'} · fetched=${s.fetched} imported=${s.newConversations} skipped=${s.skipped.sender}/${s.skipped.already_replied}/${s.skipped.not_cs} replies=${s.replies} drafted=${s.processed} aiErrors=${s.aiErrors} backToReady=${s.backToReady} overdue=${s.overdue} left=${s.leftForNextRun} · ${Date.now() - start}ms`)
   return Response.json(s, { status: s.ok || s.stopped ? 200 : 500 })
 }
 

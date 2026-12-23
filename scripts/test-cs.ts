@@ -8,6 +8,9 @@ import type { AddressInfo } from 'node:net'
 import { anthropicAi, AiError } from '../lib/cs/ai'
 import { codeCheck, datesIn, detectLanguage, runChecker, timesIn, type CheckContext } from '../lib/cs/checker'
 import { notCsReason, senderKind } from '../lib/cs/filter'
+import { gateMessage, newestIsOurs, safeNote, senderSkip } from '../lib/cs/gate'
+import { CS_GATE_MODEL, type RelevanceResult } from '../lib/cs/ai'
+import { GATE_SYSTEM } from '../lib/cs/prompts'
 import { linkOrder, looksLikeNonPerson, namesMatch, normaliseName, orderNumbersIn, searchNames, type NamedOrder } from '../lib/cs/link'
 import { ensureNotYoursLine, NOT_YOURS_LINE } from '../lib/cs/process'
 import { buildReplyRaw, decodeRaw, parseGmailMessage, type GmailMessage, replySubject, stripQuoted, b64urlEncode } from '../lib/cs/mime'
@@ -397,6 +400,106 @@ test('name-only reply: checker needs the "not your order" line; blocks address, 
   assert.deepEqual(codeCheck(ctx(ensureNotYoursLine(GOOD_ZH, 'zh'), { language: 'zh', nameOnly: true })), [])
 })
 
+
+// ---------- the email gate (sender → already replied → AI relevance) ----------
+function gp(over: Partial<ReturnType<typeof parseGmailMessage>> = {}) {
+  return {
+    gmailId: 'g1', threadId: 't1', labelIds: ['INBOX'], fromEmail: 'amy@example.test', fromName: 'Amy Tan', to: CS_MAILBOX,
+    subject: 'Where is my order', sentAt: NOW.toISOString(), rfcMessageId: '<m1@x>', references: null,
+    body: 'Hi, where is my order #28123?', hasAttachments: false, attachmentNames: [], bulk: false, autoReply: false, ...over,
+  }
+}
+function gateCtx(decision: RelevanceResult | Error, newestOurs = false) {
+  const calls = { ai: 0, thread: 0, input: null as null | { subject: string; text: string } }
+  return {
+    calls,
+    ctx: {
+      ai: { relevance: async (i: { subject: string; text: string }) => { calls.ai++; calls.input = i; if (decision instanceof Error) throw decision; return decision } },
+      threadNewestIsOurs: async () => { calls.thread++; return newestOurs },
+    },
+  }
+}
+const IMPORT: RelevanceResult = { decision: 'import', note: 'Order status question' }
+
+test('gate a: sender skips come first (no Gmail thread read, no AI)', async () => {
+  const cases: [Partial<ReturnType<typeof gp>>, string][] = [
+    [{ fromEmail: CS_MAILBOX }, 'Our own address'],
+    [{ labelIds: ['SENT'] }, 'Our own address'],
+    [{ fromEmail: 'wayne@xocks.co' }, 'Our own address'],
+    [{ fromEmail: 'noreply@shop.example' }, 'No-reply sender'],
+    [{ fromEmail: 'orders@shopee.com.my' }, 'Marketplace notification'],
+    [{ bulk: true }, 'Mailing list / bulk mail'],
+    [{ autoReply: true }, 'Automatic reply'],
+    [{ subject: 'Out of Office: back on Monday' }, 'Automatic reply'],
+    [{ subject: 'Automatic reply: Order #28123' }, 'Automatic reply'],
+  ]
+  for (const [over, note] of cases) {
+    const { calls, ctx } = gateCtx(IMPORT, true)
+    const r = await gateMessage(gp(over), ctx)
+    assert.deepEqual(r, { import: false, reason: 'sender', note }, JSON.stringify(over))
+    assert.equal(calls.thread, 0); assert.equal(calls.ai, 0)
+  }
+  assert.equal(senderSkip(gp({ subject: 'Re: out of office socks design?' })), null) // not at the start: a person
+  assert.equal(senderSkip(gp()), null)
+})
+
+test('gate b: newest message in the thread is ours → already replied (no AI)', async () => {
+  const { calls, ctx } = gateCtx(IMPORT, true)
+  assert.deepEqual(await gateMessage(gp(), ctx), { import: false, reason: 'already_replied', note: 'We already replied in this thread' })
+  assert.equal(calls.thread, 1); assert.equal(calls.ai, 0)
+  const meta = (id: string, at: number, from: string, labels: string[] = ['INBOX']): GmailMessage => ({ id, threadId: 't', labelIds: labels, internalDate: String(at), payload: { headers: [{ name: 'From', value: from }] } })
+  assert.equal(newestIsOurs({ messages: [meta('a', 1, 'amy@example.test'), meta('b', 2, `Xocks <${CS_MAILBOX}>`, ['SENT'])] }), true)
+  assert.equal(newestIsOurs({ messages: [meta('a', 1, `Xocks <${CS_MAILBOX}>`, ['SENT']), meta('b', 2, 'amy@example.test')] }), false)
+  // An unsent draft of ours is not a reply; neither is trash.
+  assert.equal(newestIsOurs({ messages: [meta('a', 1, 'amy@example.test'), meta('b', 3, CS_MAILBOX, ['DRAFT'])] }), false)
+  assert.equal(newestIsOurs({ messages: [meta('a', 1, 'amy@example.test'), meta('b', 3, CS_MAILBOX, ['TRASH'])] }), false)
+})
+
+test('gate c: AI skip → not CS; import / unsure / AI error → import', async () => {
+  let g = gateCtx({ decision: 'skip', note: 'Supplier pitch for yarn' })
+  assert.deepEqual(await gateMessage(gp({ fromEmail: 'sales@yarnfactory.example', subject: 'Best yarn prices' }), g.ctx), { import: false, reason: 'not_cs', note: 'Supplier pitch for yarn' })
+  assert.equal(g.calls.thread, 1); assert.equal(g.calls.ai, 1)
+  g = gateCtx(IMPORT)
+  assert.deepEqual(await gateMessage(gp(), g.ctx), { import: true, note: null })
+  g = gateCtx({ decision: 'unsure', note: 'Hard to tell' })
+  assert.deepEqual(await gateMessage(gp(), g.ctx), { import: true, note: 'AI unsure: imported for a person to check' })
+  g = gateCtx(new Error('AI down'))
+  assert.deepEqual(await gateMessage(gp(), g.ctx), { import: true, note: 'AI check failed: imported for a person to check' })
+  // The AI sees the subject and only the first 1,500 characters.
+  g = gateCtx(IMPORT)
+  await gateMessage(gp({ body: 'x'.repeat(5000) }), g.ctx)
+  assert.equal(g.calls.input!.text.length, 1500)
+})
+
+test('gate c: OEM enquiry → import; consignment store → skip (prompt rules + mocked model)', async () => {
+  assert.ok(/custom \/ OEM socks/i.test(GATE_SYSTEM) && /consignment or stockist store/i.test(GATE_SYSTEM) && /unsure/.test(GATE_SYSTEM))
+  assert.equal(CS_GATE_MODEL, 'claude-haiku-5-5')
+  await withMockAnthropic((b) => {
+    assert.equal(b.model, 'claude-haiku-5-5')
+    assert.ok(b.system.includes('OEM'))
+    const c = b.messages[0].content
+    assert.ok(c.length < 2000)
+    return msg(/consignment/i.test(c) ? { decision: 'skip', note: 'Consignment store stock update' } : { decision: 'import', note: 'Custom socks enquiry' })
+  }, async (calls) => {
+    const ai = anthropicAi('claude-sonnet-5-5')
+    const oem = await gateMessage(gp({ subject: 'Custom socks with our company logo', body: 'Can you make 200 pairs with our logo for an event?' }), { ai, threadNewestIsOurs: async () => false })
+    assert.deepEqual(oem, { import: true, note: null })
+    const store = await gateMessage(gp({ fromEmail: 'kedai@store.example', subject: 'Consignment sales November', body: 'Hi, here is our consignment stock count and sales for November.' }), { ai, threadNewestIsOurs: async () => false })
+    assert.deepEqual(store, { import: false, reason: 'not_cs', note: 'Consignment store stock update' })
+    assert.equal(calls(), 2)
+  })
+})
+
+test('gate: the AI note never carries the email text, emails or phone numbers', () => {
+  const text = 'Hello we are Shenzhen Best Knitting Machine Company with great offers'
+  assert.equal(safeNote('Shenzhen Best Knitting Machine Company pitch', text, 'Not a customer-service enquiry'), 'Not a customer-service enquiry')
+  assert.equal(safeNote('Contact ali@example.test now', text, 'F'), 'F')
+  assert.equal(safeNote('Call 012-345 6789', text, 'F'), 'F')
+  assert.equal(safeNote('Supplier pitch', text, 'F'), 'Supplier pitch')
+  assert.equal(safeNote('x'.repeat(300), text, 'F').length, 140)
+  assert.equal(safeNote('', text, 'F'), 'F')
+})
+
 // ---------- MIME ----------
 test('mime: parse a Gmail message, strip quotes, detect bulk', () => {
   const m = parseGmailMessage({
@@ -411,7 +514,10 @@ test('mime: parse a Gmail message, strip quotes, detect bulk', () => {
   assert.equal(m.fromName, 'Amy Tan')
   assert.equal(m.body, 'Where is it?')
   assert.equal(m.bulk, true)
+  assert.equal(m.autoReply, false)
   assert.equal(m.rfcMessageId, '<m1@x>')
+  const auto = parseGmailMessage({ id: 'g2', threadId: 't2', payload: { headers: [{ name: 'From', value: 'a@b.test' }, { name: 'Auto-Submitted', value: 'auto-replied' }], body: { data: b64urlEncode('Away') } } })
+  assert.equal(auto.autoReply, true)
   assert.equal(stripQuoted('Hi\n-----Original Message-----\nold'), 'Hi')
 })
 test('mime: a reply is in the thread, from the CS mailbox, UTF-8 safe', () => {

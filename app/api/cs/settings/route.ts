@@ -5,16 +5,31 @@ import { loadCsSettings, saveCsSetting } from '@/lib/cs/settings'
 import { loadTopicStats } from '@/lib/cs/stats'
 import { CS_SETTING_KEYS, type CsSop } from '@/lib/cs/types'
 import { parseEmails } from '@/lib/orders/targets'
+import { mytDayStart } from '@/lib/orders/time'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+/** Today (MYT): conversations imported (Not CS left out) and emails the gate skipped, by reason. */
+async function todayCounts(db: SupabaseClient) {
+  const since = new Date(mytDayStart(new Date())).toISOString()
+  const n = async (q: PromiseLike<{ count: number | null }>) => (await q).count ?? 0
+  const skipped = (reason: string) => n(db.from('cs_skipped').select('id', { count: 'exact', head: true }).gte('created_at', since).eq('reason', reason))
+  const [imported, sender, already_replied, not_cs] = await Promise.all([
+    n(db.from('cs_conversations').select('id', { count: 'exact', head: true }).gte('created_at', since).neq('status', 'not_cs')),
+    skipped('sender'), skipped('already_replied'), skipped('not_cs'),
+  ])
+  return { imported, skipped: sender + already_replied + not_cs, sender, already_replied, not_cs }
+}
 
 /** GET /api/cs/settings — Gmail connection, send mode, per-topic Auto toggles with stats. */
 export async function GET() {
   const auth = await requireOrdersAdmin()
   if ('error' in auth) return auth.error
-  const [gmail, s, stats, { data: sops }] = await Promise.all([
+  const [gmail, s, stats, { data: sops }, today] = await Promise.all([
     gmailStatus(auth.db),
     loadCsSettings(auth.db),
     loadTopicStats(auth.db),
     auth.db.from('cs_sops').select('key, title, auto_send, needs_person, sort').order('sort'),
+    todayCounts(auth.db),
   ])
   return json({
     gmail,
@@ -24,6 +39,7 @@ export async function GET() {
       bankSet: !!(s.bank.bankName && s.bank.accountNo),
     },
     anthropicKey: !!process.env.ANTHROPIC_API_KEY,
+    today,
     topics: ((sops ?? []) as Pick<CsSop, 'key' | 'title' | 'auto_send' | 'needs_person'>[]).map((t) => ({
       ...t, stats: stats.find((x) => x.topic === t.key) ?? null,
     })),
