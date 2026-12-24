@@ -1623,6 +1623,104 @@ calls `partner_id + path + timestamp + access_token + shop_id`.
   a second app on :3001 has no partner key for the missing-env case). Every button on the three pages
   at 1280 and 390 px; results in `scripts/e2e/shopee/last-run.txt`.
 
+## TikTok orders (read-only lookup)
+
+`/admin/tiktok` (list), `/admin/tiktok/<orderId>` (one order), `/admin/tiktok/settings` (connect).
+Admin + ops only (same guards as Shopee orders); store owners are sent away, event PTs and signed-out
+people go to `/login` (APIs 401/403). Menu: "TikTok orders", next to "Shopee orders".
+`lib/tiktok/lookup.ts` → `tiktokOrderStatus(orderId)` returns
+`{ order_id, status, status_label, items, paid_at, tracking_no, carrier, latest_event, customer_line }`
+(the same shape as `shopeeOrderStatus`) for the chat CS AI on the Mac mini later (not wired in yet).
+
+TikTok app: **"Xocks Customer Service"** (Custom / Seller in-house, Malaysia local sellers),
+service id `7721475047118046997`. Scopes: `seller.order.info`, `seller.fulfillment.basic`,
+`seller.logistics`, `seller.shop.info`, `seller.authorization.info`. Until TikTok approves a scope,
+pages say "TikTok has not approved this permission for our app yet (scope awaiting review)".
+Redirect URL on the app: `https://consignmentportal.vercel.app/api/tiktok/callback`.
+
+### Hard rules (code enforces them; keep them)
+- **Read-only on TikTok.** `lib/tiktok/client.ts` has an allow-list of exactly 7 calls and throws on
+  any other method or path, before any request is made:
+  `GET /open/authorize` (services.tiktokshop.com), `GET /api/v2/token/get`, `GET /api/v2/token/refresh`
+  (auth.tiktok-shops.com), `GET /authorization/202309/shops`, `POST /order/202309/orders/search`,
+  `GET /order/202309/orders?ids=`, `GET /fulfillment/202309/orders/{order_id}/tracking`.
+  Nothing ships, cancels, refunds, replies to chats or changes stock/prices. The order page has exactly
+  three buttons: Copy order id, Copy tracking no, Open in TikTok Seller Center (a link).
+- **No TikTok orders in our database.** Every page reads TikTok live. Only the connection lives in
+  `hr_secrets` (no migration).
+- **Tokens, the shop cipher and the app secret never leave the server** and are never logged. Logs
+  carry counts and paths only (`[tiktok] list all step 0: 50 orders`) — never buyer names, phones or
+  addresses. The token calls carry `app_secret` in the query (TikTok's rule), so the client never
+  logs a URL.
+
+### Vercel env vars
+| Var | What |
+|---|---|
+| `TIKTOK_APP_KEY` | plain |
+| `TIKTOK_APP_SECRET` | **Secret, Production only.** Previews don't have it, so preview TikTok pages show "TikTok Shop is not set up: TIKTOK_APP_SECRET not set in Vercel." and Settings shows no Connect/Test buttons; nothing else breaks |
+| `TIKTOK_SERVICE_ID` | optional, default `7721475047118046997` (digits only) |
+| `TIKTOK_AUTH_BASE` / `TIKTOK_API_BASE` | optional overrides for the auth/authorize host and the Open API host. https only; empty or bad values are ignored; http only on localhost (local E2E mock) |
+
+Defaults: authorize `https://services.tiktokshop.com`, tokens `https://auth.tiktok-shops.com`, API
+`https://open-api.tiktokglobalshop.com`. Settings says "Live shop · TikTok host: …" (host name only).
+Sign (`lib/tiktok/sign.ts`, checked against TikTok's doc example): query params except `sign` and
+`access_token`, sorted by key, joined as key+value; path in front; JSON body after; wrapped in the
+app secret both ends; HMAC-SHA256 hex with the app secret. Shop calls add `shop_cipher`
+(not Get Authorized Shops); the token goes in the `x-tts-access-token` header.
+
+### Connect, refresh, disconnect
+- Settings → **Connect TikTok Shop** → `services.tiktokshop.com/open/authorize?service_id=…&state=…`.
+  **Sign in with the MAIN TikTok Shop login, not the 012 sub-account** (a sub-account sees no shop →
+  "TikTok lists no shop for that sign-in"). TikTok sends the person to the app's registered redirect
+  URL with `?code&state`; the signed one-time state (cookie `xcms_tiktok_state`, 30 min) is checked.
+- The callback swaps the code (`token/get`, `grant_type=authorized_code`; codes are single-use, 30 min),
+  reads Get Authorized Shops (MY shop preferred) and saves two `hr_secrets` rows (service role only;
+  RLS on, no policies):
+  - `tiktok_tokens` — JSON `{access_token, refresh_token, access_expires_at, refresh_expires_at, status}`
+    (`status` `ok` / `disconnected`). TikTok sends `*_expire_in` as unix timestamps (~7 d access).
+  - `tiktok_shop` — JSON `{shop_id, shop_cipher, shop_name, region, connected_at}`.
+- Refresh: an access token expiring within 10 min (or one TikTok refuses) is refreshed first
+  (`token/refresh`, `grant_type=refresh_token`), single-flight, both new tokens saved.
+- Refresh refused or refresh token expired → `status=disconnected`, pages say "TikTok disconnected —
+  reconnect", and ONE in-app alert goes to admin/ops ("TikTok Shop disconnected", links to TikTok
+  settings). A network error or rate limit never disconnects.
+- **Test connection** calls Get Authorized Shops and shows the shop name (and refreshes the saved
+  name/cipher). **Disconnect** (with a confirm) deletes both rows.
+- **Force a reconnect:** Settings → **Disconnect** → **Connect TikTok Shop** (main login). Or just
+  press **Reconnect**: a successful connect replaces both rows. Use this after a password change, a
+  revoked authorization in Seller Center, or when TikTok approves new scopes.
+
+### The pages
+- List: Search Orders by `create_time`, last 15 days; **Older/Newer** step 15 days back to 90.
+  50 a page, **Load more** follows TikTok's `page_token`. Tabs: All · Unpaid · Awaiting shipment
+  (AWAITING_SHIPMENT, ON_HOLD, PARTIALLY_SHIPPING) · Awaiting collection · In transit · Delivered ·
+  Completed · Cancelled. Unknown statuses show as TikTok sends them under All. Empty range: "No TikTok
+  orders in this range."
+- Search: TikTok's order search has **no buyer-name filter**. An exact order id (15–20 digits) asks
+  TikTok for that order (any date); anything else filters the LOADED rows by buyer name (as TikTok
+  shows it) / item / SKU, and the page says so.
+- Order page: items (SKU, name, variation, qty, price — TikTok sends one line item per unit, we group
+  by SKU), totals, payment status + method + paid time, shipping provider, tracking no + events newest
+  first (only for statuses that can have tracking; the MY tracking number is empty until shipped),
+  recipient as TikTok returns it.
+- **Masked buyer details:** TikTok hides name/phone/address for orders it ships itself, and sends none
+  before payment (UNPAID / ON_HOLD) or after a cancel. The page shows what TikTok gives plus the grey
+  note "TikTok hides buyer details for orders it ships itself, and before payment or after a cancel".
+- Errors: plain words + one way out (Retry / Reconnect / Settings). Rate limit (429 / 36009002) →
+  wait (Retry-After, max 10 s, else 2 s) and retry once, then "TikTok is busy, try again in a minute".
+- **Open in TikTok Seller Center** links to `https://seller-my.tiktok.com/order/detail?order_no=<id>` —
+  the URL shape is unverified against a live Seller Center; fix `sellerCenterLink` in
+  `components/tiktok/shared.tsx` if it lands on the wrong page.
+
+### Tests (local only; mock TikTok, no real calls)
+- Unit: `npx tsx scripts/test-tiktok.ts` (TikTok's doc sign example, env overrides, allow-list refusing
+  ship/cancel/refund/chat/stock/price paths, refresh single-flight, disconnect-once, rate limit, scope,
+  qty grouping, list/detail/tracking and `tiktokOrderStatus` against a mocked TikTok).
+- E2E: local stack + `scripts/mobile/with-local-env.sh npx next build`, then
+  `node scripts/e2e/tiktok/run.mjs` (mock TikTok on :8603 plays all three hosts, checks every sign and
+  flags any other call; a second app on :3001 has no `TIKTOK_APP_SECRET`, like a preview). Every button
+  on the three pages at 1280 and 390 px; results in `scripts/e2e/tiktok/last-run.txt`.
+
 ## Automation inventory (GitHub Actions + webhooks)
 
 - Vercel cron `/api/cron/event-history-import` — daily 04:30 MYT (20:30 UTC): read-only Shopify import for event history (see Event history).
