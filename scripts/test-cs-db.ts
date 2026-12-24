@@ -676,6 +676,37 @@ async function main() {
     ai.body = SIZES_BODY
     ai.rewriteBody = null
   })
+  await step('order number: the AI names a different order (#91349) on a thread linked to #91348 → fixed to #91348, logged, Ready', async () => {
+    ai.cls = { topic: 'where_is_my_order' }
+    ai.body = `Hi Ms Loh! 😊\n\nYour order #91349 is being prepared and ships in the next batch.\n\n${SIGN_OFF}`
+    g.deliver({ from: 'Loh <loh@example.test>', threadId: 't-wrongnum', subject: 'Re: Order #91348 confirmed', body: 'When will it ship?\n\nRegards,\nMs Loh', at: at(1) })
+    await pollInbox(await deps(g, ai))
+    const c = await convByThread('t-wrongnum')
+    assert.equal(c.shopify_order_name, '#91348')
+    const d = (await loadConversation(db, c.id))!.drafts.at(-1)!
+    assert.ok(d.body.includes('Your order #91348 is being prepared'), d.body)
+    assert.ok(!d.body.includes('#91349'), 'the wrong number is gone')
+    assert.equal((d.body.match(/#91348/g) ?? []).length, 1, 'named once')
+    assert.equal(d.checker_ok, true, d.checker_reasons.join(' | '))
+    assert.deepEqual((await events(c.id, 'order_fixed')).map((e) => e.body), ['Draft named #91349: changed to the linked order #91348'])
+    console.log(`  wrong order number → stored draft:\n${d.body.split('\n').map((l) => `    | ${l}`).join('\n')}`)
+  })
+  await step('order number: no linked order and the AI names one the customer never gave → blocked, Needs person (never sent)', async () => {
+    ai.cls = { topic: 'where_is_my_order' }
+    ai.body = `Hi there! 😊\n\nYour order #91399 is being prepared.\n\n${SIGN_OFF}`
+    ai.rewriteBody = null
+    g.deliver({ from: 'Noor <noor@example.test>', threadId: 't-guessnum', subject: 'Parcel', body: 'Where is my parcel?', at: at(1) })
+    await pollInbox(await deps(g, ai))
+    const c = await convByThread('t-guessnum')
+    assert.equal(c.shopify_order_name, null)
+    assert.equal(c.status, 'needs_person')
+    const d = (await loadConversation(db, c.id))!.drafts.at(-1)!
+    assert.equal(d.status, 'blocked')
+    assert.ok(d.checker_reasons.some((r) => /Names order #91399, which the customer didn't give us/.test(r)), d.checker_reasons.join(' | '))
+    assert.equal((await events(c.id, 'order_fixed')).length, 0)
+    ai.cls = {}
+    ai.body = SIZES_BODY
+  })
   await step('supersede: a reply sent from an approved XCMS draft does NOT supersede the newer open draft', async () => {
     g.deliver({ from: 'Ann <ann@example.test>', threadId: 't-appr', subject: 'Sizes', body: 'Which size for kids?', at: at(3) })
     const d = await deps(g, ai)

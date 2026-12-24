@@ -42,6 +42,23 @@ const ORDER_PHRASES: Record<CsLanguage, { re: RegExp; order: RegExp; tag: (n: st
 }
 
 /** Make sure a reply names the linked order once: insert it in the first sentence about the order (EN / BM / ZH). */
+/**
+ * The AI only ever gets the linked order's facts, so any other order number in its draft is a slip
+ * (#28148 follow-up, 24 Dec 2026). Numbers the customer gave us stay; every other "#N" becomes the
+ * linked order. Returns the numbers it replaced.
+ */
+export function fixOrderNumbers(body: string, linked: string, customerOrders: string[]): { body: string; replaced: string[] } {
+  const want = linked.replace(/^#?/, '#')
+  const keep = new Set([want, ...customerOrders.map((o) => o.replace(/^#?/, '#'))])
+  const replaced: string[] = []
+  const out = body.replace(/#\s?(\d{4,6})\b/g, (m, n: string) => {
+    if (keep.has(`#${n}`)) return m
+    replaced.push(`#${n}`)
+    return want
+  })
+  return { body: out, replaced: [...new Set(replaced)] }
+}
+
 export function ensureOrderNamed(body: string, orderName: string, language: CsLanguage): string {
   const n = orderName.replace(/^#?/, '#')
   if (new RegExp(`(^|\\D)${esc(n.slice(1))}(\\D|$)`).test(body)) return body
@@ -352,15 +369,21 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
     return aiFailed(deps, conv, e)
   }
   const checkOrder = status?.order_name ?? (orderName && senderMatches ? orderName : null)
+  const customerOrders = customerOrdersIn(firstSubject, inboundText, quoted)
+  const orderFixes = new Set<string>()
   const shape = (raw: string) => {
     let b = raw.replace(BANK_PLACEHOLDER, bankBlock(deps.settings)).trim()
     // Never "We'll check your reply by <time>" (promised_update_at is still kept internally).
     b = stripReplyWait(b)
     b = ensureGreeting(b, greet.name, cls.language)
-    if (checkOrder) b = ensureOrderNamed(b, checkOrder, cls.language)
+    if (checkOrder) {
+      // A wrong order number becomes the linked order; with no linked order the checker blocks it.
+      const f = fixOrderNumbers(b, checkOrder, customerOrders)
+      for (const r of f.replaced) orderFixes.add(r)
+      b = ensureOrderNamed(f.body, checkOrder, cls.language)
+    }
     return b
   }
-  const customerOrders = customerOrdersIn(firstSubject, inboundText, quoted)
   const allowedFacts = allowedFactsFor({ firm: dayTime(firm), batches: batches.map(dayTime), status, sopSteps: sop.steps })
   const checkFor = (draft: DraftResult, b: string) => runChecker(
     deps.ai,
@@ -433,6 +456,7 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
   await logEvent(deps.db, conv.id, 'classified', `${topic} (${cls.confidence}), ${cls.language.toUpperCase()}${cls.is_angry ? ', angry' : ''}${cls.asks_for_human ? ', asks for a person' : ''}: ${cls.summary.slice(0, 200)}`)
   const rewriteNote = rewrite === 'fixed' ? ', after one rewrite' : rewrite === 'still_blocked' ? ', still blocked after one rewrite' : rewrite === 'ai_error' ? ', rewrite failed (AI error): first draft kept' : ''
   await logEvent(deps.db, conv.id, 'drafted', `v${saved.version} ${kind}: ${check.ok ? 'checker passed' : `blocked (${check.reasons.length})`}${rewriteNote}, greeting from ${GREETING_SOURCE_TEXT[greet.source]} → ${nextStatus}${opts.note ? ' (redraft with a note)' : ''}`, opts.actor ?? 'system')
+  if (orderFixes.size && checkOrder) await logEvent(deps.db, conv.id, 'order_fixed', `Draft named ${[...orderFixes].join(', ')}: changed to the linked order ${checkOrder}`)
   await label(deps, c, STATUS_LABEL[nextStatus])
   if (needsPerson) {
     await escalate(deps, c, {

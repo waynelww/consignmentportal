@@ -140,7 +140,13 @@ export function ensureGreeting(body: string, name: string | null, language: CsLa
   const first = nl >= 0 ? text.slice(0, nl) : text
   // "Hi Yen, thanks for…" on one line: replace just the greeting part.
   const inline = /^(?:hi|hello|hey|dear|hai|helo)\s+[^,!\n]{1,40}[,!]\s*(?=\S)/i.exec(first)
-  if (inline) return `${want}\n\n${text.slice(inline[0].length)}`
+  if (inline) {
+    // "Hi Yen! 😊" → "Hi Ms Loh, 😊" (an emoji alone keeps its place on the greeting line).
+    const rest = text.slice(inline[0].length)
+    const tail = /^[\p{Extended_Pictographic}\u200d\ufe0f ]+(?=\n|$)/u.exec(rest)
+    if (tail) return `${want} ${tail[0].trim()}${rest.slice(tail[0].length)}`
+    return `${want}\n\n${rest}`
+  }
   if (GREETING_START.test(first)) return `${want}${nl >= 0 ? text.slice(nl) : ''}`
   return `${want}\n\n${text}`
 }
