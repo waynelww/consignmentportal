@@ -648,6 +648,46 @@ async function adminFlow(browser, cookies, vp, phone) {
       ok(/Delivered\s*\d{1,2} [A-Z][a-z]{2}/.test((await tid(page, 'step-delivered').textContent()) ?? ''), 'delivered time missing')
       ok(!(await tid(page, 'step-due').count()), 'red due on a delivered order')
     })
+    await check(S, 'order page: #28121-like order (label made, Shopify fulfilled, no courier scan): Packed ticked at the label, Shipped current + red with the SAME label due as the late list, Delivered not due', async () => {
+      // Inserted for this check only and removed after it (it never shows in the list checks).
+      const paid = new Date(Date.now() - 3 * 86400_000).toISOString()
+      const label = new Date(Date.parse(paid) + 91 * 60_000).toISOString() // 1h31m after payment, as on #28121
+      const [o] = await rest('order_tracking', { method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify({
+        shopify_order_id: 'gid://shopify/Order/9028121', order_name: '#27890', channel: 'web', placed_at: paid, paid_at: paid,
+        customer_name: 'Test Buyer 27890', region: 'peninsula', shopify_fulfilled_at: label, shopify_tracking_no: '630000028121',
+        tracking_no: '630000028121', courier: 'J&T Express', label_at: label, flexship_status: 'Complete Distribution', flexship_read_at: label, stage: 'label',
+      }) })
+      try {
+        await rest('order_tracking_events', { method: 'POST', body: JSON.stringify([
+          { order_tracking_id: o.id, at: paid, source: 'shopify', kind: 'paid', raw_label: null },
+          { order_tracking_id: o.id, at: label, source: 'shopify', kind: 'fulfilled_in_shopify', raw_label: null },
+          { order_tracking_id: o.id, at: label, source: 'shopify', kind: 'label', raw_label: null },
+          { order_tracking_id: o.id, at: label, source: 'courier', kind: 'label', raw_label: 'Courier page read (no scans yet)' },
+        ]) })
+        const labelDueIso = execFileSync('npx', ['tsx', '-e', `import { labelDue } from './lib/orders/stages'; import { DEFAULT_TARGETS } from './lib/orders/targets'; process.stdout.write(labelDue({ paid_at: ${JSON.stringify(paid)}, placed_at: null }, DEFAULT_TARGETS).toISOString())`], { cwd: root, encoding: 'utf8' })
+        await page.goto('http://localhost:3000/admin/orders/27890')
+        await tid(page, 'team-line').waitFor()
+        const st = async (k) => tid(page, `step-${k}`).getAttribute('data-state')
+        ok(await st('paid') === 'done' && await st('packed') === 'done', `paid ${await st('paid')} packed ${await st('packed')}`)
+        ok(await st('shipped') === 'late', `shipped is ${await st('shipped')} (must be the red current step, not ticked)`)
+        ok(await st('delivered') === 'todo', `delivered is ${await st('delivered')}`)
+        ok(((await tid(page, 'step-packed').textContent()) ?? '').includes(appDayTime(label)), 'Packed time is not the label time')
+        ok(!/\d{1,2} [A-Z][a-z]{2}/.test(((await tid(page, 'step-shipped').textContent()) ?? '').replace(/due .*/, '')), 'Shipped shows a done time')
+        ok((await tid(page, 'step-due').count()) === 1, 'one red due')
+        const due = ((await tid(page, 'step-shipped').locator('[data-testid="step-due"]').textContent()) ?? '').trim()
+        ok(due === `due ${appDayTime(labelDueIso)}`, `${due} vs label due ${appDayTime(labelDueIso)}`)
+        // The late list (Details) gives the same time for the step.
+        await tid(page, 'details-toggle').click()
+        const lateText = (await tid(page, 'late-list').textContent()) ?? ''
+        ok(lateText.includes(`Label was due ${appDayTime(labelDueIso)}`), lateText)
+        ok(!(await tid(page, 'step-delivered').locator('[data-testid="step-due"]').count()), 'due on Delivered')
+        await tid(page, 'details-toggle').click()
+      } finally {
+        await rest(`order_tracking?id=eq.${o.id}`, { method: 'DELETE' })
+      }
+      await page.goto('http://localhost:3000/admin/orders/27803')
+      await tid(page, 'team-line').waitFor()
+    })
     await check(S, 'order page: key facts (customer, tel:/mailto: contact, tracking no → courier, expected delivery)', async () => {
       const f = (await tid(page, 'key-facts').textContent()) ?? ''
       ok(/Customer/.test(f) && /Contact/.test(f) && /Tracking no/.test(f) && /Expected delivery/.test(f), f)

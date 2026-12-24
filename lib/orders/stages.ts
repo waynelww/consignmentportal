@@ -32,6 +32,20 @@ export function flexshipRank(status: string | null | undefined): number {
   return FLEXSHIP_FLOW.indexOf((status ?? '') as (typeof FLEXSHIP_FLOW)[number])
 }
 
+/** Flexship says the parcel has left it (Stock Out or Delivered): the courier has it. */
+export function flexshipHandedOver(status: string | null | undefined): boolean {
+  return flexshipRank(status) >= flexshipRank('Stock Out')
+}
+
+/**
+ * Fulfilled in Shopify (label made) but no courier has the parcel: no pickup scan, Flexship not
+ * at Stock Out, not by hand, not delivered. The "fulfilled_not_shipped" case and the order page's
+ * late list both use this, with the LABEL due time, so their times always match.
+ */
+export function fulfilledNotShipped(o: StageFacts): boolean {
+  return !!o.shopify_fulfilled_at && !sentByHand(o) && !o.picked_up_at && !flexshipHandedOver(o.flexship_status) && !o.delivered_at
+}
+
 /** Flexship has started picking (status at or past Picking Completed). */
 export function flexshipStartedPicking(status: string | null | undefined): boolean {
   return flexshipRank(status) >= flexshipRank('Picking Completed')
@@ -286,8 +300,7 @@ export function expectedCases(o: CaseFacts, now: Date, t: Targets): ExpectedCase
   if (o.flexship_stock_issue && !byHand && !hasLabel && !delivered) {
     out.push({ type: 'insufficient_stock', summary: `Flexship says insufficient stock${o.skus ? `: ${o.skus}` : ''}`, lateMs: 0 })
   }
-  const flexshipShipped = flexshipRank(o.flexship_status) >= flexshipRank('Stock Out')
-  if (o.shopify_fulfilled_at && !byHand && !o.picked_up_at && !flexshipShipped && !delivered && late(lDue) > 0) {
+  if (fulfilledNotShipped(o) && late(lDue) > 0) {
     out.push({ type: 'fulfilled_not_shipped', summary: `Fulfilled in Shopify but not shipped; label was due ${fmtDayTime(lDue!)}`, lateMs: late(lDue) })
   }
   if (!hasLabel && !delivered && stage !== 'refused' && late(lDue) > 0) {

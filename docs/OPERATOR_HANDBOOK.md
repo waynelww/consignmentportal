@@ -669,11 +669,20 @@ emails and WhatsApp to Flexship are later steps.
       with the same on a phone; 50 a page.
   - `/admin/orders/<order no>`:
     - Top card: order no, status pill, the team line, and a progress line
-      Paid → Packed → Shipped → Delivered. Each done step is ticked with its
-      time (Packed = label made or Shopify fulfilled; Shipped = picked up or
-      Shopify fulfilled; Delivered = delivered). The current step is yellow,
-      red with "due <time>" when the order is late (first item of the late
-      list). Done and cancelled orders have no current step. "Sent by hand
+      Paid → Packed → Shipped → Delivered, from the pure `orderProgress()` in
+      `lib/orders/progress.ts` (since 24 Dec 2026, #28121). Each done step is
+      ticked with its time: Packed = label made (Flexship label / Delivery
+      Order time); Shipped = ONLY when the courier has the parcel (first
+      courier pickup / scan, or Flexship Stock Out / Delivered; a label or a
+      Shopify fulfillment alone is not shipped; sent by hand with no tracking =
+      the Shopify fulfilled time); Delivered = delivered. A later step done
+      ticks the earlier ones. The current step is yellow, red with
+      "due <time>" when past due. That time is the earliest late-list item
+      for that step (`LateItem.step`: Label → Packed with no label; Label
+      (fulfilled in Shopify, not shipped) and J&T pickup → Shipped; Next J&T
+      scan and Delivery → Delivered), the same due times as the open problems
+      ("No label yet", "Fulfilled in Shopify but not shipped; label was due …",
+      "Label made, no J&T pickup"). Done and cancelled orders have no current step. "Sent by hand
       (Office)" / "Placed by hand in Flexship" stay as a small tag.
     - Key facts: Customer, Contact (phone `tel:`, email `mailto:`), Tracking no
       (tap → J&T tracking; GDEX shows the number only) and courier, Expected
