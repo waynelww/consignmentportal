@@ -39,6 +39,7 @@ import {
   PackageSearch,
   Inbox,
   ShoppingBag,
+  Music2,
 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
@@ -56,6 +57,7 @@ const NAV_SECTIONS = [
       { label: 'Dashboard', href: '/admin/dashboard', icon: LayoutDashboard },
       { label: 'Orders', href: '/admin/orders', icon: PackageSearch },
       { label: 'Shopee orders', href: '/admin/shopee', icon: ShoppingBag },
+      { label: 'TikTok orders', href: '/admin/tiktok', icon: Music2 },
       { label: 'Customer service', href: '/admin/cs', icon: Inbox },
     ],
   },
@@ -170,6 +172,8 @@ function getPageTitle(pathname: string): string {
     [/^\/admin\/orders\/[^/]+$/, 'Order'],
     [/^\/admin\/shopee\/settings$/, 'Shopee orders · Settings'],
     [/^\/admin\/shopee\/[^/]+$/, 'Shopee order'],
+    [/^\/admin\/tiktok\/settings$/, 'TikTok orders · Settings'],
+    [/^\/admin\/tiktok\/[^/]+$/, 'TikTok order'],
     [/^\/admin\/cs\/settings$/, 'Customer service · Settings'],
     [/^\/admin\/cs\/sops$/, 'Customer service · SOPs'],
     [/^\/admin\/cs\/[^/]+$/, 'Customer service · Conversation'],
@@ -182,6 +186,7 @@ function getPageTitle(pathname: string): string {
     '/admin/notifications': 'Notifications',
     '/admin/orders': 'Orders',
     '/admin/shopee': 'Shopee orders',
+    '/admin/tiktok': 'TikTok orders',
     '/admin/cs': 'Customer service',
     '/admin/dashboard': 'Dashboard',
     '/admin/stores': 'Stores',
