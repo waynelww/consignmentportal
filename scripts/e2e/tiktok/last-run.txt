@@ -1,0 +1,370 @@
+TikTok orders E2E — 2026-12-24T04:12:10.500Z — 247/247 passed, 120 clicks
+PASS | access | signed-out: /admin/tiktok → /login
+PASS | access | event PT (POS cookie): /admin/tiktok → /login
+PASS | access | store owner: /admin/tiktok redirected away
+PASS | access | signed-out: /admin/tiktok/settings → /login
+PASS | access | event PT (POS cookie): /admin/tiktok/settings → /login
+PASS | access | store owner: /admin/tiktok/settings redirected away
+PASS | access | signed-out: /admin/tiktok/576461413000000001 → /login
+PASS | access | event PT (POS cookie): /admin/tiktok/576461413000000001 → /login
+PASS | access | store owner: /admin/tiktok/576461413000000001 redirected away
+PASS | access | signed-out: /api/admin/tiktok/orders is 401
+PASS | access | event PT: /api/admin/tiktok/orders is 401
+PASS | access | store owner: /api/admin/tiktok/orders is 403
+PASS | access | signed-out: /api/admin/tiktok/orders?id=576461413000000001 is 401
+PASS | access | event PT: /api/admin/tiktok/orders?id=576461413000000001 is 401
+PASS | access | store owner: /api/admin/tiktok/orders?id=576461413000000001 is 403
+PASS | access | signed-out: /api/admin/tiktok/orders/576461413000000001 is 401
+PASS | access | event PT: /api/admin/tiktok/orders/576461413000000001 is 401
+PASS | access | store owner: /api/admin/tiktok/orders/576461413000000001 is 403
+PASS | access | signed-out: /api/admin/tiktok/settings is 401
+PASS | access | event PT: /api/admin/tiktok/settings is 401
+PASS | access | store owner: /api/admin/tiktok/settings is 403
+PASS | access | signed-out: /api/tiktok/connect is 401
+PASS | access | event PT: /api/tiktok/connect is 401
+PASS | access | store owner: /api/tiktok/connect is 403
+PASS | access | POST settings (disconnect/test): signed-out 401, PT 401, store owner 403
+PASS | access | callback without an admin saves nothing (→ not-admin)
+PASS | access | ops manager: settings API is 200
+PASS | access | anon key reads no TikTok rows from hr_secrets
+PASS | desktop 1280 | orders (not connected): plain error + Go to Settings
+PASS | desktop 1280 | nav: "TikTok orders" next to "Shopee orders"
+PASS | desktop 1280 | orders (not connected): no sideways scroll
+PASS | desktop 1280 | orders (not connected): taps ≥40px
+PASS | desktop 1280 | Go to Settings → settings page ("Live shop", redirect URL, no Test/Disconnect yet)
+PASS | desktop 1280 | Settings says "Live shop" + the TikTok host in use (override → mock, name only)
+PASS | desktop 1280 | settings (not connected): no sideways scroll
+PASS | desktop 1280 | settings (not connected): taps ≥40px
+PASS | desktop 1280 | not connected: no console errors
+PASS | desktop 1280 | not connected: no unexpected 4xx/5xx
+PASS | desktop 1280 | not connected: no token, cipher or app secret reached the browser
+PASS | desktop 1280 | Connect TikTok Shop → callback checks state, saves tokens + shop, shows the shop
+PASS | desktop 1280 | settings API sends no token, cipher or secret
+PASS | desktop 1280 | settings (connected): no sideways scroll
+PASS | desktop 1280 | settings (connected): taps ≥40px
+PASS | desktop 1280 | Dismiss clears the result
+PASS | desktop 1280 | Test connection (calls Shops) shows the shop name
+PASS | desktop 1280 | token expiring → refreshed automatically (token/refresh, both tokens saved)
+PASS | desktop 1280 | TikTok refuses the access token → one refresh + retry, still works
+PASS | desktop 1280 | scope awaiting review → plain message, stays connected
+PASS | desktop 1280 | bad state → plain message + Try again reconnects
+PASS | desktop 1280 | seller denies at TikTok (code=null&error) → "cancelled" + Try again, still connected
+PASS | desktop 1280 | sign-in lists no shop → "MAIN TikTok Shop login, not the 012 sub-account", nothing replaced
+PASS | desktop 1280 | settings (result + Try again): no sideways scroll
+PASS | desktop 1280 | settings (result + Try again): taps ≥40px
+PASS | desktop 1280 | Dismiss (no shop) and Back to orders
+PASS | desktop 1280 | connect: no console errors
+PASS | desktop 1280 | connect: no unexpected 4xx/5xx
+PASS | desktop 1280 | connect: no token, cipher or app secret reached the browser
+PASS | desktop 1280 | list: first 50 orders of the last 15 days, columns right
+PASS | desktop 1280 | orders list: no sideways scroll
+PASS | desktop 1280 | orders list: taps ≥40px
+PASS | desktop 1280 | Load more → all 62
+PASS | desktop 1280 | tab Unpaid: only its statuses
+PASS | desktop 1280 | tab Awaiting shipment: only its statuses
+PASS | desktop 1280 | tab Awaiting collection: only its statuses
+PASS | desktop 1280 | tab In transit: only its statuses
+PASS | desktop 1280 | tab Delivered: only its statuses
+PASS | desktop 1280 | tab Completed: only its statuses
+PASS | desktop 1280 | tab Cancelled: only its statuses
+PASS | desktop 1280 | tab All: back to everything
+PASS | desktop 1280 | Older → previous 15 days (3 orders), then empty, then stops at 90 days
+PASS | desktop 1280 | orders (empty range): no sideways scroll
+PASS | desktop 1280 | orders (empty range): taps ≥40px
+PASS | desktop 1280 | Newer steps back to the last 15 days
+PASS | desktop 1280 | search text (buyer name as TikTok shows it / item): filters loaded rows only, says so
+PASS | desktop 1280 | search exact order id → that order from TikTok (even outside the window)
+PASS | desktop 1280 | orders (search error): no sideways scroll
+PASS | desktop 1280 | orders (search error): taps ≥40px
+PASS | desktop 1280 | search unknown order id → plain "No TikTok order" + Retry
+PASS | desktop 1280 | list + search: no console errors
+PASS | desktop 1280 | list + search: no unexpected 4xx/5xx
+PASS | desktop 1280 | list + search: no token, cipher or app secret reached the browser
+PASS | desktop 1280 | rate limit once → wait + retry, page loads
+PASS | desktop 1280 | orders (busy): no sideways scroll
+PASS | desktop 1280 | orders (busy): taps ≥40px
+PASS | desktop 1280 | rate limit twice → "TikTok is busy, try again in a minute" + Retry works
+PASS | desktop 1280 | scope awaiting review on the list → plain message + Retry works after approval
+PASS | desktop 1280 | rate limit + scope: no console errors
+PASS | desktop 1280 | rate limit + scope: no unexpected 4xx/5xx
+PASS | desktop 1280 | rate limit + scope: no token, cipher or app secret reached the browser
+PASS | desktop 1280 | open an order from the list
+PASS | desktop 1280 | order page: items (SKU, name, qty), totals, payment status, provider, tracking newest first, masked note
+PASS | desktop 1280 | order page: no sideways scroll
+PASS | desktop 1280 | order page: taps ≥40px
+PASS | desktop 1280 | Copy order id
+PASS | desktop 1280 | Copy tracking no
+PASS | desktop 1280 | Open in TikTok Seller Center (link only, new tab)
+PASS | desktop 1280 | recipient shown in full when TikTok sends it, no grey note
+PASS | desktop 1280 | unpaid order: no tracking call, Copy tracking no disabled, "Unpaid", details hidden note
+PASS | desktop 1280 | shipped order with no events yet → plain line, page still works
+PASS | desktop 1280 | unknown order → plain error + Retry, never blank
+PASS | desktop 1280 | order page (error): no sideways scroll
+PASS | desktop 1280 | order page (error): taps ≥40px
+PASS | desktop 1280 | Back to TikTok orders (order page)
+PASS | desktop 1280 | order page: no console errors
+PASS | desktop 1280 | order page: no unexpected 4xx/5xx
+PASS | desktop 1280 | order page: no token, cipher or app secret reached the browser
+PASS | desktop 1280 | refresh token dead → "TikTok disconnected — reconnect" + ONE alert | 2 notifications (one per admin/ops person)
+PASS | desktop 1280 | orders (disconnected): no sideways scroll
+PASS | desktop 1280 | orders (disconnected): taps ≥40px
+PASS | desktop 1280 | settings shows Disconnected — reconnect
+PASS | desktop 1280 | settings (disconnected): no sideways scroll
+PASS | desktop 1280 | settings (disconnected): taps ≥40px
+PASS | desktop 1280 | Reconnect (from orders error) → connected again, orders load
+PASS | desktop 1280 | disconnected: no console errors
+PASS | desktop 1280 | disconnected: no unexpected 4xx/5xx
+PASS | desktop 1280 | disconnected: no token, cipher or app secret reached the browser
+PASS | desktop 1280 | disconnect dialog: no sideways scroll
+PASS | desktop 1280 | disconnect dialog: taps ≥40px
+PASS | desktop 1280 | Disconnect → Cancel keeps it
+PASS | desktop 1280 | Disconnect → deletes both hr_secrets rows
+PASS | desktop 1280 | disconnect: no console errors
+PASS | desktop 1280 | disconnect: no unexpected 4xx/5xx
+PASS | desktop 1280 | disconnect: no token, cipher or app secret reached the browser
+PASS | desktop 1280 | mock: only read-only TikTok calls were made, every sign valid, token only in the header | GET /open/authorize 5, GET /api/v2/token/get 4, GET /authorization/202309/shops 9, GET /api/v2/token/refresh 3, POST /order/202309/orders/search 31, GET /order/202309/orders 9, GET /fulfillment/202309/orders/{id}/tracking 3
+PASS | desktop 1280 · missing secret | orders: names the missing variable (never a value), Go to Settings, no crash
+PASS | desktop 1280 · missing secret | orders (missing secret): no sideways scroll
+PASS | desktop 1280 · missing secret | orders (missing secret): taps ≥40px
+PASS | desktop 1280 · missing secret | Go to Settings → missing secret named, NO Connect / Test buttons
+PASS | desktop 1280 · missing secret | http API override ignored → open-api.tiktokglobalshop.com
+PASS | desktop 1280 · missing secret | settings (missing secret): no sideways scroll
+PASS | desktop 1280 · missing secret | settings (missing secret): taps ≥40px
+PASS | desktop 1280 · missing secret | connect route → settings?tiktok=missing-env (no Try again)
+PASS | desktop 1280 · missing secret | order page: same plain message, Back works
+PASS | desktop 1280 · missing secret | other admin pages still work
+PASS | desktop 1280 · missing secret | missing secret: no console errors
+PASS | desktop 1280 · missing secret | missing secret: no unexpected 4xx/5xx
+PASS | desktop 1280 · missing secret | missing secret: no token, cipher or app secret reached the browser
+PASS | phone 390 | orders (not connected): plain error + Go to Settings
+PASS | phone 390 | nav: "TikTok orders" next to "Shopee orders" | menu is a drawer on phone (checked on desktop)
+PASS | phone 390 | orders (not connected): no sideways scroll
+PASS | phone 390 | orders (not connected): taps ≥40px
+PASS | phone 390 | Go to Settings → settings page ("Live shop", redirect URL, no Test/Disconnect yet)
+PASS | phone 390 | Settings says "Live shop" + the TikTok host in use (override → mock, name only)
+PASS | phone 390 | settings (not connected): no sideways scroll
+PASS | phone 390 | settings (not connected): taps ≥40px
+PASS | phone 390 | not connected: no console errors
+PASS | phone 390 | not connected: no unexpected 4xx/5xx
+PASS | phone 390 | not connected: no token, cipher or app secret reached the browser
+PASS | phone 390 | Connect TikTok Shop → callback checks state, saves tokens + shop, shows the shop
+PASS | phone 390 | settings API sends no token, cipher or secret
+PASS | phone 390 | settings (connected): no sideways scroll
+PASS | phone 390 | settings (connected): taps ≥40px
+PASS | phone 390 | Dismiss clears the result
+PASS | phone 390 | Test connection (calls Shops) shows the shop name
+PASS | phone 390 | token expiring → refreshed automatically (token/refresh, both tokens saved)
+PASS | phone 390 | TikTok refuses the access token → one refresh + retry, still works
+PASS | phone 390 | scope awaiting review → plain message, stays connected
+PASS | phone 390 | bad state → plain message + Try again reconnects
+PASS | phone 390 | seller denies at TikTok (code=null&error) → "cancelled" + Try again, still connected
+PASS | phone 390 | sign-in lists no shop → "MAIN TikTok Shop login, not the 012 sub-account", nothing replaced
+PASS | phone 390 | settings (result + Try again): no sideways scroll
+PASS | phone 390 | settings (result + Try again): taps ≥40px
+PASS | phone 390 | Dismiss (no shop) and Back to orders
+PASS | phone 390 | connect: no console errors
+PASS | phone 390 | connect: no unexpected 4xx/5xx
+PASS | phone 390 | connect: no token, cipher or app secret reached the browser
+PASS | phone 390 | list: first 50 orders of the last 15 days, columns right
+PASS | phone 390 | orders list: no sideways scroll
+PASS | phone 390 | orders list: taps ≥40px
+PASS | phone 390 | Load more → all 62
+PASS | phone 390 | tab Unpaid: only its statuses
+PASS | phone 390 | tab Awaiting shipment: only its statuses
+PASS | phone 390 | tab Awaiting collection: only its statuses
+PASS | phone 390 | tab In transit: only its statuses
+PASS | phone 390 | tab Delivered: only its statuses
+PASS | phone 390 | tab Completed: only its statuses
+PASS | phone 390 | tab Cancelled: only its statuses
+PASS | phone 390 | tab All: back to everything
+PASS | phone 390 | Older → previous 15 days (3 orders), then empty, then stops at 90 days
+PASS | phone 390 | orders (empty range): no sideways scroll
+PASS | phone 390 | orders (empty range): taps ≥40px
+PASS | phone 390 | Newer steps back to the last 15 days
+PASS | phone 390 | search text (buyer name as TikTok shows it / item): filters loaded rows only, says so
+PASS | phone 390 | search exact order id → that order from TikTok (even outside the window)
+PASS | phone 390 | orders (search error): no sideways scroll
+PASS | phone 390 | orders (search error): taps ≥40px
+PASS | phone 390 | search unknown order id → plain "No TikTok order" + Retry
+PASS | phone 390 | list + search: no console errors
+PASS | phone 390 | list + search: no unexpected 4xx/5xx
+PASS | phone 390 | list + search: no token, cipher or app secret reached the browser
+PASS | phone 390 | rate limit once → wait + retry, page loads
+PASS | phone 390 | orders (busy): no sideways scroll
+PASS | phone 390 | orders (busy): taps ≥40px
+PASS | phone 390 | rate limit twice → "TikTok is busy, try again in a minute" + Retry works
+PASS | phone 390 | scope awaiting review on the list → plain message + Retry works after approval
+PASS | phone 390 | rate limit + scope: no console errors
+PASS | phone 390 | rate limit + scope: no unexpected 4xx/5xx
+PASS | phone 390 | rate limit + scope: no token, cipher or app secret reached the browser
+PASS | phone 390 | open an order from the list
+PASS | phone 390 | order page: items (SKU, name, qty), totals, payment status, provider, tracking newest first, masked note
+PASS | phone 390 | order page: no sideways scroll
+PASS | phone 390 | order page: taps ≥40px
+PASS | phone 390 | Copy order id
+PASS | phone 390 | Copy tracking no
+PASS | phone 390 | Open in TikTok Seller Center (link only, new tab)
+PASS | phone 390 | recipient shown in full when TikTok sends it, no grey note
+PASS | phone 390 | unpaid order: no tracking call, Copy tracking no disabled, "Unpaid", details hidden note
+PASS | phone 390 | shipped order with no events yet → plain line, page still works
+PASS | phone 390 | unknown order → plain error + Retry, never blank
+PASS | phone 390 | order page (error): no sideways scroll
+PASS | phone 390 | order page (error): taps ≥40px
+PASS | phone 390 | Back to TikTok orders (order page)
+PASS | phone 390 | order page: no console errors
+PASS | phone 390 | order page: no unexpected 4xx/5xx
+PASS | phone 390 | order page: no token, cipher or app secret reached the browser
+PASS | phone 390 | refresh token dead → "TikTok disconnected — reconnect" + ONE alert | 2 notifications (one per admin/ops person)
+PASS | phone 390 | orders (disconnected): no sideways scroll
+PASS | phone 390 | orders (disconnected): taps ≥40px
+PASS | phone 390 | settings shows Disconnected — reconnect
+PASS | phone 390 | settings (disconnected): no sideways scroll
+PASS | phone 390 | settings (disconnected): taps ≥40px
+PASS | phone 390 | Reconnect (from orders error) → connected again, orders load
+PASS | phone 390 | disconnected: no console errors
+PASS | phone 390 | disconnected: no unexpected 4xx/5xx
+PASS | phone 390 | disconnected: no token, cipher or app secret reached the browser
+PASS | phone 390 | disconnect dialog: no sideways scroll
+PASS | phone 390 | disconnect dialog: taps ≥40px
+PASS | phone 390 | Disconnect → Cancel keeps it
+PASS | phone 390 | Disconnect → deletes both hr_secrets rows
+PASS | phone 390 | disconnect: no console errors
+PASS | phone 390 | disconnect: no unexpected 4xx/5xx
+PASS | phone 390 | disconnect: no token, cipher or app secret reached the browser
+PASS | phone 390 | mock: only read-only TikTok calls were made, every sign valid, token only in the header | GET /open/authorize 5, GET /api/v2/token/get 4, GET /authorization/202309/shops 9, GET /api/v2/token/refresh 3, POST /order/202309/orders/search 31, GET /order/202309/orders 9, GET /fulfillment/202309/orders/{id}/tracking 3
+PASS | phone 390 · missing secret | orders: names the missing variable (never a value), Go to Settings, no crash
+PASS | phone 390 · missing secret | orders (missing secret): no sideways scroll
+PASS | phone 390 · missing secret | orders (missing secret): taps ≥40px
+PASS | phone 390 · missing secret | Go to Settings → missing secret named, NO Connect / Test buttons
+PASS | phone 390 · missing secret | http API override ignored → open-api.tiktokglobalshop.com
+PASS | phone 390 · missing secret | settings (missing secret): no sideways scroll
+PASS | phone 390 · missing secret | settings (missing secret): taps ≥40px
+PASS | phone 390 · missing secret | connect route → settings?tiktok=missing-env (no Try again)
+PASS | phone 390 · missing secret | order page: same plain message, Back works
+PASS | phone 390 · missing secret | other admin pages still work
+PASS | phone 390 · missing secret | missing secret: no console errors
+PASS | phone 390 · missing secret | missing secret: no unexpected 4xx/5xx
+PASS | phone 390 · missing secret | missing secret: no token, cipher or app secret reached the browser
+PASS | logs | app logs hold no token, app secret, cipher, buyer name, phone or address | 78 [tiktok] lines
+
+Clicks:
+desktop 1280 · Go to Settings (not connected)
+desktop 1280 · Connect TikTok Shop
+desktop 1280 · Dismiss (connected)
+desktop 1280 · Test connection
+desktop 1280 · Test connection (refresh)
+desktop 1280 · Test connection (token refused)
+desktop 1280 · Test connection (scope not approved)
+desktop 1280 · Try again (bad state)
+desktop 1280 · Reconnect (denied at TikTok)
+desktop 1280 · Reconnect (no shop for this sign-in)
+desktop 1280 · Dismiss (no shop)
+desktop 1280 · Back to TikTok orders (settings)
+desktop 1280 · Load more
+desktop 1280 · Tab Unpaid
+desktop 1280 · Tab Awaiting shipment
+desktop 1280 · Tab Awaiting collection
+desktop 1280 · Tab In transit
+desktop 1280 · Tab Delivered
+desktop 1280 · Tab Completed
+desktop 1280 · Tab Cancelled
+desktop 1280 · Tab All
+desktop 1280 · Older (15–30 days)
+desktop 1280 · Older (30–45 days)
+desktop 1280 · Older (step 3)
+desktop 1280 · Older (step 4)
+desktop 1280 · Older (step 5)
+desktop 1280 · Newer (step 4)
+desktop 1280 · Newer (step 3)
+desktop 1280 · Newer (step 2)
+desktop 1280 · Newer (step 1)
+desktop 1280 · Newer (step 0)
+desktop 1280 · Search "z***e" (buyer name)
+desktop 1280 · Search "Bamboo" (item)
+desktop 1280 · Search (no match)
+desktop 1280 · Clear search
+desktop 1280 · Search exact order id (older order)
+desktop 1280 · Search unknown order id
+desktop 1280 · Retry (unknown order id)
+desktop 1280 · Clear search (after error)
+desktop 1280 · Tab Completed (rate limited once)
+desktop 1280 · Tab All (rate limited twice)
+desktop 1280 · Retry (busy)
+desktop 1280 · Tab In transit (scope not approved)
+desktop 1280 · Retry (scope approved)
+desktop 1280 · Tab All (after scope)
+desktop 1280 · Open order (list)
+desktop 1280 · Copy order id
+desktop 1280 · Copy tracking no
+desktop 1280 · Open in TikTok Seller Center
+desktop 1280 · Retry (order page, unknown)
+desktop 1280 · Back to TikTok orders (order page)
+desktop 1280 · Settings (from orders)
+desktop 1280 · Reconnect (orders error)
+desktop 1280 · Disconnect (open dialog)
+desktop 1280 · Cancel (disconnect)
+desktop 1280 · Disconnect (open dialog again)
+desktop 1280 · Disconnect (confirm)
+desktop 1280 · missing secret · Go to Settings (missing secret)
+desktop 1280 · missing secret · Dismiss (missing secret)
+desktop 1280 · missing secret · Back to TikTok orders (missing secret)
+phone 390 · Go to Settings (not connected)
+phone 390 · Connect TikTok Shop
+phone 390 · Dismiss (connected)
+phone 390 · Test connection
+phone 390 · Test connection (refresh)
+phone 390 · Test connection (token refused)
+phone 390 · Test connection (scope not approved)
+phone 390 · Try again (bad state)
+phone 390 · Reconnect (denied at TikTok)
+phone 390 · Reconnect (no shop for this sign-in)
+phone 390 · Dismiss (no shop)
+phone 390 · Back to TikTok orders (settings)
+phone 390 · Load more
+phone 390 · Tab Unpaid
+phone 390 · Tab Awaiting shipment
+phone 390 · Tab Awaiting collection
+phone 390 · Tab In transit
+phone 390 · Tab Delivered
+phone 390 · Tab Completed
+phone 390 · Tab Cancelled
+phone 390 · Tab All
+phone 390 · Older (15–30 days)
+phone 390 · Older (30–45 days)
+phone 390 · Older (step 3)
+phone 390 · Older (step 4)
+phone 390 · Older (step 5)
+phone 390 · Newer (step 4)
+phone 390 · Newer (step 3)
+phone 390 · Newer (step 2)
+phone 390 · Newer (step 1)
+phone 390 · Newer (step 0)
+phone 390 · Search "z***e" (buyer name)
+phone 390 · Search "Bamboo" (item)
+phone 390 · Search (no match)
+phone 390 · Clear search
+phone 390 · Search exact order id (older order)
+phone 390 · Search unknown order id
+phone 390 · Retry (unknown order id)
+phone 390 · Clear search (after error)
+phone 390 · Tab Completed (rate limited once)
+phone 390 · Tab All (rate limited twice)
+phone 390 · Retry (busy)
+phone 390 · Tab In transit (scope not approved)
+phone 390 · Retry (scope approved)
+phone 390 · Tab All (after scope)
+phone 390 · Open order (list)
+phone 390 · Copy order id
+phone 390 · Copy tracking no
+phone 390 · Open in TikTok Seller Center
+phone 390 · Retry (order page, unknown)
+phone 390 · Back to TikTok orders (order page)
+phone 390 · Settings (from orders)
+phone 390 · Reconnect (orders error)
+phone 390 · Disconnect (open dialog)
+phone 390 · Cancel (disconnect)
+phone 390 · Disconnect (open dialog again)
+phone 390 · Disconnect (confirm)
+phone 390 · missing secret · Go to Settings (missing secret)
+phone 390 · missing secret · Dismiss (missing secret)
+phone 390 · missing secret · Back to TikTok orders (missing secret)
