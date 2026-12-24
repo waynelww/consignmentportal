@@ -2792,6 +2792,109 @@ straight into CM **BACK** stock.
 8. Open `/cm` on the till device, PIN login, open the first shift of the day
    (`shift/open`, with the float). Later shifts start through the handover.
 
+### CM PT pay (weekly part-timer pay, `/admin/central-market/pt-pay`)
+
+Replaces the "CM PT" tab of the "Faiz Sheets (Event Management)" Google Sheet as the
+record of CM part-timer pay. **Admins only** (super_admin, ops_manager: `requireCmAdmin`).
+PTs never see pay, other PTs' sales or any bank details; the `/cm` till staff list and the
+PT session carry no bank columns. Migration: `20261227_cm_pt_pay.sql` — **apply it before
+deploying the code** (the CM staff API selects the new bank columns).
+
+**Pages** (Central Market → PT pay; the `?w=` week is kept across the tabs):
+- **Roster** — Thu–Wed, Morning/Evening per day, one PT or nobody per shift, optional note.
+  Each pick saves on change; a note saves when you leave the box. A roster change does not
+  change a saved week until it is recalculated (and an approved week until it is reopened).
+- **Week** — Calculate (draft) → table of lines, flags at the top (sales with no PT rostered,
+  RM0 shift, missing bank details, inactive/unknown PT, sales outside shift hours), totals
+  per PT and for the week. Recalculate (draft only), Approve (locks), Reopen (reason ≥5
+  letters, logged), Export CSV, Write to sheet (approved only). The log at the bottom shows
+  every calculate, approve, reopen and sheet write with who and when.
+- **Payout list** — name, bank, **full** account number, total. The only screen (with its CSV)
+  that shows full account numbers; everywhere else shows `•••• 1234`. Approved weeks use the
+  bank details snapshotted at approval, so later edits to a PT don't change history.
+- **History** — every week, newest first, status, totals, approved by/at, sheet written at; CSV.
+- **PTs** — add/edit name, phone, bank name, bank account no. (masked in the list; leaving the
+  box blank keeps the number; "Remove account no." clears it), active. Import PTs from sheet:
+  reads names/phones/bank from the CM PT tab **read-only** (never column E, the IC), shows a
+  preview, saves only the ticked rows after a confirm; existing PTs only get empty fields filled.
+
+**Pay rules** (`lib/cm/pt-pay-config.ts` holds the shift times, rate and tiers;
+`lib/cm/pt-pay.ts` the calculator; unit tests `scripts/test-cm-pt-pay.ts`):
+- Week Thursday–Wednesday, Asia/Kuala_Lumpur. Weekday shifts 10am–4pm / 4pm–10pm (6 h);
+  weekend 10am–5pm / 3pm–10pm (7 h). On weekends the 3–5pm sales are summed and split 50/50
+  between the two shifts (odd sen goes to the morning).
+- Base RM10/h. Commission per shift, highest tier only: ≥RM400 +20, ≥RM600 +50, ≥RM1200 +100.
+- Same PT both shifts = full day: 12 h, base RM120, plus each shift's own commission; pay sits
+  on the morning line, the evening line shows its sales and commission with pay blank.
+- Sales with nobody rostered make no line and a flag. Rostered with RM0 sales = base pay + flag.
+  Everything in sen, rounded to 2 dp.
+
+**Sales source — chosen per day** by `CM_TILL_START` in `lib/cm/pt-pay-config.ts`
+(`'2026-12-28'`, MYT). A week that spans it mixes the two (Thu 24 – Wed 30 Dec 2026: Shopify
+24–27, till 28–30); the week page says so ("Sales: Shopify POS 24–27 Dec · XCMS till 28–30 Dec").
+- **Days before the cutover: Shopify POS orders** (read-only, existing admin token, `read_orders`).
+  Orders by `processed_at` for the MYT week, `test:false -status:cancelled`, paged 250 at a time;
+  kept only if `retailLocation.name` is exactly "Central Market (Kiosk)" and not cancelled/test
+  (checked again in code). Each order counts min(current total, original total − refunded), in
+  shop money (after discounts, incl. tax, minus refunds and returns), in the MYT hour of
+  `processedAt`. The note on the week says how many orders were counted and skipped.
+  **ShopifyQL is only a fallback** when orders are refused for access and the token has
+  `read_reports`. The live custom app (297919840257) has **no** `read_reports`, so ShopifyQL
+  fails there by design. Any other Shopify error stops the calculation with the exact error
+  (nothing saved).
+  **60-day limit:** `read_orders` only sees the last 60 days of orders. A week that starts over
+  59 days ago (e.g. a reopened December week recalculated in March) is **refused** with a clear
+  message unless the token also has `read_all_orders` (checked via the app's access scopes),
+  instead of being paid as if it had no sales. Approved weeks keep their saved sales and are
+  not affected; only a recalculation is.
+- **Days from the cutover: XCMS's own till**, `cm_sales` with `is_test = false` and
+  `voided_at IS NULL`, on its `business_day`, by the MYT hour of `created_at`. `created_at` is
+  stamped by the server when the sale reaches it, so an offline sale counts in the hour it synced.
+  Shopify is still read for these days, only to flag sales rung on Shopify after the switch;
+  if Shopify can't be read, a till-only week still calculates, with a flag.
+- Extra flags: **"No XCMS till sales at all on this day"** (a till day that has ended, MYT
+  midnight passed, with nothing; days still running or to come are not flagged, so a mid-week
+  calculation stays clean) and
+  **"Shopify POS sales at Central Market (Kiosk) after the till switch"** (not counted; someone
+  may still be ringing sales on Shopify).
+- Every hour is cached on the week with its source (`cm_pay_weeks.hourly_sales` items
+  `{h, s, src}`, `totals.day_sources`, `sales_fetched_at`, `sales_source_note`), so an approved
+  week never changes if Shopify or the till later does.
+
+**Roster suggestions (till days).** From 28 Dec the roster shows **"Suggested from till"** per
+shift: the PT signed in on the till (`cm_shifts` + `cm_shift_staff`, not test) for the most
+minutes inside the shift's hours (at least 30). It is only a suggestion: **Use** saves that
+slot like picking the PT by hand; nothing is saved or approved by itself.
+
+**Locking.** Approved weeks are read-only in the database (triggers): no recalculation, no line
+or week edits, no deletes. Approve refuses a stale page (calculated since you opened it). Reopen
+needs a reason and logs it with the old approver, total, payout and all lines
+(`cm_pay_week_events`, append-only), then the week is a draft again.
+
+**Scheduled draft.** pg_cron `xcms-cm-pt-pay` every Wednesday 22:10 MYT (`10 14 * * 3` UTC) →
+`/api/cron/cm-pt-pay` (single-use cron token) calculates the week just finished as a **draft**
+and sends one in-app admin notification "PT pay ready to check: D/M - D/M, total RM…". It never
+approves, and leaves an approved week alone. `?week=YYYY-MM-DD` re-runs a given week.
+
+**Write to sheet** (approved weeks only). Needs `GOOGLE_SERVICE_ACCOUNT_JSON`; share the sheet
+(`1drG4Ho1DHSKXHTG4kjVUJd0jkds-zOwugo2clUaa8HU`, tab "CM PT") with the service account's
+`client_email` as Editor — on no access the page shows that email. It finds the week's rows by
+date in column A inside the month blocks, and writes only C (name, only if empty), H hours,
+I sales, J pay, K note ("20 incentive" …). The weekly summary goes in O–R: "D/M - D/M" in O on
+the row above the week's first row, then per PT O name, P bank account (as text), Q bank,
+R `=SUM(J…)`. O–R must be empty there (or already hold this week's summary, which is rewritten
+in place), else the next empty rows are used. Everything is read back and compared before the
+page says "Written to sheet at <time>"; any mismatch or error is shown exactly and nothing is
+stamped. Env overrides for tests only: `CM_PT_SHEET_ID`, `GOOGLE_SHEETS_API_BASE`,
+`GOOGLE_OAUTH_TOKEN_URL`, `CM_PT_TEST_NOW` (pins PT pay's clock; never set it on Vercel).
+
+**Tests.** Unit `npx tsx scripts/test-cm-pt-pay.ts`; DB (local stack only)
+`scripts/mobile/with-local-env.sh npx tsx scripts/test-cm-pt-pay-db.ts`; E2E
+`node scripts/e2e/cm-pt-pay/run.mjs` (mock Shopify orders/ShopifyQL + mock Google, invented PTs
+and invented till shifts/sales; results in
+`scripts/e2e/cm-pt-pay/last-run.txt`). Never put real PT names, phones, ICs or account numbers
+in code, fixtures or logs.
+
 ## Event layout builder
 
 Plan each booth before the event: fixtures, where they stand, which SKUs

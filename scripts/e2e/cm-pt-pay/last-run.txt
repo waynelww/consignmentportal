@@ -1,0 +1,322 @@
+CM PT pay E2E — 2026-12-24T11:04:17.987Z — 165/165 passed, 154 clicks
+PASS | access | signed-out: /api/admin/cm/pt-pay/roster is 401
+PASS | access | event PT: /api/admin/cm/pt-pay/roster is 401
+PASS | access | store owner: /api/admin/cm/pt-pay/roster is 403
+PASS | access | signed-out: /api/admin/cm/pt-pay/weeks is 401
+PASS | access | event PT: /api/admin/cm/pt-pay/weeks is 401
+PASS | access | store owner: /api/admin/cm/pt-pay/weeks is 403
+PASS | access | signed-out: /api/admin/cm/pt-pay/weeks/2026-12-17 is 401
+PASS | access | event PT: /api/admin/cm/pt-pay/weeks/2026-12-17 is 401
+PASS | access | store owner: /api/admin/cm/pt-pay/weeks/2026-12-17 is 403
+PASS | access | signed-out: /api/admin/cm/pt-pay/weeks/2026-12-17/payout is 401
+PASS | access | event PT: /api/admin/cm/pt-pay/weeks/2026-12-17/payout is 401
+PASS | access | store owner: /api/admin/cm/pt-pay/weeks/2026-12-17/payout is 403
+PASS | access | signed-out: /api/admin/cm/pt-pay/import is 401
+PASS | access | event PT: /api/admin/cm/pt-pay/import is 401
+PASS | access | store owner: /api/admin/cm/pt-pay/import is 403
+PASS | access | signed-out: /api/admin/cm/staff is 401
+PASS | access | event PT: /api/admin/cm/staff is 401
+PASS | access | store owner: /api/admin/cm/staff is 403
+PASS | access | POST actions refused for signed-out / PT / store owner
+PASS | access | ops manager can use PT pay
+PASS | access | PT till staff list carries no bank details
+PASS | access | anon key reads no pay tables or bank columns
+PASS | desktop 1280 | PTs page opens with Add / Import buttons and the CM "PT pay" tab
+PASS | desktop 1280 | add PT Test PT Aina
+PASS | desktop 1280 | add PT Test PT Badrul
+PASS | desktop 1280 | add PT Test PT Chong
+PASS | desktop 1280 | list shows account masked to the last 4, never the full number
+PASS | desktop 1280 | edit → cancel changes nothing
+PASS | desktop 1280 | edit: blank account keeps the number; phone changes
+PASS | desktop 1280 | edit: remove account no., then type a new one; inactive then active
+PASS | desktop 1280 | PTs: no sideways scroll
+PASS | desktop 1280 | PTs: no console errors
+PASS | desktop 1280 | PTs: no unexpected 4xx/5xx
+PASS | desktop 1280 | PTs: no full account number or IC outside the payout list
+PASS | desktop 1280 | import: Read the sheet shows a preview and saves nothing
+PASS | desktop 1280 | import: Untick all disables Save; Tick all useful; Save → Cancel → Save → Yes
+PASS | desktop 1280 | import: Read again marks saved names as in XCMS; Back to PTs
+PASS | desktop 1280 | import: no sideways scroll
+PASS | desktop 1280 | import: no console errors
+PASS | desktop 1280 | import: no unexpected 4xx/5xx
+PASS | desktop 1280 | import: no full account number or IC outside the payout list
+PASS | desktop 1280 | roster: Thu–Wed with Morning/Evening and shift times
+PASS | desktop 1280 | roster: Next / Prev / date picker move by week
+PASS | desktop 1280 | roster: pick PTs (incl. a full weekend day, a RM0 shift, nobody)
+PASS | desktop 1280 | roster: note saves on leaving the box
+PASS | desktop 1280 | roster: no sideways scroll
+PASS | desktop 1280 | roster: no console errors
+PASS | desktop 1280 | roster: no unexpected 4xx/5xx
+PASS | desktop 1280 | roster: no full account number or IC outside the payout list
+PASS | desktop 1280 | week tab keeps the week; not calculated yet
+PASS | desktop 1280 | calculate with Shopify unreadable (no read_orders, no read_reports) shows the exact error, saves nothing
+PASS | desktop 1280 | calculate with a Shopify orders error (not access) does not fall back; ShopifyQL parse error is shown
+PASS | desktop 1280 | calculate: lines, flags, totals from the mock Shopify POS orders
+PASS | desktop 1280 | Recalculate keeps one set of lines
+PASS | desktop 1280 | Export CSV gives the lines (no bank numbers)
+PASS | desktop 1280 | Approve → Cancel leaves it draft; Approve → Yes locks it
+PASS | desktop 1280 | Write to sheet without access shows the exact error and the service account email
+PASS | desktop 1280 | Write to sheet: "Written to sheet at …", only C/H–K/O–R written, read back, E never read
+PASS | desktop 1280 | Payout list link opens the week's payout
+PASS | desktop 1280 | Payout list: full bank details and total; CSV keeps the account as text
+PASS | desktop 1280 | payout: no sideways scroll
+PASS | desktop 1280 | payout: no console errors
+PASS | desktop 1280 | payout: no unexpected 4xx/5xx
+PASS | desktop 1280 | payout: no full account number or IC outside the payout list
+PASS | desktop 1280 | Reopen → Cancel; short reason keeps the button off; reason → back to draft (logged)
+PASS | desktop 1280 | fix roster, Recalculate and Approve again
+PASS | desktop 1280 | week: no sideways scroll
+PASS | desktop 1280 | week: no console errors
+PASS | desktop 1280 | week: no unexpected 4xx/5xx
+PASS | desktop 1280 | week: no full account number or IC outside the payout list
+PASS | desktop 1280 | roster from 28 Dec: "Suggested from till" from sign-ins; nothing saved until Use
+PASS | desktop 1280 | roster: Use a suggestion saves that slot only; it then shows Matches
+PASS | desktop 1280 | roster (till suggestions): no sideways scroll
+PASS | desktop 1280 | spanning week: sources line, till pays 28–30, Shopify 24–27, flags
+PASS | desktop 1280 | spanning week: token without read_orders falls back to ShopifyQL (same pay)
+PASS | desktop 1280 | week (spanning): no sideways scroll
+PASS | desktop 1280 | spanning week: no console errors
+PASS | desktop 1280 | spanning week: no unexpected 4xx/5xx
+PASS | desktop 1280 | spanning week: no full account number or IC outside the payout list
+PASS | desktop 1280 | roster on an approved week says roster changes need a reopen
+PASS | desktop 1280 | history: newest first, status, total, approved by/at; CSV
+PASS | desktop 1280 | history Open → that week's lines
+PASS | desktop 1280 | history/tabs: no sideways scroll
+PASS | desktop 1280 | history: no console errors
+PASS | desktop 1280 | history: no unexpected 4xx/5xx
+PASS | desktop 1280 | history: no full account number or IC outside the payout list
+PASS | phone 390 | PTs page opens with Add / Import buttons and the CM "PT pay" tab
+PASS | phone 390 | add PT Test PT Aina
+PASS | phone 390 | add PT Test PT Badrul
+PASS | phone 390 | add PT Test PT Chong
+PASS | phone 390 | list shows account masked to the last 4, never the full number
+PASS | phone 390 | edit → cancel changes nothing
+PASS | phone 390 | edit: blank account keeps the number; phone changes
+PASS | phone 390 | edit: remove account no., then type a new one; inactive then active
+PASS | phone 390 | PTs: no sideways scroll
+PASS | phone 390 | PTs: PT pay taps ≥40px
+PASS | phone 390 | PTs: no console errors
+PASS | phone 390 | PTs: no unexpected 4xx/5xx
+PASS | phone 390 | PTs: no full account number or IC outside the payout list
+PASS | phone 390 | import: Read the sheet shows a preview and saves nothing
+PASS | phone 390 | import: Untick all disables Save; Tick all useful; Save → Cancel → Save → Yes
+PASS | phone 390 | import: Read again marks saved names as in XCMS; Back to PTs
+PASS | phone 390 | import: no sideways scroll
+PASS | phone 390 | import: PT pay taps ≥40px
+PASS | phone 390 | import: no console errors
+PASS | phone 390 | import: no unexpected 4xx/5xx
+PASS | phone 390 | import: no full account number or IC outside the payout list
+PASS | phone 390 | roster: Thu–Wed with Morning/Evening and shift times
+PASS | phone 390 | roster: Next / Prev / date picker move by week
+PASS | phone 390 | roster: pick PTs (incl. a full weekend day, a RM0 shift, nobody)
+PASS | phone 390 | roster: note saves on leaving the box
+PASS | phone 390 | roster: no sideways scroll
+PASS | phone 390 | roster: PT pay taps ≥40px
+PASS | phone 390 | roster: no console errors
+PASS | phone 390 | roster: no unexpected 4xx/5xx
+PASS | phone 390 | roster: no full account number or IC outside the payout list
+PASS | phone 390 | week tab keeps the week; not calculated yet
+PASS | phone 390 | calculate with Shopify unreadable (no read_orders, no read_reports) shows the exact error, saves nothing
+PASS | phone 390 | calculate with a Shopify orders error (not access) does not fall back; ShopifyQL parse error is shown
+PASS | phone 390 | calculate: lines, flags, totals from the mock Shopify POS orders
+PASS | phone 390 | Recalculate keeps one set of lines
+PASS | phone 390 | Export CSV gives the lines (no bank numbers)
+PASS | phone 390 | Approve → Cancel leaves it draft; Approve → Yes locks it
+PASS | phone 390 | Write to sheet without access shows the exact error and the service account email
+PASS | phone 390 | Write to sheet: "Written to sheet at …", only C/H–K/O–R written, read back, E never read
+PASS | phone 390 | Payout list link opens the week's payout
+PASS | phone 390 | Payout list: full bank details and total; CSV keeps the account as text
+PASS | phone 390 | payout: no sideways scroll
+PASS | phone 390 | payout: PT pay taps ≥40px
+PASS | phone 390 | payout: no console errors
+PASS | phone 390 | payout: no unexpected 4xx/5xx
+PASS | phone 390 | payout: no full account number or IC outside the payout list
+PASS | phone 390 | Reopen → Cancel; short reason keeps the button off; reason → back to draft (logged)
+PASS | phone 390 | fix roster, Recalculate and Approve again
+PASS | phone 390 | week: no sideways scroll
+PASS | phone 390 | week: PT pay taps ≥40px
+PASS | phone 390 | week: no console errors
+PASS | phone 390 | week: no unexpected 4xx/5xx
+PASS | phone 390 | week: no full account number or IC outside the payout list
+PASS | phone 390 | roster from 28 Dec: "Suggested from till" from sign-ins; nothing saved until Use
+PASS | phone 390 | roster: Use a suggestion saves that slot only; it then shows Matches
+PASS | phone 390 | roster (till suggestions): no sideways scroll
+PASS | phone 390 | roster (till suggestions): PT pay taps ≥40px
+PASS | phone 390 | spanning week: sources line, till pays 28–30, Shopify 24–27, flags
+PASS | phone 390 | spanning week: token without read_orders falls back to ShopifyQL (same pay)
+PASS | phone 390 | week (spanning): no sideways scroll
+PASS | phone 390 | week (spanning): PT pay taps ≥40px
+PASS | phone 390 | spanning week: no console errors
+PASS | phone 390 | spanning week: no unexpected 4xx/5xx
+PASS | phone 390 | spanning week: no full account number or IC outside the payout list
+PASS | phone 390 | roster on an approved week says roster changes need a reopen
+PASS | phone 390 | history: newest first, status, total, approved by/at; CSV
+PASS | phone 390 | history Open → that week's lines
+PASS | phone 390 | history/tabs: no sideways scroll
+PASS | phone 390 | history/tabs: PT pay taps ≥40px
+PASS | phone 390 | history: no console errors
+PASS | phone 390 | history: no unexpected 4xx/5xx
+PASS | phone 390 | history: no full account number or IC outside the payout list
+PASS | cron | cron without auth is 401
+PASS | cron | cron makes a DRAFT (never approves) and one admin notification with dates and total
+PASS | cron | cron skips an approved week (nothing changes, no new notification)
+PASS | shopify-60-days | a week over 60 days old is refused with read_orders only (no orders read, nothing saved)
+PASS | shopify-60-days | the same week calculates once the token has read_all_orders
+PASS | logs | app logs hold no account number, IC, phone or token | 2 PT pay log lines
+PASS | shopify | no call to Shopify wrote anything (no mutation), every call had the token
+
+Clicks:
+desktop 1280 · Add PT
+desktop 1280 · Save (add Test PT Aina)
+desktop 1280 · Add PT
+desktop 1280 · Save (add Test PT Badrul)
+desktop 1280 · Add PT
+desktop 1280 · Save (add Test PT Chong)
+desktop 1280 · Edit (Aina)
+desktop 1280 · Cancel edit
+desktop 1280 · Edit (Aina)
+desktop 1280 · Save (edit Aina)
+desktop 1280 · Edit (Badrul)
+desktop 1280 · Remove account no.
+desktop 1280 · Active off
+desktop 1280 · Save (remove account)
+desktop 1280 · Edit (Badrul)
+desktop 1280 · Active on
+desktop 1280 · Save (new account)
+desktop 1280 · Import PTs from sheet
+desktop 1280 · Read the sheet
+desktop 1280 · Untick all
+desktop 1280 · Tick all useful
+desktop 1280 · untick Test Sheet Badrul
+desktop 1280 · Save ticked
+desktop 1280 · Cancel import
+desktop 1280 · Save ticked
+desktop 1280 · Yes, save
+desktop 1280 · Read again
+desktop 1280 · Back to PTs
+desktop 1280 · Next →
+desktop 1280 · ← Prev
+desktop 1280 · ← Prev
+desktop 1280 · pick date 20 Dec
+desktop 1280 · roster 2026-12-17 morning → Badrul
+desktop 1280 · roster 2026-12-17 morning → Aina (swap)
+desktop 1280 · roster 2026-12-18 evening → Badrul
+desktop 1280 · roster 2026-12-19 morning → Aina
+desktop 1280 · roster 2026-12-19 evening → Aina (full day)
+desktop 1280 · roster 2026-12-20 morning → Chong (no bank, RM0)
+desktop 1280 · roster 2026-12-22 evening → Badrul
+desktop 1280 · roster 2026-12-22 evening → Nobody
+desktop 1280 · roster note Mon morning
+desktop 1280 · tab Week
+desktop 1280 · Calculate (Shopify refused)
+desktop 1280 · Calculate
+desktop 1280 · Recalculate
+desktop 1280 · Export CSV
+desktop 1280 · Approve
+desktop 1280 · Cancel approve
+desktop 1280 · Approve
+desktop 1280 · Yes, approve
+desktop 1280 · Write to sheet (no access)
+desktop 1280 · Write to sheet
+desktop 1280 · Payout list (from week)
+desktop 1280 · Payout CSV
+desktop 1280 · tab Week (from payout)
+desktop 1280 · Reopen
+desktop 1280 · Cancel reopen
+desktop 1280 · Reopen
+desktop 1280 · Reopen to draft
+desktop 1280 · roster 2026-12-19 evening → Badrul (fix)
+desktop 1280 · tab Week
+desktop 1280 · Recalculate (after reopen)
+desktop 1280 · Approve (again)
+desktop 1280 · Yes, approve (again)
+desktop 1280 · Use suggestion 28 Dec morning
+desktop 1280 · Use suggestion 29 Dec evening
+desktop 1280 · roster 2026-12-24 morning → Badrul (Shopify day)
+desktop 1280 · tab Week (spanning)
+desktop 1280 · Calculate (spanning)
+desktop 1280 · Recalculate (ShopifyQL fallback)
+desktop 1280 · Recalculate (orders again)
+desktop 1280 · tab Roster
+desktop 1280 · tab History
+desktop 1280 · History CSV
+desktop 1280 · Open (history)
+desktop 1280 · tab Payout list
+desktop 1280 · tab PTs
+phone 390 · Add PT
+phone 390 · Save (add Test PT Aina)
+phone 390 · Add PT
+phone 390 · Save (add Test PT Badrul)
+phone 390 · Add PT
+phone 390 · Save (add Test PT Chong)
+phone 390 · Edit (Aina)
+phone 390 · Cancel edit
+phone 390 · Edit (Aina)
+phone 390 · Save (edit Aina)
+phone 390 · Edit (Badrul)
+phone 390 · Remove account no.
+phone 390 · Active off
+phone 390 · Save (remove account)
+phone 390 · Edit (Badrul)
+phone 390 · Active on
+phone 390 · Save (new account)
+phone 390 · Import PTs from sheet
+phone 390 · Read the sheet
+phone 390 · Untick all
+phone 390 · Tick all useful
+phone 390 · untick Test Sheet Badrul
+phone 390 · Save ticked
+phone 390 · Cancel import
+phone 390 · Save ticked
+phone 390 · Yes, save
+phone 390 · Read again
+phone 390 · Back to PTs
+phone 390 · Next →
+phone 390 · ← Prev
+phone 390 · ← Prev
+phone 390 · pick date 20 Dec
+phone 390 · roster 2026-12-17 morning → Badrul
+phone 390 · roster 2026-12-17 morning → Aina (swap)
+phone 390 · roster 2026-12-18 evening → Badrul
+phone 390 · roster 2026-12-19 morning → Aina
+phone 390 · roster 2026-12-19 evening → Aina (full day)
+phone 390 · roster 2026-12-20 morning → Chong (no bank, RM0)
+phone 390 · roster 2026-12-22 evening → Badrul
+phone 390 · roster 2026-12-22 evening → Nobody
+phone 390 · roster note Mon morning
+phone 390 · tab Week
+phone 390 · Calculate (Shopify refused)
+phone 390 · Calculate
+phone 390 · Recalculate
+phone 390 · Export CSV
+phone 390 · Approve
+phone 390 · Cancel approve
+phone 390 · Approve
+phone 390 · Yes, approve
+phone 390 · Write to sheet (no access)
+phone 390 · Write to sheet
+phone 390 · Payout list (from week)
+phone 390 · Payout CSV
+phone 390 · tab Week (from payout)
+phone 390 · Reopen
+phone 390 · Cancel reopen
+phone 390 · Reopen
+phone 390 · Reopen to draft
+phone 390 · roster 2026-12-19 evening → Badrul (fix)
+phone 390 · tab Week
+phone 390 · Recalculate (after reopen)
+phone 390 · Approve (again)
+phone 390 · Yes, approve (again)
+phone 390 · Use suggestion 28 Dec morning
+phone 390 · Use suggestion 29 Dec evening
+phone 390 · roster 2026-12-24 morning → Badrul (Shopify day)
+phone 390 · tab Week (spanning)
+phone 390 · Calculate (spanning)
+phone 390 · Recalculate (ShopifyQL fallback)
+phone 390 · Recalculate (orders again)
+phone 390 · tab Roster
+phone 390 · tab History
+phone 390 · History CSV
+phone 390 · Open (history)
+phone 390 · tab Payout list
+phone 390 · tab PTs
