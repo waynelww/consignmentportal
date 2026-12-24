@@ -49,6 +49,7 @@ const TABS = [
   { label: 'Exchanges', href: '/admin/central-market/exchanges' },
   { label: 'Restock counts', href: '/admin/central-market/restock' },
   { label: 'Parked sync', href: '/admin/central-market/parked' },
+  { label: 'PT pay', href: '/admin/central-market/pt-pay' },
   { label: 'Settings', href: '/admin/central-market/settings' },
   { label: 'Test activity', href: '/admin/central-market/test-activity' },
 ]
@@ -111,9 +112,9 @@ export function Empty({ children }: { children: ReactNode }) {
   return <p className="text-sm text-gray-400 py-6 text-center">{children}</p>
 }
 
-export function CsvLink({ href, label = 'Download CSV' }: { href: string; label?: string }) {
+export function CsvLink({ href, label = 'Download CSV', className }: { href: string; label?: string; className?: string }) {
   return (
-    <a href={href} className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-medium text-gray-700 hover:bg-gray-50 transition-colors whitespace-nowrap">
+    <a href={href} className={cn('inline-flex items-center px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-medium text-gray-700 hover:bg-gray-50 transition-colors whitespace-nowrap', className)}>
       {label}
     </a>
   )

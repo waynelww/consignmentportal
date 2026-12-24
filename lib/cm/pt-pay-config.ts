@@ -1,0 +1,57 @@
+// Central Market part-timer (PT) pay: the ONE place shift times, pay rates and
+// commission tiers live. Change a number here and the calculator, the roster
+// labels, the week page and the tests all follow. Times are Asia/Kuala_Lumpur.
+//
+// Shift hours are [start, end) in whole MYT hours: an hour bucket H (H:00–H:59)
+// belongs to a shift when start <= H < end.
+
+export type PtShift = 'morning' | 'evening'
+export type DayKind = 'weekday' | 'weekend'
+
+export const PT_TZ = 'Asia/Kuala_Lumpur'
+export const PT_TZ_OFFSET_HOURS = 8 // MYT has no daylight saving
+
+export const PT_SHIFTS: Record<DayKind, Record<PtShift, { start: number; end: number }>> = {
+  // Mon–Fri: 10am–4pm, 4pm–10pm. No overlap.
+  weekday: { morning: { start: 10, end: 16 }, evening: { start: 16, end: 22 } },
+  // Sat, Sun: 10am–5pm, 3pm–10pm. 3pm–5pm (hours 15 and 16) is shared.
+  weekend: { morning: { start: 10, end: 17 }, evening: { start: 15, end: 22 } },
+}
+
+/** Hours of a single shift (also its paid hours). */
+export const shiftHours = (kind: DayKind, shift: PtShift): number =>
+  PT_SHIFTS[kind][shift].end - PT_SHIFTS[kind][shift].start
+
+/** Same person on morning + evening: 10am–10pm. */
+export const FULL_DAY_HOURS = 12
+
+export const BASE_PAY_PER_HOUR = 10 // RM
+
+/** Commission per shift, highest tier only, judged on that shift's own sales. */
+export const COMMISSION_TIERS: { minSales: number; bonus: 20 | 50 | 100 }[] = [
+  { minSales: 1200, bonus: 100 },
+  { minSales: 600, bonus: 50 },
+  { minSales: 400, bonus: 20 },
+]
+
+/** Shopify POS location the sales come from (ShopifyQL pos_location_name). */
+export const PT_POS_LOCATION = 'Central Market (Kiosk)'
+
+/** Pay week = Thursday to Wednesday. JS getUTCDay(): 4 = Thursday. */
+export const PAY_WEEK_START_DOW = 4
+
+// TODO(cm-till): when the CM till goes live, add a switch here to read hourly
+// sales from cm_sales instead of Shopify (see docs/OPERATOR_HANDBOOK.md, "CM PT pay").
+export const PT_SALES_SOURCE = 'shopify' as const
+
+export const SHIFT_LABEL: Record<PtShift, string> = { morning: 'Morning', evening: 'Evening' }
+
+const fmtHour = (h: number) => {
+  const hh = h % 24
+  const suffix = hh < 12 ? 'am' : 'pm'
+  const n = hh % 12 === 0 ? 12 : hh % 12
+  return `${n}${suffix}`
+}
+/** "10am–4pm" */
+export const shiftTimeLabel = (kind: DayKind, shift: PtShift): string =>
+  `${fmtHour(PT_SHIFTS[kind][shift].start)}–${fmtHour(PT_SHIFTS[kind][shift].end)}`

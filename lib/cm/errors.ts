@@ -129,6 +129,20 @@ const MAP: Record<string, Mapper> = {
   PARKED_VOID_CLOSED: { status: 409, message: () => 'The sale this void is for belongs to a shift that has closed. Discard it with a note, and use a stock adjustment if the pairs came back.' },
   // Admin only (the void is never a PT action), so it may name the figures.
   INCOMING_BACK_SHORT: { status: 409, message: ([sku, have, need]) => `Cannot void: back stock for ${sku} holds ${have}, this restock added ${need}. Move or count the stock first.` },
+  // CM PT pay (admin only).
+  PAY_LOCKED: { status: 409, message: () => 'This pay week is approved and locked. Reopen it (with a reason) to change it.' },
+  PAY_NOT_THURSDAY: { status: 400, message: () => 'A pay week starts on a Thursday.' },
+  PAY_BAD_KIND: { status: 400, message: () => 'Unknown calculation kind.' },
+  PAY_LINE_OUTSIDE_WEEK: { status: 400, message: () => 'A pay line falls outside the pay week.' },
+  PAY_NO_ACTOR: { status: 400, message: () => 'Sign in again: no admin on this request.' },
+  PAY_NOT_FOUND: { status: 404, message: () => 'Pay week not found.' },
+  PAY_ALREADY_APPROVED: { status: 409, message: () => 'This pay week is already approved.' },
+  PAY_NOT_CALCULATED: { status: 409, message: () => 'Calculate the week before approving it.' },
+  PAY_STALE: { status: 409, message: () => 'The week was recalculated since you opened it. Check the new figures, then approve.' },
+  PAY_NO_LINES: { status: 409, message: () => 'Nothing to approve: no PT worked this week.' },
+  PAY_REASON: { status: 400, message: () => 'Write a reason (at least 5 letters) for reopening this week.' },
+  PAY_NOT_APPROVED: { status: 409, message: () => 'Only an approved week can do this.' },
+  PAY_LOG_READ_ONLY: { status: 409, message: () => 'The pay week log cannot be changed.' },
 }
 
 export function cmDbError(message: string): { status: number; error: string } {
