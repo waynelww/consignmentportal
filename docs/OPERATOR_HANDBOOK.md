@@ -1492,10 +1492,22 @@ under Orders. It is also the screen we screenshot for Shopee's Go-Live review, a
 | `SHOPEE_PARTNER_KEY` | **Secret**; signs every call (HMAC-SHA256 hex) |
 | `SHOPEE_ENV` | `test` (default) or `live` |
 
-Test base URL `https://partner.test-stable.shopeemobile.com`, live `https://partner.shopeemobile.com`.
+Hosts (`lib/shopee/env.ts`):
+| `SHOPEE_ENV` | API host | Seller Centre |
+|---|---|---|
+| `test` | `https://openplatform.sandbox.test-stable.shopee.sg` (Sandbox v2) | `https://seller.sandbox.test-stable.shopee.com.my` |
+| `live` | `https://partner.shopeemobile.com` | `https://seller.shopee.com.my` |
+
+Our app (partner_id `1261005`) is on Shopee's **Sandbox v2**. The old test host
+`partner.test-stable.shopeemobile.com` answers `{"error":"error_sign","message":"Wrong sign."}` for
+Sandbox v2 apps even when the sign is right (prod, 24 Dec 2026). Settings shows the host in use
+("Shopee host: …", name only). The sandbox shop connected on 24 Dec 2026 is
+"OpenSANDBOX150666c9bb1dca19c74" (228073093).
 A missing var shows its NAME (never a value) on the Shopee pages; nothing else in XCMS breaks.
-`SHOPEE_BASE_URL` / `SHOPEE_SELLER_URL` exist only so the E2E can point at the mock — never set them
-in Vercel. Signing (`lib/shopee/sign.ts`): public calls sign `partner_id + path + timestamp`, shop
+Optional overrides `SHOPEE_BASE_URL` / `SHOPEE_SELLER_URL` may be set on Vercel to point at another
+Shopee host. An override that is empty or not `https` is ignored and the default above is used (http
+is accepted only on localhost/127.0.0.1, for the local E2E mock). Signing (`lib/shopee/sign.ts`):
+public calls sign `partner_id + path + timestamp`, shop
 calls `partner_id + path + timestamp + access_token + shop_id`.
 
 ### Connect, refresh, disconnect
@@ -1537,8 +1549,9 @@ calls `partner_id + path + timestamp + access_token + shop_id`.
   `components/shopee/shared.tsx` if it lands on the wrong page.
 
 ### Going live after Shopee's Go-Live approval
-1. In Vercel set `SHOPEE_PARTNER_ID` / `SHOPEE_PARTNER_KEY` to the LIVE app's values and
-   `SHOPEE_ENV=live`; redeploy.
+1. In Vercel set `SHOPEE_ENV=live`, put the LIVE app's `SHOPEE_PARTNER_ID` / `SHOPEE_PARTNER_KEY` in,
+   **remove `SHOPEE_BASE_URL` (and `SHOPEE_SELLER_URL`) if set**, and redeploy. Settings should show
+   "Live · Shopee host: partner.shopeemobile.com".
 2. Settings now says the saved shop is a test shop → press **Reconnect** and sign in as the real
    Xocks Shopee shop. The yellow "test shop" banner disappears.
 3. Check the list against Seller Centre for a day you know.

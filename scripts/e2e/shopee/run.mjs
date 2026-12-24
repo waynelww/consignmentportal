@@ -3,7 +3,7 @@
 //   - local Postgres + PostgREST + gateway (scripts/e2e/order-tracker/local-stack.sh), invented users
 //   - mock Shopee Open Platform (mock-shopee.mjs, :8602) that checks every sign and records any
 //     path outside the read-only list
-//   - the app runs with a clean environment (fake partner key, SHOPEE_BASE_URL → the mock)
+//   - the app runs with a clean environment (fake partner key, SHOPEE_BASE_URL override → the mock on loopback http)
 // Every button on the three pages is pressed at desktop (1280) and phone (390): connect flow, list,
 // tabs, Load more, Older/Newer, search, order page with tracking and copy buttons, rate limit,
 // disconnected + Reconnect, Disconnect, missing env (a second app on :3001), test banner, plus
@@ -258,6 +258,10 @@ async function flow(browser, cookies, viewport, phone) {
     ok(/http:\/\/localhost:3000\/api\/shopee\/callback/.test(await text(tid(page, 'shopee-redirect'))), 'redirect URL shown')
     ok(await tid(page, 'shopee-test-banner').count() === 1, 'banner')
     ok(await tid(page, 'shopee-test').count() === 0 && await tid(page, 'shopee-disconnect').count() === 0, 'test/disconnect hidden before connect')
+  })
+  await check(S, 'Settings shows the Shopee host in use (override → mock, name only)', async () => {
+    const t = await text(tid(page, 'shopee-host'))
+    ok(t === 'Test (Sandbox) · Shopee host: 127.0.0.1:8602', t)
   })
   await layoutChecks(page, S, 'settings (not connected)')
   await w.assertClean('not connected')
@@ -576,6 +580,10 @@ async function missingEnvFlow(browser, cookies, viewport, phone) {
     ok((await tid(page, 'shopee-connect').getAttribute('aria-disabled')) === 'true', 'connect enabled')
     ok(!/1261005/.test(await page.content()), 'partner id value shown')
   })
+  await check(S, 'Live: Shopee host partner.shopeemobile.com (http override ignored)', async () => {
+    const t = await text(tid(page, 'shopee-host'))
+    ok(t === 'Live · Shopee host: partner.shopeemobile.com', t)
+  })
   await layoutChecks(page, S, 'settings (missing env)')
   await check(S, 'connect route → settings?shopee=missing-env', async () => {
     const r = await api(cookies.admin, '/api/shopee/connect', {}, APP2)
@@ -635,7 +643,7 @@ async function main() {
   await startMock()
   await resetData()
   const appLog = await startApp(3000, { SHOPEE_PARTNER_ID: '1261005', SHOPEE_PARTNER_KEY: PARTNER_KEY, SHOPEE_ENV: 'test' })
-  const app2Log = await startApp(3001, { SHOPEE_PARTNER_ID: '1261005', SHOPEE_ENV: 'live' })
+  const app2Log = await startApp(3001, { SHOPEE_PARTNER_ID: '1261005', SHOPEE_ENV: 'live', SHOPEE_BASE_URL: 'http://not-https.example', SHOPEE_SELLER_URL: '' })
   const cookies = {
     admin: await cookiesFor('tracker-admin@example.test'),
     ops: await cookiesFor('tracker-ops@example.test'),

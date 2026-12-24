@@ -12,7 +12,7 @@ import { Modal } from '@/components/shared/mobile'
 import { TestBanner, api, btnDark, btnLight, btnRed } from './shared'
 
 interface Status {
-  env: 'test' | 'live'; missingEnv: string[]; redirectUrl: string; connected: boolean
+  env: 'test' | 'live'; host: string; missingEnv: string[]; redirectUrl: string; connected: boolean
   state: 'not_connected' | 'connected' | 'disconnected' | 'wrong_env'
   shopId: number | null; shopName: string | null; connectedEnv: 'test' | 'live' | null; connectedAt: string | null; refreshExpiresAt: string | null
 }
@@ -86,6 +86,7 @@ export function ShopeeSettings() {
 
       <section className="rounded-xl border bg-white p-3 space-y-2" data-testid="shopee-connection">
         <h2 className="font-semibold">Shopee shop</h2>
+        <p className="text-xs text-gray-600 break-all" data-testid="shopee-host">{s.env === 'test' ? 'Test (Sandbox)' : 'Live'} · Shopee host: <code>{s.host}</code></p>
         {s.missingEnv.length > 0 ? (
           <p className="text-sm text-red-700" data-testid="shopee-missing-env">Not set in Vercel: <b>{s.missingEnv.join(', ')}</b>. Add it, redeploy, then Connect.</p>
         ) : s.state === 'connected' ? (
