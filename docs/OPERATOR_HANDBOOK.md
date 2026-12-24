@@ -1464,6 +1464,94 @@ node scripts/e2e/cs/run.mjs
 
 The app reads these overrides only for the mocks: `GOOGLE_OAUTH_AUTH_URL`, `GOOGLE_OAUTH_TOKEN_URL`, `GMAIL_API_BASE`, `ANTHROPIC_BASE_URL` and `RESEND_BASE_URL`. Never set them on Vercel.
 
+## Shopee orders (read-only lookup)
+
+`/admin/shopee` (list), `/admin/shopee/<orderSn>` (one order), `/admin/shopee/settings` (connect).
+Admin + ops only (`requireOrdersPage` / `requireOrdersAdmin`, same as `/admin/orders`); store owners
+are sent away, event PTs and signed-out people go to `/login` (APIs 401/403). Menu: "Shopee orders"
+under Orders. It is also the screen we screenshot for Shopee's Go-Live review, and
+`lib/shopee/lookup.ts` → `shopeeOrderStatus(orderSn)` is ready for the Shopee/TikTok chat CS later
+(not wired into email CS).
+
+### Hard rules (code enforces them; keep them)
+- **Read-only on Shopee.** `lib/shopee/client.ts` refuses any path outside these 8:
+  `shop/auth_partner`, `auth/token/get`, `auth/access_token/get`, `shop/get_shop_info`,
+  `order/get_order_list`, `order/get_order_detail`, `logistics/get_tracking_number`,
+  `logistics/get_tracking_info`. Nothing ships, cancels, refunds, chats or changes stock/prices.
+  The order page has exactly three buttons: Copy order SN, Copy tracking no, Open in Seller Centre (a link).
+- **No Shopee orders in our database.** Every page reads Shopee live. Only the connection lives in
+  `hr_secrets` (no migration).
+- **Tokens and the partner key never leave the server** and are never logged. Logs carry order
+  counts and order SNs only (`[shopee] list all step 0: 50 orders`, `[shopee] order <SN>: 3 tracking
+  events`) — never buyer names, phones or addresses.
+
+### Vercel env vars
+| Var | What |
+|---|---|
+| `SHOPEE_PARTNER_ID` | plain; the sandbox (test) partner id today is `1261005` |
+| `SHOPEE_PARTNER_KEY` | **Secret**; signs every call (HMAC-SHA256 hex) |
+| `SHOPEE_ENV` | `test` (default) or `live` |
+
+Test base URL `https://partner.test-stable.shopeemobile.com`, live `https://partner.shopeemobile.com`.
+A missing var shows its NAME (never a value) on the Shopee pages; nothing else in XCMS breaks.
+`SHOPEE_BASE_URL` / `SHOPEE_SELLER_URL` exist only so the E2E can point at the mock — never set them
+in Vercel. Signing (`lib/shopee/sign.ts`): public calls sign `partner_id + path + timestamp`, shop
+calls `partner_id + path + timestamp + access_token + shop_id`.
+
+### Connect, refresh, disconnect
+- Settings → **Connect Shopee shop** → Shopee's `auth_partner` page → back to
+  `https://consignmentportal.vercel.app/api/shopee/callback` (built from `NEXT_PUBLIC_APP_URL`; the
+  page shows it — the Shopee app's redirect domain must match). A signed one-time state (cookie
+  `xcms_shopee_state`, 15 min) is checked on return.
+- The callback swaps the code (`auth/token/get`) and saves in `hr_secrets`: `shopee_shop_id`,
+  `shopee_access_token`, `shopee_refresh_token`, `shopee_access_expires_at` (~4 h),
+  `shopee_refresh_expires_at` (~30 d), `shopee_connected_at`, `shopee_env`, `shopee_shop_name`
+  (from `get_shop_info`), `shopee_status` (`ok`/`disconnected`). Errors come back to Settings in
+  plain words with **Try again**.
+- Refresh: an access token expiring within 10 min (or one Shopee refuses) is refreshed first
+  (`auth/access_token/get`), single-flight, both new tokens saved.
+- Refresh refused or refresh token expired → `shopee_status=disconnected`, pages say "Disconnected —
+  reconnect", and ONE in-app alert goes to admin/ops ("Shopee disconnected", links to Shopee
+  settings). A network error or rate limit never disconnects.
+- A saved shop from the other env (e.g. test shop, `SHOPEE_ENV=live`) → "Reconnect".
+- **Disconnect** (with a confirm) deletes all `shopee_*` rows. **Test connection** calls
+  `get_shop_info` and shows the name.
+
+### The pages
+- List: `get_order_list` by `create_time`, last 15 days; **Older/Newer** step 15 days back to 90.
+  50 a page, **Load more** follows Shopee's cursor. Tabs: All · To ship (READY_TO_SHIP, PROCESSED,
+  RETRY_SHIP) · Shipped (SHIPPED, TO_CONFIRM_RECEIVE) · Completed · Cancelled (IN_CANCEL, CANCELLED) ·
+  Return/refund (TO_RETURN); unknown statuses show as Shopee sends them under All. Details in batches
+  of ≤50. Tracking numbers are read only for statuses that can have one.
+- Search: an exact order SN asks Shopee for that order (any date); anything else filters the LOADED
+  rows by buyer username / item and the page says so.
+- Order page: items (name, variation/SKU, qty, price), totals, payment + paid time, status (+ history
+  if Shopee returns it), carrier, tracking no + events newest first, recipient.
+- **Masked buyer details:** until Shopee approves our app for buyer data, Shopee sends names/phones/
+  addresses masked (`*`). The page shows what Shopee gives plus the grey note "Shopee hides buyer
+  details until our app is approved for them".
+- Errors: plain words + one way out (Retry / Reconnect / Settings). Rate limit → wait 2 s and retry
+  once, then "Shopee is busy, try again in a minute".
+- **Open in Seller Centre** links to `<seller centre>/portal/sale/order?search=<SN>` — the URL shape is
+  a best guess (unchecked against a live Seller Centre); fix `sellerCentreLink` in
+  `components/shopee/shared.tsx` if it lands on the wrong page.
+
+### Going live after Shopee's Go-Live approval
+1. In Vercel set `SHOPEE_PARTNER_ID` / `SHOPEE_PARTNER_KEY` to the LIVE app's values and
+   `SHOPEE_ENV=live`; redeploy.
+2. Settings now says the saved shop is a test shop → press **Reconnect** and sign in as the real
+   Xocks Shopee shop. The yellow "test shop" banner disappears.
+3. Check the list against Seller Centre for a day you know.
+
+### Tests (local only; mock Shopee, no real calls)
+- Unit: `npx tsx scripts/test-shopee.ts` (sign vectors checked with openssl, refresh + single-flight,
+  disconnect-once, rate limit, status mapping, 15-day windows, masked note, error messages,
+  read-only path guard, list/detail/tracking and `shopeeOrderStatus` against a mocked Shopee).
+- E2E: local stack + `scripts/mobile/with-local-env.sh npx next build`, then
+  `node scripts/e2e/shopee/run.mjs` (mock Shopee on :8602 checks every sign and flags any other path;
+  a second app on :3001 has no partner key for the missing-env case). Every button on the three pages
+  at 1280 and 390 px; results in `scripts/e2e/shopee/last-run.txt`.
+
 ## Automation inventory (GitHub Actions + webhooks)
 
 - Vercel cron `/api/cron/event-history-import` — daily 04:30 MYT (20:30 UTC): read-only Shopify import for event history (see Event history).

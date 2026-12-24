@@ -1,0 +1,336 @@
+Shopee orders E2E — 2026-12-24T01:55:20.093Z — 229/229 passed, 104 clicks
+PASS | access | signed-out: /admin/shopee → /login
+PASS | access | event PT (POS cookie): /admin/shopee → /login
+PASS | access | store owner: /admin/shopee redirected away
+PASS | access | signed-out: /admin/shopee/settings → /login
+PASS | access | event PT (POS cookie): /admin/shopee/settings → /login
+PASS | access | store owner: /admin/shopee/settings redirected away
+PASS | access | signed-out: /admin/shopee/251224MOCK0001 → /login
+PASS | access | event PT (POS cookie): /admin/shopee/251224MOCK0001 → /login
+PASS | access | store owner: /admin/shopee/251224MOCK0001 redirected away
+PASS | access | signed-out: /api/admin/shopee/orders is 401
+PASS | access | event PT: /api/admin/shopee/orders is 401
+PASS | access | store owner: /api/admin/shopee/orders is 403
+PASS | access | signed-out: /api/admin/shopee/orders?sn=251224MOCK0001 is 401
+PASS | access | event PT: /api/admin/shopee/orders?sn=251224MOCK0001 is 401
+PASS | access | store owner: /api/admin/shopee/orders?sn=251224MOCK0001 is 403
+PASS | access | signed-out: /api/admin/shopee/orders/251224MOCK0001 is 401
+PASS | access | event PT: /api/admin/shopee/orders/251224MOCK0001 is 401
+PASS | access | store owner: /api/admin/shopee/orders/251224MOCK0001 is 403
+PASS | access | signed-out: /api/admin/shopee/settings is 401
+PASS | access | event PT: /api/admin/shopee/settings is 401
+PASS | access | store owner: /api/admin/shopee/settings is 403
+PASS | access | signed-out: /api/shopee/connect is 401
+PASS | access | event PT: /api/shopee/connect is 401
+PASS | access | store owner: /api/shopee/connect is 403
+PASS | access | POST settings (disconnect/test): signed-out 401, PT 401, store owner 403
+PASS | access | callback without an admin saves nothing (→ not-admin)
+PASS | access | ops manager: settings API is 200
+PASS | access | anon key reads no Shopee rows from hr_secrets
+PASS | desktop 1280 | orders (not connected): plain error + Go to Settings, test banner
+PASS | desktop 1280 | nav: "Shopee orders" in the admin menu
+PASS | desktop 1280 | orders (not connected): no sideways scroll
+PASS | desktop 1280 | orders (not connected): taps ≥40px
+PASS | desktop 1280 | Go to Settings → settings page
+PASS | desktop 1280 | settings (not connected): no sideways scroll
+PASS | desktop 1280 | settings (not connected): taps ≥40px
+PASS | desktop 1280 | not connected: no console errors
+PASS | desktop 1280 | not connected: no unexpected 4xx/5xx
+PASS | desktop 1280 | not connected: no token or partner key reached the browser
+PASS | desktop 1280 | Connect Shopee shop → callback saves tokens, shows shop name
+PASS | desktop 1280 | settings API sends no token
+PASS | desktop 1280 | settings (connected): no sideways scroll
+PASS | desktop 1280 | settings (connected): taps ≥40px
+PASS | desktop 1280 | Dismiss clears the result
+PASS | desktop 1280 | Test connection shows the shop name
+PASS | desktop 1280 | token expiring → refreshed automatically (both tokens saved)
+PASS | desktop 1280 | Shopee refuses the access token → one refresh + retry, still works
+PASS | desktop 1280 | bad state → plain message + Try again reconnects
+PASS | desktop 1280 | Shopee sends no shop back → "cancelled" + Try again shown
+PASS | desktop 1280 | settings (result + Try again): no sideways scroll
+PASS | desktop 1280 | settings (result + Try again): taps ≥40px
+PASS | desktop 1280 | Dismiss (cancelled) and Back to orders
+PASS | desktop 1280 | connect: no console errors
+PASS | desktop 1280 | connect: no unexpected 4xx/5xx
+PASS | desktop 1280 | connect: no token or partner key reached the browser
+PASS | desktop 1280 | list: first 50 orders of the last 15 days, columns right
+PASS | desktop 1280 | orders list: no sideways scroll
+PASS | desktop 1280 | orders list: taps ≥40px
+PASS | desktop 1280 | Load more → all 62, detail batches ≤50
+PASS | desktop 1280 | tab To ship: only its statuses
+PASS | desktop 1280 | tab Shipped: only its statuses
+PASS | desktop 1280 | tab Completed: only its statuses
+PASS | desktop 1280 | tab Cancelled: only its statuses
+PASS | desktop 1280 | tab Return/refund: only its statuses
+PASS | desktop 1280 | tab All: back to everything
+PASS | desktop 1280 | Older → previous 15 days (3 orders), then empty, then stops at 90 days
+PASS | desktop 1280 | orders (empty range): no sideways scroll
+PASS | desktop 1280 | orders (empty range): taps ≥40px
+PASS | desktop 1280 | Newer steps back to the last 15 days
+PASS | desktop 1280 | search text: filters loaded rows only, says so
+PASS | desktop 1280 | search exact SN → that order from Shopee
+PASS | desktop 1280 | orders (search error): no sideways scroll
+PASS | desktop 1280 | orders (search error): taps ≥40px
+PASS | desktop 1280 | search unknown SN → plain "No Shopee order" + Retry
+PASS | desktop 1280 | list + search: no console errors
+PASS | desktop 1280 | list + search: no unexpected 4xx/5xx
+PASS | desktop 1280 | list + search: no token or partner key reached the browser
+PASS | desktop 1280 | rate limit once → wait + retry, page loads
+PASS | desktop 1280 | orders (busy): no sideways scroll
+PASS | desktop 1280 | orders (busy): taps ≥40px
+PASS | desktop 1280 | rate limit twice → "Shopee is busy, try again in a minute" + Retry works
+PASS | desktop 1280 | rate limit: no console errors
+PASS | desktop 1280 | rate limit: no unexpected 4xx/5xx
+PASS | desktop 1280 | rate limit: no token or partner key reached the browser
+PASS | desktop 1280 | open an order from the list
+PASS | desktop 1280 | order page: items, totals, payment, carrier, tracking newest first, masked note
+PASS | desktop 1280 | order page: no sideways scroll
+PASS | desktop 1280 | order page: taps ≥40px
+PASS | desktop 1280 | Copy order SN
+PASS | desktop 1280 | Copy tracking no
+PASS | desktop 1280 | Open in Seller Centre (link only, new tab)
+PASS | desktop 1280 | recipient shown in full when Shopee unmasks it, no grey note
+PASS | desktop 1280 | unpaid order: no tracking calls, Copy tracking no disabled
+PASS | desktop 1280 | unknown order → plain error + Retry, never blank
+PASS | desktop 1280 | order page (error): no sideways scroll
+PASS | desktop 1280 | order page (error): taps ≥40px
+PASS | desktop 1280 | Back to Shopee orders (order page)
+PASS | desktop 1280 | order page: no console errors
+PASS | desktop 1280 | order page: no unexpected 4xx/5xx
+PASS | desktop 1280 | order page: no token or partner key reached the browser
+PASS | desktop 1280 | refresh refused → "Disconnected — reconnect" + ONE alert | 2 notifications (one per admin/ops person)
+PASS | desktop 1280 | orders (disconnected): no sideways scroll
+PASS | desktop 1280 | orders (disconnected): taps ≥40px
+PASS | desktop 1280 | settings shows Disconnected — reconnect
+PASS | desktop 1280 | settings (disconnected): no sideways scroll
+PASS | desktop 1280 | settings (disconnected): taps ≥40px
+PASS | desktop 1280 | Reconnect (from orders error) → connected again, orders load
+PASS | desktop 1280 | disconnected: no console errors
+PASS | desktop 1280 | disconnected: no unexpected 4xx/5xx
+PASS | desktop 1280 | disconnected: no token or partner key reached the browser
+PASS | desktop 1280 | disconnect dialog: no sideways scroll
+PASS | desktop 1280 | disconnect dialog: taps ≥40px
+PASS | desktop 1280 | Disconnect → Cancel keeps it
+PASS | desktop 1280 | Disconnect → clears the hr_secrets rows
+PASS | desktop 1280 | disconnect: no console errors
+PASS | desktop 1280 | disconnect: no unexpected 4xx/5xx
+PASS | desktop 1280 | disconnect: no token or partner key reached the browser
+PASS | desktop 1280 | mock: only read-only Shopee paths were called, every sign valid | shop/auth_partner 4, auth/token/get 3, shop/get_shop_info 7, auth/access_token/get 3, order/get_order_list 27, order/get_order_detail 23, logistics/get_tracking_number 219, logistics/get_tracking_info 2
+PASS | desktop 1280 · missing env | orders: names the missing variable (never a value), Go to Settings
+PASS | desktop 1280 · missing env | orders (missing env): no sideways scroll
+PASS | desktop 1280 · missing env | orders (missing env): taps ≥40px
+PASS | desktop 1280 · missing env | Go to Settings → missing env named, Connect disabled
+PASS | desktop 1280 · missing env | settings (missing env): no sideways scroll
+PASS | desktop 1280 · missing env | settings (missing env): taps ≥40px
+PASS | desktop 1280 · missing env | connect route → settings?shopee=missing-env
+PASS | desktop 1280 · missing env | other admin pages still work
+PASS | desktop 1280 · missing env | missing env: no console errors
+PASS | desktop 1280 · missing env | missing env: no unexpected 4xx/5xx
+PASS | desktop 1280 · missing env | missing env: no token or partner key reached the browser
+PASS | phone 390 | orders (not connected): plain error + Go to Settings, test banner
+PASS | phone 390 | nav: "Shopee orders" in the admin menu | menu is a drawer on phone (checked on desktop)
+PASS | phone 390 | orders (not connected): no sideways scroll
+PASS | phone 390 | orders (not connected): taps ≥40px
+PASS | phone 390 | Go to Settings → settings page
+PASS | phone 390 | settings (not connected): no sideways scroll
+PASS | phone 390 | settings (not connected): taps ≥40px
+PASS | phone 390 | not connected: no console errors
+PASS | phone 390 | not connected: no unexpected 4xx/5xx
+PASS | phone 390 | not connected: no token or partner key reached the browser
+PASS | phone 390 | Connect Shopee shop → callback saves tokens, shows shop name
+PASS | phone 390 | settings API sends no token
+PASS | phone 390 | settings (connected): no sideways scroll
+PASS | phone 390 | settings (connected): taps ≥40px
+PASS | phone 390 | Dismiss clears the result
+PASS | phone 390 | Test connection shows the shop name
+PASS | phone 390 | token expiring → refreshed automatically (both tokens saved)
+PASS | phone 390 | Shopee refuses the access token → one refresh + retry, still works
+PASS | phone 390 | bad state → plain message + Try again reconnects
+PASS | phone 390 | Shopee sends no shop back → "cancelled" + Try again shown
+PASS | phone 390 | settings (result + Try again): no sideways scroll
+PASS | phone 390 | settings (result + Try again): taps ≥40px
+PASS | phone 390 | Dismiss (cancelled) and Back to orders
+PASS | phone 390 | connect: no console errors
+PASS | phone 390 | connect: no unexpected 4xx/5xx
+PASS | phone 390 | connect: no token or partner key reached the browser
+PASS | phone 390 | list: first 50 orders of the last 15 days, columns right
+PASS | phone 390 | orders list: no sideways scroll
+PASS | phone 390 | orders list: taps ≥40px
+PASS | phone 390 | Load more → all 62, detail batches ≤50
+PASS | phone 390 | tab To ship: only its statuses
+PASS | phone 390 | tab Shipped: only its statuses
+PASS | phone 390 | tab Completed: only its statuses
+PASS | phone 390 | tab Cancelled: only its statuses
+PASS | phone 390 | tab Return/refund: only its statuses
+PASS | phone 390 | tab All: back to everything
+PASS | phone 390 | Older → previous 15 days (3 orders), then empty, then stops at 90 days
+PASS | phone 390 | orders (empty range): no sideways scroll
+PASS | phone 390 | orders (empty range): taps ≥40px
+PASS | phone 390 | Newer steps back to the last 15 days
+PASS | phone 390 | search text: filters loaded rows only, says so
+PASS | phone 390 | search exact SN → that order from Shopee
+PASS | phone 390 | orders (search error): no sideways scroll
+PASS | phone 390 | orders (search error): taps ≥40px
+PASS | phone 390 | search unknown SN → plain "No Shopee order" + Retry
+PASS | phone 390 | list + search: no console errors
+PASS | phone 390 | list + search: no unexpected 4xx/5xx
+PASS | phone 390 | list + search: no token or partner key reached the browser
+PASS | phone 390 | rate limit once → wait + retry, page loads
+PASS | phone 390 | orders (busy): no sideways scroll
+PASS | phone 390 | orders (busy): taps ≥40px
+PASS | phone 390 | rate limit twice → "Shopee is busy, try again in a minute" + Retry works
+PASS | phone 390 | rate limit: no console errors
+PASS | phone 390 | rate limit: no unexpected 4xx/5xx
+PASS | phone 390 | rate limit: no token or partner key reached the browser
+PASS | phone 390 | open an order from the list
+PASS | phone 390 | order page: items, totals, payment, carrier, tracking newest first, masked note
+PASS | phone 390 | order page: no sideways scroll
+PASS | phone 390 | order page: taps ≥40px
+PASS | phone 390 | Copy order SN
+PASS | phone 390 | Copy tracking no
+PASS | phone 390 | Open in Seller Centre (link only, new tab)
+PASS | phone 390 | recipient shown in full when Shopee unmasks it, no grey note
+PASS | phone 390 | unpaid order: no tracking calls, Copy tracking no disabled
+PASS | phone 390 | unknown order → plain error + Retry, never blank
+PASS | phone 390 | order page (error): no sideways scroll
+PASS | phone 390 | order page (error): taps ≥40px
+PASS | phone 390 | Back to Shopee orders (order page)
+PASS | phone 390 | order page: no console errors
+PASS | phone 390 | order page: no unexpected 4xx/5xx
+PASS | phone 390 | order page: no token or partner key reached the browser
+PASS | phone 390 | refresh refused → "Disconnected — reconnect" + ONE alert | 2 notifications (one per admin/ops person)
+PASS | phone 390 | orders (disconnected): no sideways scroll
+PASS | phone 390 | orders (disconnected): taps ≥40px
+PASS | phone 390 | settings shows Disconnected — reconnect
+PASS | phone 390 | settings (disconnected): no sideways scroll
+PASS | phone 390 | settings (disconnected): taps ≥40px
+PASS | phone 390 | Reconnect (from orders error) → connected again, orders load
+PASS | phone 390 | disconnected: no console errors
+PASS | phone 390 | disconnected: no unexpected 4xx/5xx
+PASS | phone 390 | disconnected: no token or partner key reached the browser
+PASS | phone 390 | disconnect dialog: no sideways scroll
+PASS | phone 390 | disconnect dialog: taps ≥40px
+PASS | phone 390 | Disconnect → Cancel keeps it
+PASS | phone 390 | Disconnect → clears the hr_secrets rows
+PASS | phone 390 | disconnect: no console errors
+PASS | phone 390 | disconnect: no unexpected 4xx/5xx
+PASS | phone 390 | disconnect: no token or partner key reached the browser
+PASS | phone 390 | mock: only read-only Shopee paths were called, every sign valid | shop/auth_partner 4, auth/token/get 3, shop/get_shop_info 7, auth/access_token/get 3, order/get_order_list 27, order/get_order_detail 23, logistics/get_tracking_number 219, logistics/get_tracking_info 2
+PASS | phone 390 · missing env | orders: names the missing variable (never a value), Go to Settings
+PASS | phone 390 · missing env | orders (missing env): no sideways scroll
+PASS | phone 390 · missing env | orders (missing env): taps ≥40px
+PASS | phone 390 · missing env | Go to Settings → missing env named, Connect disabled
+PASS | phone 390 · missing env | settings (missing env): no sideways scroll
+PASS | phone 390 · missing env | settings (missing env): taps ≥40px
+PASS | phone 390 · missing env | connect route → settings?shopee=missing-env
+PASS | phone 390 · missing env | other admin pages still work
+PASS | phone 390 · missing env | missing env: no console errors
+PASS | phone 390 · missing env | missing env: no unexpected 4xx/5xx
+PASS | phone 390 · missing env | missing env: no token or partner key reached the browser
+PASS | logs | app logs hold no token, partner key, buyer name, phone or address | 64 [shopee] lines
+
+Clicks:
+desktop 1280 · Go to Settings (not connected)
+desktop 1280 · Connect Shopee shop
+desktop 1280 · Dismiss (connected)
+desktop 1280 · Test connection
+desktop 1280 · Test connection (refresh)
+desktop 1280 · Test connection (token refused)
+desktop 1280 · Try again (bad state)
+desktop 1280 · Reconnect (cancelled at Shopee)
+desktop 1280 · Dismiss (cancelled)
+desktop 1280 · Back to Shopee orders (settings)
+desktop 1280 · Load more
+desktop 1280 · Tab To ship
+desktop 1280 · Tab Shipped
+desktop 1280 · Tab Completed
+desktop 1280 · Tab Cancelled
+desktop 1280 · Tab Return/refund
+desktop 1280 · Tab All
+desktop 1280 · Older (15–30 days)
+desktop 1280 · Older (30–45 days)
+desktop 1280 · Older (step 3)
+desktop 1280 · Older (step 4)
+desktop 1280 · Older (step 5)
+desktop 1280 · Newer (step 4)
+desktop 1280 · Newer (step 3)
+desktop 1280 · Newer (step 2)
+desktop 1280 · Newer (step 1)
+desktop 1280 · Newer (step 0)
+desktop 1280 · Search "zara"
+desktop 1280 · Search "Bamboo" (item)
+desktop 1280 · Search (no match)
+desktop 1280 · Clear search
+desktop 1280 · Search exact SN (older order)
+desktop 1280 · Search unknown SN
+desktop 1280 · Retry (unknown SN)
+desktop 1280 · Clear search (after error)
+desktop 1280 · Tab Completed (rate limited once)
+desktop 1280 · Tab All (rate limited twice)
+desktop 1280 · Retry (busy)
+desktop 1280 · Open order (list)
+desktop 1280 · Copy order SN
+desktop 1280 · Copy tracking no
+desktop 1280 · Open in Seller Centre
+desktop 1280 · Retry (order page, unknown)
+desktop 1280 · Back to Shopee orders (order page)
+desktop 1280 · Settings (from orders)
+desktop 1280 · Reconnect (orders error)
+desktop 1280 · Disconnect (open dialog)
+desktop 1280 · Cancel (disconnect)
+desktop 1280 · Disconnect (open dialog again)
+desktop 1280 · Disconnect (confirm)
+desktop 1280 · missing env · Go to Settings (missing env)
+desktop 1280 · missing env · Dismiss (missing env)
+phone 390 · Go to Settings (not connected)
+phone 390 · Connect Shopee shop
+phone 390 · Dismiss (connected)
+phone 390 · Test connection
+phone 390 · Test connection (refresh)
+phone 390 · Test connection (token refused)
+phone 390 · Try again (bad state)
+phone 390 · Reconnect (cancelled at Shopee)
+phone 390 · Dismiss (cancelled)
+phone 390 · Back to Shopee orders (settings)
+phone 390 · Load more
+phone 390 · Tab To ship
+phone 390 · Tab Shipped
+phone 390 · Tab Completed
+phone 390 · Tab Cancelled
+phone 390 · Tab Return/refund
+phone 390 · Tab All
+phone 390 · Older (15–30 days)
+phone 390 · Older (30–45 days)
+phone 390 · Older (step 3)
+phone 390 · Older (step 4)
+phone 390 · Older (step 5)
+phone 390 · Newer (step 4)
+phone 390 · Newer (step 3)
+phone 390 · Newer (step 2)
+phone 390 · Newer (step 1)
+phone 390 · Newer (step 0)
+phone 390 · Search "zara"
+phone 390 · Search "Bamboo" (item)
+phone 390 · Search (no match)
+phone 390 · Clear search
+phone 390 · Search exact SN (older order)
+phone 390 · Search unknown SN
+phone 390 · Retry (unknown SN)
+phone 390 · Clear search (after error)
+phone 390 · Tab Completed (rate limited once)
+phone 390 · Tab All (rate limited twice)
+phone 390 · Retry (busy)
+phone 390 · Open order (list)
+phone 390 · Copy order SN
+phone 390 · Copy tracking no
+phone 390 · Open in Seller Centre
+phone 390 · Retry (order page, unknown)
+phone 390 · Back to Shopee orders (order page)
+phone 390 · Settings (from orders)
+phone 390 · Reconnect (orders error)
+phone 390 · Disconnect (open dialog)
+phone 390 · Cancel (disconnect)
+phone 390 · Disconnect (open dialog again)
+phone 390 · Disconnect (confirm)
+phone 390 · missing env · Go to Settings (missing env)
+phone 390 · missing env · Dismiss (missing env)
