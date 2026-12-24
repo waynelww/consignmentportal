@@ -2829,13 +2829,35 @@ deploying the code** (the CM staff API selects the new bank columns).
 - Sales with nobody rostered make no line and a flag. Rostered with RM0 sales = base pay + flag.
   Everything in sen, rounded to 2 dp.
 
-**Sales source.** Shopify ShopifyQL, read-only, existing admin token (needs the
-`read_reports` scope): `FROM sales SHOW total_sales WHERE pos_location_name = 'Central Market
-(Kiosk)' TIMESERIES hour SINCE <Thu> UNTIL <Wed>`. UTC hours are moved to MYT; `parseErrors`
-stop the calculation with the exact error (nothing saved). The hourly numbers are cached on the
-week (`cm_pay_weeks.hourly_sales`, `sales_fetched_at`) so an approved week never changes if
-Shopify later does. **TODO:** switch the source to XCMS's own `cm_sales` once every CM sale is
-rung through `/cm` (not built; `lib/cm/pt-pay-shopify.ts` is the only place to change).
+**Sales source — chosen per day** by `CM_TILL_START` in `lib/cm/pt-pay-config.ts`
+(`'2026-12-28'`, MYT). A week that spans it mixes the two (Thu 24 – Wed 30 Dec 2026: Shopify
+24–27, till 28–30); the week page says so ("Sales: Shopify POS 24–27 Dec · XCMS till 28–30 Dec").
+- **Days before the cutover: Shopify POS orders** (read-only, existing admin token, `read_orders`).
+  Orders by `processed_at` for the MYT week, `test:false -status:cancelled`, paged 250 at a time;
+  kept only if `retailLocation.name` is exactly "Central Market (Kiosk)" and not cancelled/test
+  (checked again in code). Each order counts min(current total, original total − refunded), in
+  shop money (after discounts, incl. tax, minus refunds and returns), in the MYT hour of
+  `processedAt`. The note on the week says how many orders were counted and skipped.
+  **ShopifyQL is only a fallback** when orders are refused for access and the token has
+  `read_reports`. The live custom app (297919840257) has **no** `read_reports`, so ShopifyQL
+  fails there by design. Any other Shopify error stops the calculation with the exact error
+  (nothing saved).
+- **Days from the cutover: XCMS's own till**, `cm_sales` with `is_test = false` and
+  `voided_at IS NULL`, on its `business_day`, by the MYT hour of `created_at`. `created_at` is
+  stamped by the server when the sale reaches it, so an offline sale counts in the hour it synced.
+  Shopify is still read for these days, only to flag sales rung on Shopify after the switch;
+  if Shopify can't be read, a till-only week still calculates, with a flag.
+- Extra flags: **"No XCMS till sales at all on this day"** (a till day with nothing) and
+  **"Shopify POS sales at Central Market (Kiosk) after the till switch"** (not counted; someone
+  may still be ringing sales on Shopify).
+- Every hour is cached on the week with its source (`cm_pay_weeks.hourly_sales` items
+  `{h, s, src}`, `totals.day_sources`, `sales_fetched_at`, `sales_source_note`), so an approved
+  week never changes if Shopify or the till later does.
+
+**Roster suggestions (till days).** From 28 Dec the roster shows **"Suggested from till"** per
+shift: the PT signed in on the till (`cm_shifts` + `cm_shift_staff`, not test) for the most
+minutes inside the shift's hours (at least 30). It is only a suggestion: **Use** saves that
+slot like picking the PT by hand; nothing is saved or approved by itself.
 
 **Locking.** Approved weeks are read-only in the database (triggers): no recalculation, no line
 or week edits, no deletes. Approve refuses a stale page (calculated since you opened it). Reopen
@@ -2861,7 +2883,8 @@ stamped. Env overrides for tests only: `CM_PT_SHEET_ID`, `GOOGLE_SHEETS_API_BASE
 
 **Tests.** Unit `npx tsx scripts/test-cm-pt-pay.ts`; DB (local stack only)
 `scripts/mobile/with-local-env.sh npx tsx scripts/test-cm-pt-pay-db.ts`; E2E
-`node scripts/e2e/cm-pt-pay/run.mjs` (mock Shopify + mock Google, invented PTs; results in
+`node scripts/e2e/cm-pt-pay/run.mjs` (mock Shopify orders/ShopifyQL + mock Google, invented PTs
+and invented till shifts/sales; results in
 `scripts/e2e/cm-pt-pay/last-run.txt`). Never put real PT names, phones, ICs or account numbers
 in code, fixtures or logs.
 

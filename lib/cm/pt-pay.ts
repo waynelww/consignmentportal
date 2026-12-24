@@ -5,10 +5,11 @@
 
 import {
   BASE_PAY_PER_HOUR, COMMISSION_TIERS, FULL_DAY_HOURS, PAY_WEEK_START_DOW, PT_SHIFTS,
-  PT_TZ_OFFSET_HOURS, shiftHours, type DayKind, type PtShift,
+  PT_TZ_OFFSET_HOURS, shiftHours, type DayKind, type PtSalesSource, type PtShift,
 } from './pt-pay-config'
 
-export type HourlySale = { h: string; s: number } // h = UTC hour start, ISO "YYYY-MM-DDTHH:00:00Z"
+/** h = UTC hour start, ISO "YYYY-MM-DDTHH:00:00Z"; src = where that hour's sales came from (cached per week). */
+export type HourlySale = { h: string; s: number; src?: PtSalesSource }
 export type RosterSlot = { business_day: string; shift: PtShift; staff_id: string | null; note?: string | null }
 export type PtStaff = { id: string; name: string; bank_name?: string | null; bank_account_no?: string | null; active?: boolean }
 
@@ -34,6 +35,9 @@ export type PayFlag =
   | { kind: 'inactive_pt'; staff_id: string; staff_name: string }
   | { kind: 'unknown_pt'; business_day: string; shift: PtShift; staff_id: string }
   | { kind: 'outside_hours'; business_day: string; sales: number }
+  | { kind: 'till_no_sales'; business_day: string }
+  | { kind: 'shopify_after_till'; business_day: string; sales: number }
+  | { kind: 'shopify_check_failed'; message: string }
 
 export type SlotView = {
   shift: PtShift
@@ -158,7 +162,7 @@ export function shiftSalesSen(hours: number[], kind: DayKind): { morning: number
 }
 
 // ── The week ────────────────────────────────────────────────────────────────
-export function computeWeek(input: { weekStart: string; hourly: HourlySale[]; roster: RosterSlot[]; staff: PtStaff[] }): WeekResult {
+export function computeWeek(input: { weekStart: string; hourly: HourlySale[]; roster: RosterSlot[]; staff: PtStaff[]; sourceFlags?: PayFlag[] }): WeekResult {
   const { weekStart } = input
   if (!isThursday(weekStart)) throw new Error('Pay week must start on a Thursday')
   const days = weekDays(weekStart)
@@ -168,7 +172,8 @@ export function computeWeek(input: { weekStart: string; hourly: HourlySale[]; ro
 
   const dayViews: DayView[] = []
   const lines: PayLine[] = []
-  const flags: PayFlag[] = []
+  // Source flags (no till sales, sales still on Shopify, …) go first: they matter most.
+  const flags: PayFlag[] = [...(input.sourceFlags ?? [])]
   let totalSalesSen = 0
   let unassignedSen = 0
 
@@ -301,6 +306,9 @@ const FLAG_TEXT: Record<PayFlag['kind'], string> = {
   inactive_pt: 'PT is marked inactive',
   unknown_pt: 'Rostered PT not found',
   outside_hours: 'Sales outside shift hours (not on any shift)',
+  till_no_sales: 'No XCMS till sales at all on this day',
+  shopify_after_till: 'Shopify POS sales at Central Market (Kiosk) after the till switch: someone may still be ringing sales on Shopify (not counted)',
+  shopify_check_failed: 'Could not check Shopify for sales still rung there',
 }
 export const flagText = (f: PayFlag): string => FLAG_TEXT[f.kind]
 

@@ -3,12 +3,16 @@
 // Bank account numbers are never logged.
 
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { PT_SALES_SOURCE, PT_POS_LOCATION, type PtShift } from './pt-pay-config'
+import { CM_TILL_START, type PtShift } from './pt-pay-config'
 import {
   addDays, computeWeek, isThursday, payoutList, weekDays, weekLabel,
   type HourlySale, type PayLine, type PtStaff, type RosterSlot, type WeekResult,
 } from './pt-pay'
-import { fetchPtHourlySales } from './pt-pay-shopify'
+import { fetchShopifySales, PtSalesError } from './pt-pay-shopify'
+import {
+  mergeSources, salesSourceText, suggestRoster, tillToHourly,
+  type DaySource, type ShopifyFetch, type SignIn, type Suggestion, type TillSaleRow,
+} from './pt-pay-sources'
 import {
   IMPORT_READ_RANGES, IMPORT_READ_START_COLS, WRITE_READ_RANGES, WRITE_READ_START_COLS,
   mergeRanges, nameKey, parseImport, planWrite, ptSheetId, tabRange, verifyWrite, type ImportRow,
@@ -35,6 +39,8 @@ export type PayWeekRow = {
   updated_at: string
 }
 export type WeekTotals = Pick<WeekResult, 'days' | 'flags' | 'per_pt' | 'total_pay' | 'total_sales' | 'total_commission' | 'unassigned_sales'> & {
+  /** Which source each day's sales came from (Shopify POS before CM_TILL_START, XCMS till from it). */
+  day_sources?: DaySource[]
   payout?: { staff_id: string; name: string; bank_name: string; bank_account_no: string; total: number }[]
 }
 
@@ -87,24 +93,84 @@ export async function profileNames(db: SupabaseClient, ids: (string | null | und
   return Object.fromEntries((data ?? []).map((p) => [p.id, (p.full_name as string | null) || 'Admin']))
 }
 
+const PAGE = 1000
+
+/** XCMS till sales (cm_sales) for the week's till days: not test, not voided → hourly. */
+export async function loadTillHourly(db: SupabaseClient, weekStart: string): Promise<HourlySale[]> {
+  const end = addDays(weekStart, 6)
+  const from = weekStart > CM_TILL_START ? weekStart : CM_TILL_START
+  if (from > end) return []
+  const rows: TillSaleRow[] = []
+  for (let page = 0; ; page++) {
+    const { data, error } = await db.from('cm_sales').select('id, business_day, created_at, total, is_test, voided_at')
+      .gte('business_day', from).lte('business_day', end).eq('is_test', false).is('voided_at', null)
+      .order('created_at').order('id').range(page * PAGE, page * PAGE + PAGE - 1)
+    if (error) throw error
+    rows.push(...((data ?? []) as TillSaleRow[]))
+    if ((data ?? []).length < PAGE) break
+  }
+  return tillToHourly(rows)
+}
+
+/** Till sign-ins (cm_shifts + cm_shift_staff, not test) for the week's till days. */
+export async function loadTillSignIns(db: SupabaseClient, weekStart: string, now = new Date()): Promise<SignIn[]> {
+  const end = addDays(weekStart, 6)
+  const from = weekStart > CM_TILL_START ? weekStart : CM_TILL_START
+  if (from > end) return []
+  const { data: shifts, error } = await db.from('cm_shifts').select('id, business_day, ended_at')
+    .gte('business_day', from).lte('business_day', end).eq('is_test', false)
+  if (error) throw error
+  if (!shifts?.length) return []
+  const byId = new Map(shifts.map((s) => [s.id as string, s]))
+  const { data: staff, error: e2 } = await db.from('cm_shift_staff').select('shift_id, staff_id, joined_at, left_at').in('shift_id', [...byId.keys()])
+  if (e2) throw e2
+  return (staff ?? []).map((r) => {
+    const sh = byId.get(r.shift_id as string)!
+    return { staff_id: r.staff_id as string, business_day: sh.business_day as string, from: r.joined_at as string, to: (r.left_at ?? sh.ended_at ?? now.toISOString()) as string }
+  })
+}
+
+/** "Suggested from till" for the roster page: never saved, never approved by itself. */
+export async function rosterSuggestions(db: SupabaseClient, weekStart: string, testStaffIds: Set<string>): Promise<Suggestion[]> {
+  const signins = (await loadTillSignIns(db, weekStart)).filter((s) => !testStaffIds.has(s.staff_id))
+  return suggestRoster(weekStart, signins)
+}
+
+export type SalesSources = {
+  shopify: (weekStart: string) => Promise<ShopifyFetch>
+  till: (db: SupabaseClient, weekStart: string) => Promise<HourlySale[]>
+}
+const DEFAULT_SOURCES: SalesSources = { shopify: fetchShopifySales, till: loadTillHourly }
+
 /**
- * Calculate (or recalculate) a draft week: pull Shopify hourly sales, build the lines,
- * save them in one transaction (cm_pay_save_week refuses an approved week).
+ * Calculate (or recalculate) a draft week. Each day reads its own source: Shopify POS orders
+ * before CM_TILL_START, XCMS's till (cm_sales) from it. Builds the lines and saves them in one
+ * transaction (cm_pay_save_week refuses an approved week).
  */
-export async function calculateWeek(db: SupabaseClient, weekStart: string, actor: string | null, kind: 'calculated' | 'cron_draft', fetchSales = fetchPtHourlySales): Promise<{ week: PayWeekRow; result: WeekResult }> {
+export async function calculateWeek(db: SupabaseClient, weekStart: string, actor: string | null, kind: 'calculated' | 'cron_draft', sources: SalesSources = DEFAULT_SOURCES): Promise<{ week: PayWeekRow; result: WeekResult }> {
   if (!isThursday(weekStart)) throw Object.assign(new Error('A pay week starts on a Thursday.'), { status: 400 })
   const existing = await loadWeek(db, weekStart)
   if (existing?.status === 'approved') throw Object.assign(new Error('This pay week is approved and locked. Reopen it (with a reason) to change it.'), { status: 409 })
-  const [{ hourly, query }, roster, staff] = await Promise.all([fetchSales(weekStart), loadRoster(db, weekStart), loadStaff(db)])
-  const result = computeWeek({ weekStart, hourly, roster, staff })
+  const [shopify, till, roster, staff] = await Promise.all([sources.shopify(weekStart), sources.till(db, weekStart), loadRoster(db, weekStart), loadStaff(db)])
+  const hasShopifyDay = weekStart < CM_TILL_START
+  if ('error' in shopify && hasShopifyDay) throw new PtSalesError(shopify.error)
+  const merged = mergeSources({ weekStart, shopify, till })
+  const result = computeWeek({ weekStart, hourly: merged.hourly, roster, staff, sourceFlags: merged.flags })
   const fetchedAt = new Date().toISOString()
   const totals: WeekTotals = {
     days: result.days, flags: result.flags, per_pt: result.per_pt, total_pay: result.total_pay,
     total_sales: result.total_sales, total_commission: result.total_commission, unassigned_sales: result.unassigned_sales,
+    day_sources: merged.day_sources,
   }
-  const note = `${PT_SALES_SOURCE === 'shopify' ? 'Shopify ShopifyQL' : PT_SALES_SOURCE}, POS location "${PT_POS_LOCATION}", ${hourly.length} hours with sales. Query: ${query}`
+  const parts = [salesSourceText(merged.day_sources)]
+  const shopDays = merged.day_sources.filter((d) => d.source === 'shopify').length
+  if (!('error' in shopify)) parts.push(`${shopify.method === 'orders' ? 'Shopify orders' : 'ShopifyQL'}${shopDays ? '' : ' (checked only for sales still rung on Shopify)'}: ${shopify.detail}`)
+  else parts.push(`Shopify check failed: ${shopify.error.slice(0, 200)}`)
+  if (shopDays < 7) parts.push(`XCMS till: cm_sales, not test, not voided, by MYT hour of created_at, from ${CM_TILL_START}.`)
+  parts.push(`${merged.hourly.length} hours with sales.`)
+  const note = parts.join(' · ')
   const { error } = await db.rpc('cm_pay_save_week', {
-    p_week_start: weekStart, p_lines: result.lines, p_totals: totals, p_hourly: hourly,
+    p_week_start: weekStart, p_lines: result.lines, p_totals: totals, p_hourly: merged.hourly,
     p_source_note: note, p_fetched_at: fetchedAt, p_actor: actor, p_kind: kind,
   })
   if (error) throw error

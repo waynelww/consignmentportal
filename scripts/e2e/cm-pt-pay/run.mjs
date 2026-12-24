@@ -1,11 +1,14 @@
 // Full E2E for Central Market → PT pay on the BUILT app, TEST DATA ONLY, NO REAL SHOPIFY OR GOOGLE:
 //   - local Postgres + PostgREST + gateway (scripts/e2e/order-tracker/local-stack.sh), invented users
-//   - mock Shopify ShopifyQL (mock-shopify-ql.mjs, HTTPS :8463, control :8464) with invented hourly sales
+//   - mock Shopify (mock-shopify-ql.mjs, HTTPS :8463, control :8464): invented POS orders (read_orders);
+//     ShopifyQL refused like the live token (no read_reports), or answering for the fallback check
+//   - invented XCMS till shifts, sign-ins and sales (cm_shifts / cm_shift_staff / cm_sales) from 28 Dec
 //   - mock Google OAuth + Sheets (mock-google.mjs, :8465) holding a fake "CM PT" tab (invented people)
 // Every button on the PT pay pages is pressed at desktop (1280) and phone (390): PTs (add, edit, cancel,
 // remove account, active), import preview (read, untick/tick, save, cancel, confirm, read again, back),
 // roster (prev/next/date, every picker used, note), week (calculate with a Shopify error, calculate,
-// recalculate, CSV, approve cancel/confirm, write to sheet with no access then OK, payout link, reopen
+// recalculate, CSV, approve cancel/confirm, a week spanning the till switch (sources line, till suggestions
+// Use, flags, ShopifyQL fallback), write to sheet with no access then OK, payout link, reopen
 // cancel/short reason/confirm, approve again), payout list (+CSV), history (+CSV, Open), sub-tabs.
 // Plus: access (anon / store owner / event PT), cron (auth, draft + one notification, never approves,
 // skips approved), no full account number outside the payout list, column E never read, console errors,
@@ -17,7 +20,7 @@
 import { createRequire } from 'node:module'
 import { spawn, execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { generateKeyPairSync } from 'node:crypto'
+import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -38,7 +41,8 @@ const GOOGLE = 'http://127.0.0.1:8465'
 const SHOP_CTL = 'http://127.0.0.1:8464'
 const SA_EMAIL = 'xcms-e2e@mock-project.iam.gserviceaccount.test'
 const WEEK = '2026-12-17'
-const CRON_WEEK = '2026-12-31'
+const CRON_WEEK = '2026-12-31' // fully after the till switch: paid from cm_sales
+const SPAN = '2026-12-24' // Thu 24 – Wed 30 Dec: Shopify 24–27, XCMS till 28–30
 const POS_SECRET = 'local-test-pos-secret-0123456789abcdef'
 // Invented PTs typed through the UI.
 const PT = [
@@ -81,6 +85,9 @@ const psql = (q) => execFileSync('psql', ['-h', '127.0.0.1', '-p', '54322', '-U'
 async function resetData() {
   // The pay log is append-only and approved weeks can't be deleted (by design): TRUNCATE the LOCAL tables.
   psql('truncate public.cm_pay_week_events, public.cm_pay_lines, public.cm_pay_weeks, public.cm_pt_roster')
+  // Invented till rows of the invented PTs (before the PTs themselves).
+  const mine = `(select id from public.cm_staff where name like 'Test PT %')`
+  psql(`delete from public.cm_sales where staff_id in ${mine}; delete from public.cm_shift_staff where shift_id in (select id from public.cm_shifts where staff_id in ${mine}); delete from public.cm_shifts where staff_id in ${mine}`)
   await rest("cm_staff?or=(name.like.Test%20PT%20*,name.like.Test%20Sheet%20*)", { method: 'DELETE' })
   await rest('notifications?reference_type=eq.cm_pt_pay', { method: 'DELETE' })
   await fetch(`${GOOGLE}/__reset`)
@@ -91,6 +98,15 @@ const staffRow = async (name) => (await rest(`cm_staff?name=eq.${encodeURICompon
 const googleState = async () => (await fetch(`${GOOGLE}/__state`)).json()
 const shopLog = async () => (await (await fetch(`${SHOP_CTL}/log`)).json()).log
 const shopMode = (mode) => fetch(`${SHOP_CTL}/mode`, { method: 'POST', body: JSON.stringify({ mode }) })
+/** MYT time on a day → ISO UTC. */
+const myt = (day, h, m = 0) => new Date(Date.parse(`${day}T00:00:00Z`) + ((h - 8) * 60 + m) * 60_000).toISOString()
+let saleNo = 7000
+/** Invented XCMS till data: a closed shift, who signed in when, and sales on it. */
+async function tillDay(day, owner, crew, sales, isTest = false) {
+  const [sh] = await rest('cm_shifts', { method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ client_id: randomUUID(), staff_id: owner, business_day: day, status: 'closed', first_of_day: true, opening_float: 0, is_test: isTest, started_at: myt(day, 9, 50), ended_at: myt(day, 22, 5) }) })
+  await rest('cm_shift_staff', { method: 'POST', body: JSON.stringify(crew.map((c) => ({ shift_id: sh.id, staff_id: c.staff, role: c.role, joined_at: myt(day, ...c.from), left_at: myt(day, ...c.to) }))) })
+  if (sales.length) await rest('cm_sales', { method: 'POST', body: JSON.stringify(sales.map((x) => ({ client_id: randomUUID(), sale_no: saleNo++, shift_id: sh.id, staff_id: owner, business_day: day, is_test: Boolean(x.test), payment_method: 'cash', subtotal: x.total, total: x.total, created_at: myt(day, x.h, 20), voided_at: x.voided ? myt(day, x.h, 45) : null }))) })
+}
 
 async function cookiesFor(email) {
   const jar = new Map()
@@ -416,16 +432,28 @@ async function flow(browser, cookies, viewport, phone) {
     ok(await tid(page, 'ptpay-calculate').count(), 'no Calculate')
     ok(!(await tid(page, 'ptpay-approve').count()), 'Approve before calculate')
   })
-  await check(S, 'calculate with a ShopifyQL parse error shows the exact error, saves nothing', async () => {
-    await shopMode('parse_error')
+  await check(S, 'calculate with Shopify unreadable (no read_orders, no read_reports) shows the exact error, saves nothing', async () => {
+    await shopMode('orders_denied')
     w.allow(502)
-    const t = await press(page, S, 'ptpay-calculate', 'Calculate (Shopify parse error)', /ShopifyQL parse error/)
-    ok(/Unexpected token/.test(t), t)
+    const t = await press(page, S, 'ptpay-calculate', 'Calculate (Shopify refused)', /Could not read Shopify orders/)
+    ok(/read_orders/.test(t) && /read_reports/.test(t), t)
     ok(!(await week(WEEK)), 'week saved')
     await shopMode('ok')
   })
-  await check(S, 'calculate: lines, flags, totals from the mock Shopify', async () => {
-    await press(page, S, 'ptpay-calculate', 'Calculate', /Calculated from Shopify/)
+  await check(S, 'calculate with a Shopify orders error (not access) does not fall back; ShopifyQL parse error is shown', async () => {
+    await shopMode('orders_error')
+    const r1 = await api(cookies.admin, `/api/admin/cm/pt-pay/weeks/${WEEK}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'calculate' }) })
+    ok(r1.status === 502 && /Throttled/.test(r1.body?.error ?? ''), `${r1.status} ${r1.text.slice(0, 200)}`)
+    await shopMode('parse_error')
+    const r2 = await api(cookies.admin, `/api/admin/cm/pt-pay/weeks/${WEEK}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'calculate' }) })
+    ok(r2.status === 502 && /ShopifyQL parse error/.test(r2.body?.error ?? ''), `${r2.status} ${r2.text.slice(0, 200)}`)
+    ok(!(await week(WEEK)), 'week saved')
+    await shopMode('ok')
+  })
+  await check(S, 'calculate: lines, flags, totals from the mock Shopify POS orders', async () => {
+    await fetch(`${SHOP_CTL}/reset`, { method: 'POST' })
+    ok(/^Sales: Shopify POS 17–23 Dec$/.test(await text(page, 'ptpay-sources')), await text(page, 'ptpay-sources'))
+    await press(page, S, 'ptpay-calculate', 'Calculate', /Calculated/)
     ok((await text(page, 'ptpay-status')) === 'Draft', await text(page, 'ptpay-status'))
     const flags = await page.locator('[data-testid="ptpay-flags"]:visible li').allTextContents()
     ok(flags.some((f) => /no PT rostered/i.test(f)) && flags.some((f) => /RM0|no sales/i.test(f)) && flags.some((f) => /bank/i.test(f)), JSON.stringify(flags))
@@ -438,10 +466,13 @@ async function flow(browser, cookies, viewport, phone) {
     ok(/\+100/.test(satE) && /pay on morning line/i.test(satE), satE)
     const log = await shopLog()
     ok(log.every((l) => l.token_ok && !l.mutation), 'bad token or mutation')
-    ok(log.some((l) => l.query === `FROM sales SHOW total_sales WHERE pos_location_name = 'Central Market (Kiosk)' TIMESERIES hour SINCE ${WEEK} UNTIL 2026-12-23`), JSON.stringify(log.map((l) => l.query)))
+    const orders = log.filter((l) => l.kind === 'orders')
+    ok(orders.length >= 3 && orders.every((l) => l.query === "processed_at:>='2026-12-16T16:00:00Z' processed_at:<'2026-12-23T16:00:00Z' test:false -status:cancelled"), JSON.stringify(log.map((l) => [l.kind, l.query, l.after])))
+    ok(orders.some((l) => l.after) && !log.some((l) => l.kind === 'shopifyql'), 'no paging, or ShopifyQL used while orders work')
+    ok(/Shopify orders at POS location "Central Market \(Kiosk\)": \d+ counted.*skipped 4 cancelled, 4 test, 8 other location/.test((await week(WEEK)).sales_source_note), (await week(WEEK)).sales_source_note)
   })
   await check(S, 'Recalculate keeps one set of lines', async () => {
-    await press(page, S, 'ptpay-recalculate', 'Recalculate', /Recalculated from Shopify/)
+    await press(page, S, 'ptpay-recalculate', 'Recalculate', /Recalculated/)
     const wk = await week(WEEK)
     ok((await rest(`cm_pay_lines?pay_week_id=eq.${wk.id}&select=id`)).length === 5, 'line count')
   })
@@ -534,6 +565,61 @@ async function flow(browser, cookies, viewport, phone) {
   await layoutChecks(page, S, 'week', phone)
   await w.assertClean('week')
 
+  // ── A week spanning the till switch (24–27 Shopify, 28–30 XCMS till) ──
+  await tillDay('2026-12-28', aina.id, [{ staff: aina.id, role: 'owner', from: [9, 55], to: [16, 5] }, { staff: badrul.id, role: 'helper', from: [15, 30], to: [22, 0] }],
+    [{ h: 11, total: 420 }, { h: 11, total: 500, voided: true }, { h: 12, total: 300, test: true }])
+  await tillDay('2026-12-28', chong.id, [{ staff: chong.id, role: 'owner', from: [10, 0], to: [22, 0] }], [{ h: 13, total: 50, test: true }], true) // test shift
+  await tillDay('2026-12-29', badrul.id, [{ staff: badrul.id, role: 'owner', from: [15, 50], to: [22, 0] }], [{ h: 18, total: 150 }])
+  await go(page, `/admin/central-market/pt-pay?w=${SPAN}`)
+  await check(S, 'roster from 28 Dec: "Suggested from till" from sign-ins; nothing saved until Use', async () => {
+    const m = await text(page, 'ptpay-suggest-2026-12-28-morning')
+    ok(/Suggested from till: Test PT Aina/.test(m) && /also Test PT Badrul/.test(m), m)
+    ok(/Test PT Badrul/.test(await text(page, 'ptpay-suggest-2026-12-28-evening')), 'evening suggestion')
+    ok(/Test PT Badrul/.test(await text(page, 'ptpay-suggest-2026-12-29-evening')), '29 evening suggestion')
+    ok(!(await tid(page, 'ptpay-suggest-2026-12-27-morning').count()) && !(await tid(page, 'ptpay-suggest-2026-12-24-morning').count()), 'suggestion on a Shopify day')
+    ok(!/Chong/.test(await page.locator('[data-testid^="ptpay-suggest-"]:visible').allTextContents().then((x) => x.join(' '))), 'test shift suggested')
+    ok((await rest(`cm_pt_roster?business_day=gte.${SPAN}&select=id`)).length === 0, 'suggestion auto-saved')
+  })
+  await check(S, 'roster: Use a suggestion saves that slot only; it then shows Matches', async () => {
+    await press(page, S, 'ptpay-suggest-use-2026-12-28-morning', 'Use suggestion 28 Dec morning', /Mon 28 Dec morning saved/)
+    await press(page, S, 'ptpay-suggest-use-2026-12-29-evening', 'Use suggestion 29 Dec evening', /Tue 29 Dec evening saved/)
+    await set('2026-12-24', 'morning', badrul.id, 'Badrul (Shopify day)')
+    const r = await rest(`cm_pt_roster?business_day=gte.${SPAN}&select=business_day,shift,staff_id&order=business_day`)
+    ok(r.length === 3 && r.find((x) => x.business_day === '2026-12-28').staff_id === aina.id && r.find((x) => x.business_day === '2026-12-29').staff_id === badrul.id, JSON.stringify(r))
+    ok(await tid(page, 'ptpay-suggest-ok-2026-12-28-morning').count(), 'no Matches')
+    ok(await tid(page, 'ptpay-suggest-use-2026-12-28-evening').count(), 'unconfirmed evening suggestion gone')
+  })
+  await layoutChecks(page, S, 'roster (till suggestions)', phone)
+  await press(page, S, 'ptpay-tab-week', 'tab Week (spanning)')
+  await check(S, 'spanning week: sources line, till pays 28–30, Shopify 24–27, flags', async () => {
+    ok((await text(page, 'ptpay-sources')) === 'Sales: Shopify POS 24–27 Dec · XCMS till 28–30 Dec', await text(page, 'ptpay-sources'))
+    await press(page, S, 'ptpay-calculate', 'Calculate (spanning)', /Calculated/)
+    ok((await text(page, 'ptpay-sources')) === 'Sales: Shopify POS 24–27 Dec · XCMS till 28–30 Dec', 'after calc')
+    // Thu 24 AM Badrul Shopify 200 → 60; Mon 28 AM Aina till 420 (voided + test skipped) → 80; Tue 29 PM Badrul till 150 → 60.
+    ok(/RM\s?200\.00/.test(await text(page, 'ptpay-total-pay')), await text(page, 'ptpay-total-pay'))
+    ok(/420\.00/.test(await text(page, 'ptpay-line-2026-12-28-morning')), await text(page, 'ptpay-line-2026-12-28-morning'))
+    const after = await text(page, 'ptpay-flag-shopify_after_till')
+    ok(/after the till switch/.test(after) && /Mon 28 Dec/.test(after) && /45\.00/.test(after), after)
+    const none = await page.locator('[data-testid="ptpay-flag-till_no_sales"]:visible').allTextContents()
+    ok(none.length === 1 && /Wed 30 Dec/.test(none[0]), JSON.stringify(none))
+    const wk = await week(SPAN)
+    ok(wk.totals.day_sources.map((d) => d.source).join(',') === 'shopify,shopify,shopify,shopify,till,till,till', JSON.stringify(wk.totals.day_sources))
+    ok(wk.hourly_sales.every((h) => (h.h < '2026-12-27T16:00:00Z' ? h.src === 'shopify' : h.src === 'till')), JSON.stringify(wk.hourly_sales))
+    ok(!wk.hourly_sales.some((h) => h.s === 45 || h.s === 500 || h.s === 300), 'after-switch Shopify / voided / test counted')
+  })
+  await check(S, 'spanning week: token without read_orders falls back to ShopifyQL (same pay)', async () => {
+    await shopMode('orders_denied_reports_ok')
+    await press(page, S, 'ptpay-recalculate', 'Recalculate (ShopifyQL fallback)', /Recalculated/)
+    ok(/RM\s?200\.00/.test(await text(page, 'ptpay-total-pay')), await text(page, 'ptpay-total-pay'))
+    ok(/ShopifyQL fallback/.test((await week(SPAN)).sales_source_note), (await week(SPAN)).sales_source_note)
+    ok((await shopLog()).some((l) => l.kind === 'shopifyql' && l.query === `FROM sales SHOW total_sales WHERE pos_location_name = 'Central Market (Kiosk)' TIMESERIES hour SINCE ${SPAN} UNTIL 2026-12-30`), 'no ShopifyQL call')
+    await shopMode('ok')
+    await press(page, S, 'ptpay-recalculate', 'Recalculate (orders again)', /Recalculated/)
+  })
+  await layoutChecks(page, S, 'week (spanning)', phone)
+  await w.assertClean('spanning week')
+  await go(page, `/admin/central-market/pt-pay?w=${WEEK}`)
+
   // ── Roster shows the lock note ──
   await press(page, S, 'ptpay-tab-roster', 'tab Roster')
   await check(S, 'roster on an approved week says roster changes need a reopen', async () => {
@@ -598,6 +684,8 @@ async function cronChecks() {
   await check(S, 'cron makes a DRAFT (never approves) and one admin notification with dates and total', async () => {
     const a = await staffRow('Test PT Aina')
     await rest('cm_pt_roster', { method: 'POST', body: JSON.stringify([{ business_day: CRON_WEEK, shift: 'morning', staff_id: a.id, note: '' }]) })
+    // Fully after the switch: the XCMS till pays (RM600 → +50), voided/test sales do not.
+    await tillDay(CRON_WEEK, a.id, [{ staff: a.id, role: 'owner', from: [9, 50], to: [22, 0] }], [{ h: 11, total: 600 }, { h: 12, total: 900, voided: true }, { h: 13, total: 400, test: true }])
     const r = await api(null, `/api/cron/cm-pt-pay?week=${CRON_WEEK}`, { headers: { authorization: 'Bearer local-test-cron' } })
     ok(r.status === 200, `${r.status} ${r.text.slice(0, 200)}`)
     const wk = await week(CRON_WEEK)
@@ -607,6 +695,7 @@ async function cronChecks() {
     ok(n.length >= 1 && n.every((x) => x.title === 'PT pay ready to check: 31/12 - 6/1' && /total RM\s?110\.00/.test(x.message) && /Draft only/.test(x.message)), JSON.stringify(n))
     const ev = await rest(`cm_pay_week_events?pay_week_id=eq.${wk.id}&select=kind`)
     ok(ev.length === 1 && ev[0].kind === 'cron_draft', JSON.stringify(ev))
+    ok(wk.sales_source_note.startsWith('Sales: XCMS till 31 Dec–6 Jan') && wk.hourly_sales.length === 1 && wk.hourly_sales[0].src === 'till', wk.sales_source_note)
   })
   await check(S, 'cron skips an approved week (nothing changes, no new notification)', async () => {
     const r1 = await api(null, `/api/cron/cm-pt-pay?week=${WEEK}`, { headers: { authorization: 'Bearer local-test-cron' } })

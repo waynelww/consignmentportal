@@ -1,4 +1,4 @@
-CM PT pay E2E — 2026-12-24T09:49:51.028Z — 141/141 passed, 140 clicks
+CM PT pay E2E — 2026-12-24T10:11:26.224Z — 163/163 passed, 154 clicks
 PASS | access | signed-out: /api/admin/cm/pt-pay/roster is 401
 PASS | access | event PT: /api/admin/cm/pt-pay/roster is 401
 PASS | access | store owner: /api/admin/cm/pt-pay/roster is 403
@@ -49,8 +49,9 @@ PASS | desktop 1280 | roster: no console errors
 PASS | desktop 1280 | roster: no unexpected 4xx/5xx
 PASS | desktop 1280 | roster: no full account number or IC outside the payout list
 PASS | desktop 1280 | week tab keeps the week; not calculated yet
-PASS | desktop 1280 | calculate with a ShopifyQL parse error shows the exact error, saves nothing
-PASS | desktop 1280 | calculate: lines, flags, totals from the mock Shopify
+PASS | desktop 1280 | calculate with Shopify unreadable (no read_orders, no read_reports) shows the exact error, saves nothing
+PASS | desktop 1280 | calculate with a Shopify orders error (not access) does not fall back; ShopifyQL parse error is shown
+PASS | desktop 1280 | calculate: lines, flags, totals from the mock Shopify POS orders
 PASS | desktop 1280 | Recalculate keeps one set of lines
 PASS | desktop 1280 | Export CSV gives the lines (no bank numbers)
 PASS | desktop 1280 | Approve → Cancel leaves it draft; Approve → Yes locks it
@@ -68,6 +69,15 @@ PASS | desktop 1280 | week: no sideways scroll
 PASS | desktop 1280 | week: no console errors
 PASS | desktop 1280 | week: no unexpected 4xx/5xx
 PASS | desktop 1280 | week: no full account number or IC outside the payout list
+PASS | desktop 1280 | roster from 28 Dec: "Suggested from till" from sign-ins; nothing saved until Use
+PASS | desktop 1280 | roster: Use a suggestion saves that slot only; it then shows Matches
+PASS | desktop 1280 | roster (till suggestions): no sideways scroll
+PASS | desktop 1280 | spanning week: sources line, till pays 28–30, Shopify 24–27, flags
+PASS | desktop 1280 | spanning week: token without read_orders falls back to ShopifyQL (same pay)
+PASS | desktop 1280 | week (spanning): no sideways scroll
+PASS | desktop 1280 | spanning week: no console errors
+PASS | desktop 1280 | spanning week: no unexpected 4xx/5xx
+PASS | desktop 1280 | spanning week: no full account number or IC outside the payout list
 PASS | desktop 1280 | roster on an approved week says roster changes need a reopen
 PASS | desktop 1280 | history: newest first, status, total, approved by/at; CSV
 PASS | desktop 1280 | history Open → that week's lines
@@ -106,8 +116,9 @@ PASS | phone 390 | roster: no console errors
 PASS | phone 390 | roster: no unexpected 4xx/5xx
 PASS | phone 390 | roster: no full account number or IC outside the payout list
 PASS | phone 390 | week tab keeps the week; not calculated yet
-PASS | phone 390 | calculate with a ShopifyQL parse error shows the exact error, saves nothing
-PASS | phone 390 | calculate: lines, flags, totals from the mock Shopify
+PASS | phone 390 | calculate with Shopify unreadable (no read_orders, no read_reports) shows the exact error, saves nothing
+PASS | phone 390 | calculate with a Shopify orders error (not access) does not fall back; ShopifyQL parse error is shown
+PASS | phone 390 | calculate: lines, flags, totals from the mock Shopify POS orders
 PASS | phone 390 | Recalculate keeps one set of lines
 PASS | phone 390 | Export CSV gives the lines (no bank numbers)
 PASS | phone 390 | Approve → Cancel leaves it draft; Approve → Yes locks it
@@ -127,6 +138,17 @@ PASS | phone 390 | week: PT pay taps ≥40px
 PASS | phone 390 | week: no console errors
 PASS | phone 390 | week: no unexpected 4xx/5xx
 PASS | phone 390 | week: no full account number or IC outside the payout list
+PASS | phone 390 | roster from 28 Dec: "Suggested from till" from sign-ins; nothing saved until Use
+PASS | phone 390 | roster: Use a suggestion saves that slot only; it then shows Matches
+PASS | phone 390 | roster (till suggestions): no sideways scroll
+PASS | phone 390 | roster (till suggestions): PT pay taps ≥40px
+PASS | phone 390 | spanning week: sources line, till pays 28–30, Shopify 24–27, flags
+PASS | phone 390 | spanning week: token without read_orders falls back to ShopifyQL (same pay)
+PASS | phone 390 | week (spanning): no sideways scroll
+PASS | phone 390 | week (spanning): PT pay taps ≥40px
+PASS | phone 390 | spanning week: no console errors
+PASS | phone 390 | spanning week: no unexpected 4xx/5xx
+PASS | phone 390 | spanning week: no full account number or IC outside the payout list
 PASS | phone 390 | roster on an approved week says roster changes need a reopen
 PASS | phone 390 | history: newest first, status, total, approved by/at; CSV
 PASS | phone 390 | history Open → that week's lines
@@ -184,7 +206,7 @@ desktop 1280 · roster 2026-12-22 evening → Badrul
 desktop 1280 · roster 2026-12-22 evening → Nobody
 desktop 1280 · roster note Mon morning
 desktop 1280 · tab Week
-desktop 1280 · Calculate (Shopify parse error)
+desktop 1280 · Calculate (Shopify refused)
 desktop 1280 · Calculate
 desktop 1280 · Recalculate
 desktop 1280 · Export CSV
@@ -206,6 +228,13 @@ desktop 1280 · tab Week
 desktop 1280 · Recalculate (after reopen)
 desktop 1280 · Approve (again)
 desktop 1280 · Yes, approve (again)
+desktop 1280 · Use suggestion 28 Dec morning
+desktop 1280 · Use suggestion 29 Dec evening
+desktop 1280 · roster 2026-12-24 morning → Badrul (Shopify day)
+desktop 1280 · tab Week (spanning)
+desktop 1280 · Calculate (spanning)
+desktop 1280 · Recalculate (ShopifyQL fallback)
+desktop 1280 · Recalculate (orders again)
 desktop 1280 · tab Roster
 desktop 1280 · tab History
 desktop 1280 · History CSV
@@ -254,7 +283,7 @@ phone 390 · roster 2026-12-22 evening → Badrul
 phone 390 · roster 2026-12-22 evening → Nobody
 phone 390 · roster note Mon morning
 phone 390 · tab Week
-phone 390 · Calculate (Shopify parse error)
+phone 390 · Calculate (Shopify refused)
 phone 390 · Calculate
 phone 390 · Recalculate
 phone 390 · Export CSV
@@ -276,6 +305,13 @@ phone 390 · tab Week
 phone 390 · Recalculate (after reopen)
 phone 390 · Approve (again)
 phone 390 · Yes, approve (again)
+phone 390 · Use suggestion 28 Dec morning
+phone 390 · Use suggestion 29 Dec evening
+phone 390 · roster 2026-12-24 morning → Badrul (Shopify day)
+phone 390 · tab Week (spanning)
+phone 390 · Calculate (spanning)
+phone 390 · Recalculate (ShopifyQL fallback)
+phone 390 · Recalculate (orders again)
 phone 390 · tab Roster
 phone 390 · tab History
 phone 390 · History CSV

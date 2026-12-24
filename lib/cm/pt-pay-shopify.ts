@@ -1,13 +1,16 @@
-// CM PT pay: hourly sales for the Central Market kiosk from Shopify (ShopifyQL).
-// READ-ONLY: one GraphQL query (shopifyqlQuery). Never a mutation.
-// Uses the existing Admin token (SHOPIFY_STORE_DOMAIN + SHOPIFY_ADMIN_TOKEN);
-// needs the read_reports scope. ShopifyQL hours come back in UTC.
+// CM PT pay: hourly sales for the Central Market kiosk from Shopify. READ-ONLY: only GraphQL
+// queries (orders, shopifyqlQuery), never a mutation. Uses the existing Admin token
+// (SHOPIFY_STORE_DOMAIN + SHOPIFY_ADMIN_TOKEN).
 //
-// TODO(cm-till): when the CM till goes live, add a switch (lib/cm/pt-pay-config.ts
-// PT_SALES_SOURCE) to read hourly sales from cm_sales instead of Shopify.
+// Main path: POS orders (read_orders) at PT_POS_LOCATION (Order.retailLocation), not cancelled,
+// not test; each order's current total minus refunds, by the hour of processedAt.
+// Fallback: ShopifyQL (read_reports), only when the orders can't be read.
+// Days from CM_TILL_START on use XCMS's till instead (pt-pay-sources.ts / pt-pay-db.ts);
+// Shopify is then only read to flag sales still rung on Shopify.
 
-import { PT_POS_LOCATION } from './pt-pay-config'
+import { PT_POS_LOCATION, PT_TZ_OFFSET_HOURS } from './pt-pay-config'
 import { addDays, parseHour, type HourlySale } from './pt-pay'
+import { ordersToHourly, type ShopifyFetch, type ShopifyOrderNode } from './pt-pay-sources'
 
 // shopifyqlQuery is not in 2024-10 (lib/shopify/gang-perk.ts); it is in 2025-10.
 export const PT_SHOPIFY_API_VERSION = '2025-10'
@@ -54,29 +57,108 @@ export function parseShopifyHourly(resp: QlResponse): HourlySale[] {
   return [...sums.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([h, s]) => ({ h, s }))
 }
 
-/** Fetch the week's hourly sales. Throws PtSalesError with a plain message. */
-export async function fetchPtHourlySales(weekStart: string, opts: { signal?: AbortSignal } = {}): Promise<{ hourly: HourlySale[]; query: string }> {
+type GqlResult<T> = { data?: T; errors?: { message?: string; extensions?: { code?: string } }[] }
+class ShopifyAccessError extends PtSalesError {}
+
+async function shopifyGql<T>(query: string, variables: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
   const domain = process.env.SHOPIFY_STORE_DOMAIN
   const token = process.env.SHOPIFY_ADMIN_TOKEN
   if (!domain || !token) throw new PtSalesError('Shopify is not set up (SHOPIFY_STORE_DOMAIN / SHOPIFY_ADMIN_TOKEN missing).')
-  const query = ptSalesQuery(weekStart)
+  if (/^\s*mutation/i.test(query)) throw new PtSalesError('PT pay never writes to Shopify.')
   let res: Response
   try {
     res = await fetch(`https://${domain}/admin/api/${PT_SHOPIFY_API_VERSION}/graphql.json`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': token },
-      body: JSON.stringify({ query: GQL, variables: { q: query } }),
-      signal: opts.signal ?? AbortSignal.timeout(25_000),
+      body: JSON.stringify({ query, variables }),
+      signal: signal ?? AbortSignal.timeout(20_000),
     })
   } catch (e) {
     throw new PtSalesError(`Could not reach Shopify: ${(e as Error).name === 'TimeoutError' ? 'timed out' : (e as Error).message.slice(0, 120)}`)
   }
-  const body = (await res.json().catch(() => ({}))) as { data?: { shopifyqlQuery?: QlResponse }; errors?: { message?: string }[] }
-  if (!res.ok) throw new PtSalesError(`Shopify returned HTTP ${res.status}${res.status === 403 ? ' (the Admin token needs the read_reports scope)' : ''}.`)
+  const body = (await res.json().catch(() => ({}))) as GqlResult<T>
+  if (res.status === 401 || res.status === 403) throw new ShopifyAccessError(`Shopify refused the token (HTTP ${res.status}).`)
+  if (!res.ok) throw new PtSalesError(`Shopify returned HTTP ${res.status}.`)
   if (body.errors?.length) {
     const msg = body.errors.map((e) => e.message ?? '').join('; ').slice(0, 300)
-    throw new PtSalesError(`Shopify error: ${msg}${/access|scope/i.test(msg) ? ' (the Admin token needs the read_reports scope)' : ''}`)
+    const denied = body.errors.some((e) => e.extensions?.code === 'ACCESS_DENIED') || /access denied|required access|scope/i.test(msg)
+    throw new (denied ? ShopifyAccessError : PtSalesError)(`Shopify error: ${msg}`)
   }
-  if (!body.data?.shopifyqlQuery) throw new PtSalesError('Shopify returned no ShopifyQL result.')
-  return { hourly: parseShopifyHourly(body.data.shopifyqlQuery), query }
+  if (!body.data) throw new PtSalesError('Shopify returned no data.')
+  return body.data
+}
+
+/** Fetch the week's hourly sales with ShopifyQL (needs read_reports). Throws PtSalesError. */
+export async function fetchPtHourlySalesQl(weekStart: string): Promise<{ hourly: HourlySale[]; query: string }> {
+  const query = ptSalesQuery(weekStart)
+  let data: { shopifyqlQuery?: QlResponse }
+  try {
+    data = await shopifyGql<{ shopifyqlQuery?: QlResponse }>(GQL, { q: query })
+  } catch (e) {
+    if (e instanceof ShopifyAccessError) throw new ShopifyAccessError(`${e.message} (ShopifyQL needs the read_reports scope)`)
+    throw e
+  }
+  if (!data.shopifyqlQuery) throw new PtSalesError('Shopify returned no ShopifyQL result.')
+  return { hourly: parseShopifyHourly(data.shopifyqlQuery).map((r) => ({ ...r, src: 'shopify' as const })), query }
+}
+
+export const ORDERS_GQL = `query PtPosOrders($q: String!, $after: String) {
+  orders(first: 250, after: $after, query: $q, sortKey: PROCESSED_AT) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      id processedAt cancelledAt test
+      retailLocation { name }
+      currentTotalPriceSet { shopMoney { amount } }
+      totalPriceSet { shopMoney { amount } }
+      totalRefundedSet { shopMoney { amount } }
+    }
+  }
+}`
+const MAX_ORDER_PAGES = 40
+
+/** The orders search for one pay week: MYT Thursday 00:00 to the next Thursday 00:00. */
+export function ptOrdersQuery(weekStart: string): string {
+  const utc = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) - PT_TZ_OFFSET_HOURS * 3600_000).toISOString().replace('.000Z', 'Z')
+  return `processed_at:>='${utc(weekStart)}' processed_at:<'${utc(addDays(weekStart, 7))}' test:false -status:cancelled`
+}
+
+/** The week's POS orders at the kiosk → hourly sales (needs read_orders). Throws PtSalesError. */
+export async function fetchPtOrdersHourly(weekStart: string): Promise<{ hourly: HourlySale[]; detail: string }> {
+  const q = ptOrdersQuery(weekStart)
+  const nodes: ShopifyOrderNode[] = []
+  let after: string | null = null
+  for (let page = 0; ; page++) {
+    if (page >= MAX_ORDER_PAGES) throw new PtSalesError(`More than ${MAX_ORDER_PAGES * 250} Shopify orders in one week: stopped.`)
+    type Page = { orders: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: ShopifyOrderNode[] } }
+    const data: Page = await shopifyGql<Page>(ORDERS_GQL, { q, after })
+    nodes.push(...(data.orders?.nodes ?? []))
+    if (!data.orders?.pageInfo?.hasNextPage) break
+    after = data.orders.pageInfo.endCursor
+  }
+  const sum = ordersToHourly(nodes, PT_POS_LOCATION)
+  return {
+    hourly: sum.hourly,
+    detail: `Shopify orders at POS location "${PT_POS_LOCATION}": ${sum.counted} counted (current total minus refunds, by processedAt); skipped ${sum.cancelled} cancelled, ${sum.test} test, ${sum.other_location} other location. Search: ${q}`,
+  }
+}
+
+/**
+ * The week's Shopify hourly sales: orders first; ShopifyQL only if the token can't read
+ * orders. Never throws: returns { error } so the caller decides (a Shopify day needs it; a
+ * till-only week just flags that the check could not run).
+ */
+export async function fetchShopifySales(weekStart: string): Promise<ShopifyFetch> {
+  try {
+    const r = await fetchPtOrdersHourly(weekStart)
+    return { hourly: r.hourly, method: 'orders', detail: r.detail }
+  } catch (e) {
+    const ordersMsg = (e as Error).message
+    if (!(e instanceof ShopifyAccessError)) return { error: ordersMsg }
+    try {
+      const r = await fetchPtHourlySalesQl(weekStart)
+      return { hourly: r.hourly, method: 'shopifyql', detail: `ShopifyQL fallback (orders not readable: ${ordersMsg.slice(0, 120)}). Query: ${r.query}` }
+    } catch (e2) {
+      return { error: `Could not read Shopify orders (${ordersMsg.slice(0, 160)}) and ShopifyQL also failed (${(e2 as Error).message.slice(0, 160)}). The token needs read_orders.` }
+    }
+  }
 }

@@ -7,7 +7,9 @@ import {
   payoutList, shiftSalesSen, weekLabel, weekStartOf, type HourlySale, type PtStaff, type RosterSlot,
 } from '../lib/cm/pt-pay'
 import { PT_SHIFTS, shiftHours, shiftTimeLabel } from '../lib/cm/pt-pay-config'
-import { parseShopifyHourly, ptSalesQuery, PtSalesError } from '../lib/cm/pt-pay-shopify'
+import { parseShopifyHourly, ptOrdersQuery, ptSalesQuery, PtSalesError } from '../lib/cm/pt-pay-shopify'
+import { CM_TILL_START, salesSourceFor } from '../lib/cm/pt-pay-config'
+import { mergeSources, orderSaleSen, ordersToHourly, salesSourceText, suggestRoster, tillToHourly, type ShopifyOrderNode } from '../lib/cm/pt-pay-sources'
 import { COL, findBlocks, locateWeek, mergeRanges, monthHeader, parseImport, planWrite, SheetLayoutError, verifyWrite, type Grid } from '../lib/cm/pt-pay-sheet'
 
 let passed = 0
@@ -195,6 +197,105 @@ test('ShopifyQL parse: object rows, array rows, JSON string, parseErrors', () =>
   assert.deepEqual(parseShopifyHourly({ parseErrors: [], tableData: { columns: cols, rows: JSON.stringify([{ hour: '2026-12-17T10:00:00+08:00', total_sales: 2 }]) } }), [{ h: '2026-12-17T02:00:00Z', s: 2 }])
   assert.throws(() => parseShopifyHourly({ parseErrors: ['Syntax error at SHOW'], tableData: null }), (e: unknown) => e instanceof PtSalesError && /Syntax error/.test((e as Error).message))
   assert.throws(() => parseShopifyHourly({ parseErrors: [], tableData: { columns: cols, rows: [{ hour: 'not a date', total_sales: 1 }] } }), PtSalesError)
+})
+
+// ── Sales source by date ─────────────────────────────────────────────────────
+const sh = (hourly: HourlySale[]) => ({ hourly, method: 'orders' as const, detail: 'test' })
+test('source per day: CM_TILL_START is 2026-12-28; before = Shopify, on/after = till', () => {
+  assert.equal(CM_TILL_START, '2026-12-28')
+  assert.equal(salesSourceFor('2026-12-27'), 'shopify'); assert.equal(salesSourceFor('2026-12-28'), 'till'); assert.equal(salesSourceFor('2027-01-05'), 'till')
+})
+
+test('week fully before the switch: all Shopify, till ignored, no source flags', () => {
+  const m = mergeSources({ weekStart: WEEK, shopify: sh([sale('2026-12-17', 11, 100)]), till: [sale('2026-12-17', 12, 999)] })
+  assert.deepEqual(m.day_sources.map((d) => d.source), Array(7).fill('shopify'))
+  assert.deepEqual(m.hourly, [{ h: utc('2026-12-17', 11), s: 100, src: 'shopify' }])
+  assert.deepEqual(m.flags, [])
+  assert.equal(salesSourceText(m.day_sources), 'Sales: Shopify POS 17–23 Dec')
+  assert.throws(() => mergeSources({ weekStart: WEEK, shopify: { error: 'down' }, till: [] }), /down/)
+})
+
+test('week spanning the switch (Thu 24 – Wed 30 Dec): Shopify 24–27, till 28–30, flags', () => {
+  const m = mergeSources({
+    weekStart: '2026-12-24',
+    shopify: sh([sale('2026-12-24', 11, 300), sale('2026-12-27', 21, 40), sale('2026-12-28', 12, 80), sale('2026-12-28', 13, 5.5)]),
+    till: [sale('2026-12-26', 11, 777), sale('2026-12-28', 11, 450), sale('2026-12-30', 20, 60)],
+  })
+  assert.deepEqual(m.day_sources.map((d) => `${d.business_day.slice(8)}:${d.source}`), ['24:shopify', '25:shopify', '26:shopify', '27:shopify', '28:till', '29:till', '30:till'])
+  assert.deepEqual(m.hourly.map((x) => [x.h, x.s, x.src]), [
+    [utc('2026-12-24', 11), 300, 'shopify'], [utc('2026-12-27', 21), 40, 'shopify'], [utc('2026-12-28', 11), 450, 'till'], [utc('2026-12-30', 20), 60, 'till'],
+  ])
+  assert.deepEqual(m.flags, [{ kind: 'shopify_after_till', business_day: '2026-12-28', sales: 85.5 }, { kind: 'till_no_sales', business_day: '2026-12-29' }])
+  assert.equal(salesSourceText(m.day_sources), 'Sales: Shopify POS 24–27 Dec · XCMS till 28–30 Dec')
+  // Pay uses only the counted hours; source flags come first.
+  const res = computeWeek({ weekStart: '2026-12-24', hourly: m.hourly, roster: [r('2026-12-28', 'morning', A)], staff: STAFF, sourceFlags: m.flags })
+  assert.equal(res.total_sales, 850)
+  assert.equal(res.flags[0].kind, 'shopify_after_till')
+})
+
+test('week fully after the switch: all till; Shopify failure only flags', () => {
+  const m = mergeSources({ weekStart: '2026-12-31', shopify: { error: 'Shopify refused the token (HTTP 403).' }, till: [sale('2026-12-31', 11, 600), sale('2027-01-02', 21, 1200)] })
+  assert.deepEqual(m.day_sources.map((d) => d.source), Array(7).fill('till'))
+  assert.deepEqual(m.hourly.map((x) => x.src), ['till', 'till'])
+  assert.deepEqual(m.flags.map((f) => f.kind), ['shopify_check_failed', 'till_no_sales', 'till_no_sales', 'till_no_sales', 'till_no_sales', 'till_no_sales'])
+  assert.equal(salesSourceText(m.day_sources), 'Sales: XCMS till 31 Dec–6 Jan')
+})
+
+const ord = (o: Partial<ShopifyOrderNode> & { at: string; cur: string; orig?: string; ref?: string; loc?: string | null }): ShopifyOrderNode => ({
+  processedAt: o.at, cancelledAt: o.cancelledAt ?? null, test: o.test ?? false,
+  retailLocation: o.loc === null ? null : { name: o.loc ?? 'Central Market (Kiosk)' },
+  currentTotalPriceSet: { shopMoney: { amount: o.cur } }, totalPriceSet: { shopMoney: { amount: o.orig ?? o.cur } }, totalRefundedSet: { shopMoney: { amount: o.ref ?? '0.00' } },
+})
+test('Shopify orders → hourly: current total minus refunds, by processedAt hour; cancelled/test/other location skipped', () => {
+  // Returned item (current already lower), money-only refund (current unchanged), removal before pay.
+  assert.equal(orderSaleSen(ord({ at: 'x', cur: '30.00', orig: '50.00', ref: '20.00' })), 3000)
+  assert.equal(orderSaleSen(ord({ at: 'x', cur: '50.00', orig: '50.00', ref: '15.50' })), 3450)
+  assert.equal(orderSaleSen(ord({ at: 'x', cur: '40.00', orig: '50.00', ref: '0' })), 4000)
+  assert.equal(orderSaleSen(ord({ at: 'x', cur: '0.00', orig: '20.00', ref: '25.00' })), 0)
+  const res = ordersToHourly([
+    ord({ at: '2026-12-17T03:10:00Z', cur: '45.90' }),
+    ord({ at: '2026-12-17T03:55:00+00:00', cur: '50.00', orig: '50.00', ref: '10.00' }), // refund → 40
+    ord({ at: '2026-12-17T11:05:00+08:00', cur: '12.00' }), // 03:05Z, same hour
+    ord({ at: '2026-12-17T04:00:00Z', cur: '9.99', cancelledAt: '2026-12-17T05:00:00Z' }),
+    ord({ at: '2026-12-17T04:00:00Z', cur: '9.99', test: true }),
+    ord({ at: '2026-12-17T04:00:00Z', cur: '9.99', loc: 'Online Store HQ' }),
+    ord({ at: '2026-12-17T04:00:00Z', cur: '9.99', loc: null }),
+    ord({ at: '2026-12-17T05:30:00Z', cur: '20.00' }),
+  ], 'Central Market (Kiosk)')
+  assert.deepEqual(res.hourly, [{ h: '2026-12-17T03:00:00Z', s: 97.9, src: 'shopify' }, { h: '2026-12-17T05:00:00Z', s: 20, src: 'shopify' }])
+  assert.deepEqual([res.counted, res.cancelled, res.test, res.other_location], [4, 1, 1, 2])
+  assert.equal(ptOrdersQuery(WEEK), "processed_at:>='2026-12-16T16:00:00Z' processed_at:<'2026-12-23T16:00:00Z' test:false -status:cancelled")
+})
+
+test('till sums: not test, not voided, by MYT hour of created_at on the business day', () => {
+  const h = tillToHourly([
+    { business_day: '2026-12-28', created_at: '2026-12-28T03:15:00Z', total: '45.00' },
+    { business_day: '2026-12-28', created_at: '2026-12-28T11:40:00+08:00', total: 10.5 },
+    { business_day: '2026-12-28', created_at: '2026-12-28T03:20:00Z', total: '99.00', is_test: true },
+    { business_day: '2026-12-28', created_at: '2026-12-28T03:25:00Z', total: '88.00', voided_at: '2026-12-28T03:30:00Z' },
+    { business_day: '2026-12-28', created_at: '2026-12-28T13:59:00Z', total: '7.00' }, // 21:59 MYT
+  ])
+  assert.deepEqual(h, [{ h: '2026-12-28T03:00:00Z', s: 55.5, src: 'till' }, { h: '2026-12-28T13:00:00Z', s: 7, src: 'till' }])
+})
+
+test('roster suggestions: most minutes inside the shift (≥30), till days only, weekend hours', () => {
+  const at = (day: string, h: number, m = 0) => new Date(Date.parse(`${day}T00:00:00Z`) + ((h - 8) * 60 + m) * 60_000).toISOString()
+  const s = suggestRoster('2026-12-24', [
+    { staff_id: A.id, business_day: '2026-12-26', from: at('2026-12-26', 10), to: at('2026-12-26', 22) }, // Shopify day: ignored
+    { staff_id: A.id, business_day: '2026-12-28', from: at('2026-12-28', 9, 50), to: at('2026-12-28', 16, 10) },
+    { staff_id: B.id, business_day: '2026-12-28', from: at('2026-12-28', 15), to: at('2026-12-28', 22) },
+    { staff_id: C.id, business_day: '2026-12-28', from: at('2026-12-28', 16), to: at('2026-12-28', 16, 20) }, // 20 min: too short
+    { staff_id: C.id, business_day: '2026-12-29', from: at('2026-12-29', 12), to: at('2026-12-29', 13) },
+    { staff_id: B.id, business_day: '2026-12-29', from: at('2026-12-29', 13), to: at('2026-12-29', 15) },
+  ])
+  assert.deepEqual(s.map((x) => [x.business_day, x.shift, x.staff_id, x.minutes, x.others.map((o) => [o.staff_id, o.minutes])]), [
+    ['2026-12-28', 'morning', A.id, 360, [[B.id, 60]]],
+    ['2026-12-28', 'evening', B.id, 360, []],
+    ['2026-12-29', 'morning', B.id, 120, [[C.id, 60]]],
+  ])
+  // Weekend after the switch (Sat 2 Jan 2027): morning 10–17, evening 15–22 overlap.
+  const w = suggestRoster('2026-12-31', [{ staff_id: A.id, business_day: '2027-01-02', from: at('2027-01-02', 14), to: at('2027-01-02', 18) }])
+  assert.deepEqual(w.map((x) => [x.shift, x.minutes]), [['morning', 180], ['evening', 180]])
 })
 
 // ── Sheet ────────────────────────────────────────────────────────────────────

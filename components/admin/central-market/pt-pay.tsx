@@ -80,7 +80,7 @@ function WeekPicker({ week, onChange }: { week: string; onChange: (w: string) =>
 type RosterData = {
   week_start: string
   week_status: 'draft' | 'approved' | null
-  days: { business_day: string; kind: 'weekday' | 'weekend'; slots: { shift: PtShift; time: string; staff_id: string | null; note: string }[] }[]
+  days: { business_day: string; kind: 'weekday' | 'weekend'; source: 'shopify' | 'till'; slots: { shift: PtShift; time: string; staff_id: string | null; note: string; suggestion: null | { staff_id: string; name: string; minutes: number; others: string[] } }[] }[]
   staff: { id: string; name: string; active: boolean }[]
 }
 
@@ -133,6 +133,7 @@ function RosterInner() {
           ))}
         </div>
       )}
+      <p className="text-xs text-gray-500">From the till switch, &quot;Suggested from till&quot; shows who was signed in on the XCMS till during the shift. It is only a suggestion: press Use to put that PT on the roster.</p>
       <p className="text-xs text-gray-500">Weekdays: morning 10am–4pm, evening 4pm–10pm. Weekends: morning 10am–5pm, evening 3pm–10pm (3–5pm sales split 50/50). Same PT on both shifts = full day (12 hours).</p>
     </div>
   )
@@ -154,6 +155,19 @@ function RosterCell({ day, slot, staff, busy, onSave }: {
         <option value="">— Nobody —</option>
         {options.map((s) => <option key={s.id} value={s.id}>{s.name}{s.active ? '' : ' (inactive)'}</option>)}
       </select>
+      {slot.suggestion && (
+        <div className="flex items-center justify-between gap-2 rounded-md bg-sky-50 border border-sky-100 px-2 py-1.5" data-testid={`ptpay-suggest-${id}`}>
+          <p className="text-xs text-sky-900 min-w-0 break-words">
+            Suggested from till: <b>{slot.suggestion.name}</b> <span className="text-sky-700">({slot.suggestion.minutes} min signed in{slot.suggestion.others.length ? `; also ${slot.suggestion.others.join(', ')}` : ''})</span>
+          </p>
+          {slot.suggestion.staff_id === slot.staff_id ? (
+            <span className="text-xs text-emerald-700 shrink-0" data-testid={`ptpay-suggest-ok-${id}`}>Matches</span>
+          ) : (
+            <button type="button" className={cn(B_LINE, 'shrink-0 min-h-11!')} disabled={busy} data-testid={`ptpay-suggest-use-${id}`}
+              onClick={() => onSave(day, slot.shift, slot.suggestion!.staff_id, note)}>Use</button>
+          )}
+        </div>
+      )}
       <input aria-label={`Note ${SHIFT_LABEL[slot.shift]} ${dayTitle(day)}`} data-testid={`ptpay-roster-note-${id}`} className={cn(INPUT, TAP, 'w-full')} placeholder="Note (optional)"
         value={note} maxLength={200} disabled={busy} onChange={(e) => setNote(e.target.value)}
         onBlur={() => { if (note.trim() !== slot.note) onSave(day, slot.shift, slot.staff_id, note.trim()) }} />
@@ -165,6 +179,7 @@ function RosterCell({ day, slot, staff, busy, onSave }: {
 type Line = { business_day: string; shift: PtShift; staff_id: string; staff_name: string; hours: number | null; sales: number; base_pay: number | null; commission: number; commission_tier: number; pay: number | null; full_day: boolean; note: string }
 type WeekData = {
   week_start: string; week_end: string; label: string
+  sales_sources: string
   week: null | {
     id: string; status: 'draft' | 'approved'; approved_at: string | null; approved_by: string | null; calculated_at: string | null; calculated_by: string | null
     sales_source_note: string; sales_fetched_at: string | null; hourly_hours: number; sheet_written_at: string | null; sheet_written_by: string | null
@@ -205,7 +220,7 @@ function WeekInner() {
         if (action === 'sheet') setSheetMsg({ ok: false, text: body.error ?? `Request failed (${res.status})`, email: body.no_access ? body.client_email : null })
         throw new Error(body.error ?? `Request failed (${res.status})`)
       }
-      if (action === 'calculate') toast.success(w ? 'Recalculated from Shopify' : 'Calculated from Shopify')
+      if (action === 'calculate') toast.success(w ? 'Recalculated' : 'Calculated')
       if (action === 'approve') { toast.success('Approved and locked'); setConfirmApprove(false) }
       if (action === 'reopen') { toast.success('Reopened: back to draft'); setReopening(false); setReason('') }
       if (action === 'sheet') {
@@ -237,7 +252,7 @@ function WeekInner() {
           <div className="flex flex-wrap gap-2" data-testid="ptpay-actions">
             {(!w || w.status === 'draft') && (
               <button type="button" className={B_DARK} disabled={!!busy} onClick={() => act('calculate')} data-testid={w ? 'ptpay-recalculate' : 'ptpay-calculate'}>
-                {busy === 'calculate' ? 'Pulling Shopify sales…' : w ? 'Recalculate' : 'Calculate'}
+                {busy === 'calculate' ? 'Pulling sales…' : w ? 'Recalculate' : 'Calculate'}
               </button>
             )}
             {w?.status === 'draft' && !confirmApprove && (
@@ -282,8 +297,9 @@ function WeekInner() {
             </div>
           )}
 
+          <p className="text-sm text-gray-700" data-testid="ptpay-sources">{data.sales_sources}</p>
           {!w ? (
-            <Card><Empty>Not calculated yet. Press Calculate to pull this week&apos;s Shopify sales and build the pay lines.</Empty></Card>
+            <Card><Empty>Not calculated yet. Press Calculate to pull this week&apos;s sales and build the pay lines.</Empty></Card>
           ) : (
             <>
               {data.flags.length > 0 && (
@@ -303,7 +319,7 @@ function WeekInner() {
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <SmallStat label="Total pay" value={rm(data.total_pay)} testid="ptpay-total-pay" />
-                <SmallStat label="Shopify sales" value={rm(data.total_sales)} />
+                <SmallStat label="Kiosk sales" value={rm(data.total_sales)} />
                 <SmallStat label="Commission" value={rm(data.total_commission)} />
                 <SmallStat label="Sales with no PT" value={rm(data.unassigned_sales)} />
               </div>
@@ -365,7 +381,7 @@ function WeekInner() {
 
               <Card title="Record">
                 <ul className="text-xs text-gray-600 space-y-1 break-words">
-                  <li>Calculated {fmtTime(w.calculated_at)} by {w.calculated_by ?? '—'} · sales pulled {fmtTime(w.sales_fetched_at)} ({w.hourly_hours} hours cached; an approved week never changes if Shopify does)</li>
+                  <li>Calculated {fmtTime(w.calculated_at)} by {w.calculated_by ?? '—'} · sales pulled {fmtTime(w.sales_fetched_at)} ({w.hourly_hours} hours cached; an approved week never changes if the sales do)</li>
                   {w.status === 'approved' && <li data-testid="ptpay-approved-line">Approved {fmtTime(w.approved_at)} by {w.approved_by}</li>}
                   <li data-testid="ptpay-sheet-line">{w.sheet_written_at ? `Written to sheet at ${fmtTime(w.sheet_written_at)} by ${w.sheet_written_by ?? '—'}${w.sheet_summary ? ` (summary row ${w.sheet_summary.label_row})` : ''}` : 'Not written to the sheet yet.'}</li>
                   <li className="text-gray-400">Source: {w.sales_source_note}</li>

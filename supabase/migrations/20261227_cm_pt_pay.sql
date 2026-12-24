@@ -14,9 +14,9 @@
 --   * cm_pt_roster: one row per business_day + shift ('morning' | 'evening') -> staff_id
 --     (NULL = nobody) + note. Unique (business_day, shift).
 --   * cm_pay_weeks: one row per pay week. week_start is a Thursday (unique), week_end the
---     Wednesday after. status 'draft' | 'approved'. hourly_sales caches the Shopify hourly
---     numbers the lines were built from, so an approved week never moves if Shopify data
---     shifts later. totals holds the slots, flags, per-PT totals and, once approved, the
+--     Wednesday after. status 'draft' | 'approved'. hourly_sales caches the hourly
+--     numbers the lines were built from ({h, s, src}: Shopify POS before CM_TILL_START, XCMS
+--     till from it), so an approved week never moves if the source data shifts later. totals holds the slots, flags, per-PT totals and, once approved, the
 --     payout snapshot (names and bank details as they were at approval).
 --   * cm_pay_lines: one row per rostered shift. pay is NULL on the evening line of a full day.
 --   * cm_pay_week_events: who did what to a week (calculated, cron draft, approved, reopened

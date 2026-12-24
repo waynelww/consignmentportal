@@ -40,9 +40,22 @@ export const PT_POS_LOCATION = 'Central Market (Kiosk)'
 /** Pay week = Thursday to Wednesday. JS getUTCDay(): 4 = Thursday. */
 export const PAY_WEEK_START_DOW = 4
 
-// TODO(cm-till): when the CM till goes live, add a switch here to read hourly
-// sales from cm_sales instead of Shopify (see docs/OPERATOR_HANDBOOK.md, "CM PT pay").
-export const PT_SALES_SOURCE = 'shopify' as const
+/**
+ * Sales source, chosen PER DAY (MYT calendar day):
+ *  - days BEFORE CM_TILL_START: Shopify POS orders at PT_POS_LOCATION (ShopifyQL only as a
+ *    fallback when the token can't read orders but has read_reports);
+ *  - days ON/AFTER CM_TILL_START: XCMS's own till (cm_sales, not test, not voided). Shopify
+ *    is then only checked for the "sales still rung on Shopify" flag.
+ * A week that spans the date mixes the two (e.g. Thu 24 – Wed 30 Dec 2026: Shopify 24–27,
+ * till 28–30). Change the date here and every calculation follows.
+ */
+export const CM_TILL_START = '2026-12-28'
+export type PtSalesSource = 'shopify' | 'till'
+export const salesSourceFor = (day: string): PtSalesSource => (day >= CM_TILL_START ? 'till' : 'shopify')
+export const SOURCE_LABEL: Record<PtSalesSource, string> = { shopify: 'Shopify POS', till: 'XCMS till' }
+
+/** Roster suggestions from till sign-ins: at least this many minutes inside the shift's hours. */
+export const SUGGEST_MIN_MINUTES = 30
 
 export const SHIFT_LABEL: Record<PtShift, string> = { morning: 'Morning', evening: 'Evening' }
 

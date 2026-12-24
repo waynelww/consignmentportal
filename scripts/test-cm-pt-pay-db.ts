@@ -20,7 +20,8 @@ const anon = createClient(URL_, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, { au
 const ADMIN = '00000000-0000-4000-8000-00000000a001'
 const OPS = '00000000-0000-4000-8000-00000000a002'
 const WEEK = '2026-12-17'
-const LATE = '2026-12-31' // spans Dec → Jan 2027
+const LATE = '2026-12-31' // spans Dec → Jan 2027; fully after the till switch (XCMS till)
+const SPAN = '2026-12-24' // Thu 24 – Wed 30 Dec: Shopify 24–27, XCMS till 28–30
 
 let passed = 0
 async function step(name: string, fn: () => Promise<void>) {
@@ -51,6 +52,9 @@ async function main() {
   // database is reset with TRUNCATE (row triggers do not fire on it).
   await psqlRun('truncate public.cm_pay_week_events, public.cm_pay_lines, public.cm_pay_weeks, public.cm_pt_roster')
   await db.from('cm_pt_roster').delete().not('id', 'is', null)
+  // Till rows this test made last time (invented PTs only), before the PTs themselves.
+  const mine = `(select id from public.cm_staff where name like 'Test PT %')`
+  await psqlRun(`delete from public.cm_sales where staff_id in ${mine}; delete from public.cm_shift_staff where shift_id in (select id from public.cm_shifts where staff_id in ${mine}); delete from public.cm_shifts where staff_id in ${mine}`)
   await db.from('cm_staff').delete().like('name', 'Test PT %')
   await db.from('cm_staff').delete().like('name', 'Test Sheet %')
 
@@ -65,7 +69,29 @@ async function main() {
 
   const utc = (day: string, h: number) => new Date(Date.parse(`${day}T00:00:00Z`) + (h - 8) * 3600_000).toISOString()
   let sales: { h: string; s: number }[] = []
-  const fakeShopify = async () => ({ hourly: sales, query: 'mock' })
+  let shopifyDown = false
+  // Shopify is faked (pre-cutover days + the "still on Shopify" check); the till is the real cm_sales.
+  const fakeShopify = {
+    shopify: async () => (shopifyDown ? { error: 'Shopify refused the token (HTTP 403).' } : { hourly: sales, method: 'orders' as const, detail: 'mock orders' }),
+    till: P.loadTillHourly,
+  }
+  // Invented till data: a closed shift with sign-ins, and sales on it.
+  const myt = (day: string, h: number, m = 0) => new Date(Date.parse(`${day}T00:00:00Z`) + ((h - 8) * 60 + m) * 60_000).toISOString()
+  let saleNo = 9000
+  const { randomUUID } = await import('node:crypto')
+  async function tillShift(day: string, owner: string, crew: { staff: string; role: 'owner' | 'helper'; from: [number, number]; to: [number, number] | null }[], isTest = false) {
+    const { data, error } = await db.from('cm_shifts').insert({ client_id: randomUUID(), staff_id: owner, business_day: day, status: 'closed', first_of_day: true, opening_float: 0, is_test: isTest, started_at: myt(day, 9, 50), ended_at: myt(day, 22, 5) }).select('id').single()
+    if (error) throw error
+    for (const c of crew) {
+      const r = await db.from('cm_shift_staff').insert({ shift_id: data.id, staff_id: c.staff, role: c.role, joined_at: myt(day, ...c.from), left_at: c.to ? myt(day, ...c.to) : null })
+      if (r.error) throw r.error
+    }
+    return data.id as string
+  }
+  async function tillSale(shift: string, staff: string, day: string, h: number, total: number, o: { test?: boolean; voided?: boolean } = {}) {
+    const r = await db.from('cm_sales').insert({ client_id: randomUUID(), sale_no: saleNo++, shift_id: shift, staff_id: staff, business_day: day, is_test: Boolean(o.test), payment_method: 'cash', subtotal: total, total, created_at: myt(day, h, 20), voided_at: o.voided ? myt(day, h, 40) : null })
+    if (r.error) throw r.error
+  }
 
   // ── RLS / grants ──────────────────────────────────────────────────────────
   await step('pay tables and bank columns are unreadable by anon and authenticated users', async () => {
@@ -252,8 +278,16 @@ async function main() {
   await step('cron draft: saved with no actor, kind cron_draft; never approves; a draft cannot be approved without an actor', async () => {
     await P.saveRosterSlot(db, { business_day: LATE, shift: 'morning', staff_id: A, note: '' }, ADMIN)
     await P.saveRosterSlot(db, { business_day: '2027-01-02', shift: 'evening', staff_id: B, note: '' }, ADMIN)
-    sales = [{ h: utc(LATE, 11), s: 600 }, { h: utc('2027-01-02', 21), s: 1200 }]
+    // Fully after the switch: the till pays, Shopify only checked (nothing there).
+    sales = []
+    const s1 = await tillShift(LATE, A, [{ staff: A, role: 'owner', from: [9, 50], to: null }])
+    await tillSale(s1, A, LATE, 11, 600)
+    const s2 = await tillShift('2027-01-02', B, [{ staff: B, role: 'owner', from: [14, 0], to: null }])
+    await tillSale(s2, B, '2027-01-02', 21, 1200)
     const { week } = await P.calculateWeek(db, LATE, null, 'cron_draft', fakeShopify)
+    assert.ok(week.sales_source_note.startsWith('Sales: XCMS till 31 Dec–6 Jan'), week.sales_source_note)
+    assert.deepEqual((week.hourly_sales as { src: string }[]).map((h) => h.src), ['till', 'till'])
+    assert.deepEqual((week.totals.flags ?? []).filter((f) => f.kind === 'till_no_sales').map((f) => (f as { business_day: string }).business_day), ['2027-01-01', '2027-01-03', '2027-01-04', '2027-01-05', '2027-01-06'])
     assert.equal(week.status, 'draft'); assert.equal(week.calculated_by, null); assert.equal(week.week_end, '2027-01-06')
     assert.equal(Number(week.totals.total_pay), 60 + 50 + 70 + 100)
     const ev = await P.loadEvents(db, week.id)
@@ -269,6 +303,60 @@ async function main() {
     const out = await db.rpc('cm_pay_save_week', { p_week_start: '2027-01-07', p_lines: [{ business_day: '2027-01-20', shift: 'morning', staff_id: A, staff_name: 'x', hours: 6, sales: 0, base_pay: 60, commission: 0, commission_tier: 0, pay: 60 }], p_totals: {}, p_hourly: [], p_source_note: '', p_fetched_at: null, p_actor: ADMIN, p_kind: 'calculated' })
     assert.match(out.error?.message ?? '', /PAY_LINE_OUTSIDE_WEEK/)
     assert.equal(await P.loadWeek(db, '2027-01-07'), null, 'failed save rolled back')
+  })
+
+
+  // ── Sales source by date (CM_TILL_START = 2026-12-28) ─────────────────────
+  await step('week spanning the switch: Shopify for 24–27 Dec, XCMS till (not test, not voided) for 28–30; flags', async () => {
+    await P.saveRosterSlot(db, { business_day: '2026-12-24', shift: 'morning', staff_id: A, note: '' }, ADMIN)
+    await P.saveRosterSlot(db, { business_day: '2026-12-28', shift: 'morning', staff_id: B, note: '' }, ADMIN)
+    const sh = await tillShift('2026-12-28', B, [
+      { staff: B, role: 'owner', from: [9, 55], to: [16, 5] },
+      { staff: A, role: 'helper', from: [15, 0], to: [22, 0] },
+    ])
+    await tillSale(sh, B, '2026-12-28', 11, 450)
+    await tillSale(sh, B, '2026-12-28', 11, 999, { voided: true })
+    await tillSale(sh, B, '2026-12-28', 12, 333, { test: true })
+    const t = await tillShift('2026-12-28', C, [{ staff: C, role: 'owner', from: [10, 0], to: [22, 0] }], true) // a test shift
+    await tillSale(t, C, '2026-12-28', 13, 50, { test: true })
+    sales = [
+      { h: utc('2026-12-24', 11), s: 300 }, // Shopify day: counted
+      { h: utc('2026-12-28', 12), s: 80 }, // Shopify after the switch: NOT counted, flagged
+    ]
+    const { week, result } = await P.calculateWeek(db, SPAN, ADMIN, 'calculated', fakeShopify)
+    assert.ok(week.sales_source_note.startsWith('Sales: Shopify POS 24–27 Dec · XCMS till 28–30 Dec'), week.sales_source_note)
+    assert.deepEqual(week.totals.day_sources!.map((d) => d.source), ['shopify', 'shopify', 'shopify', 'shopify', 'till', 'till', 'till'])
+    assert.deepEqual((week.hourly_sales as { h: string; s: number; src: string }[]).map((h) => [h.h, h.s, h.src]),
+      [['2026-12-24T03:00:00Z', 300, 'shopify'], ['2026-12-28T03:00:00Z', 450, 'till']])
+    const lines = await P.loadLines(db, week.id)
+    assert.deepEqual(lines.map((l) => [l.business_day, l.staff_name, Number(l.sales), l.pay === null ? null : Number(l.pay)]),
+      [['2026-12-24', 'Test PT Aina', 300, 60], ['2026-12-28', 'Test PT Badrul', 450, 80]])
+    assert.equal(result.total_sales, 750)
+    const f = (week.totals.flags ?? []).map((x) => [x.kind, (x as { business_day?: string }).business_day, (x as { sales?: number }).sales ?? null])
+    assert.deepEqual(f.map((x) => x[0]).sort(), ['shopify_after_till', 'till_no_sales', 'till_no_sales'])
+    assert.deepEqual(f.find((x) => x[0] === 'shopify_after_till'), ['shopify_after_till', '2026-12-28', 80])
+  })
+
+  await step('roster suggestions from till sign-ins (not test); nothing saved', async () => {
+    const before = (await P.loadRoster(db, SPAN)).length
+    const sug = await P.rosterSuggestions(db, SPAN, new Set())
+    assert.deepEqual(sug.map((x) => [x.business_day, x.shift, x.staff_id, x.minutes, x.others.map((o) => o.staff_id)]), [
+      ['2026-12-28', 'morning', B, 360, [A]], // B 10:00–16:00, A 15:00–16:00 (60 min); test shift ignored
+      ['2026-12-28', 'evening', A, 360, []], // B's 5 min after 4pm is under 30 min
+    ])
+    assert.equal((await P.loadRoster(db, SPAN)).length, before, 'suggestions saved a roster slot')
+    assert.deepEqual(await P.rosterSuggestions(db, WEEK, new Set()), [], 'no suggestions before the till switch')
+  })
+
+  await step('Shopify down: a till-only week still calculates (flagged); a week with Shopify days fails', async () => {
+    shopifyDown = true
+    try {
+      await P.saveRosterSlot(db, { business_day: '2027-01-08', shift: 'morning', staff_id: A, note: '' }, ADMIN)
+      const { week } = await P.calculateWeek(db, '2027-01-07', ADMIN, 'calculated', fakeShopify)
+      assert.ok((week.totals.flags ?? []).some((f) => f.kind === 'shopify_check_failed'))
+      const { PtSalesError } = await import('../lib/cm/pt-pay-shopify')
+      await assert.rejects(P.calculateWeek(db, SPAN, ADMIN, 'calculated', fakeShopify), (e) => e instanceof PtSalesError && /403/.test(code(e)))
+    } finally { shopifyDown = false }
   })
 
   // ── Import ────────────────────────────────────────────────────────────────

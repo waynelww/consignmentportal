@@ -3,7 +3,8 @@ import { z } from 'zod'
 import { requireCmAdmin } from '@/lib/cm/auth'
 import { apiError, csvDownload, json, readBody, wantsCsv } from '@/lib/cm/admin-http'
 import { addDays, flagText, isThursday, weekLabel } from '@/lib/cm/pt-pay'
-import { SHIFT_LABEL } from '@/lib/cm/pt-pay-config'
+import { SHIFT_LABEL, salesSourceFor } from '@/lib/cm/pt-pay-config'
+import { salesSourceText } from '@/lib/cm/pt-pay-sources'
 import { approveWeek, calculateWeek, loadEvents, loadLines, loadWeek, profileNames, reopenWeek, writeWeekToSheet } from '@/lib/cm/pt-pay-db'
 import { ptPayError } from '@/lib/cm/pt-pay-http'
 import { serviceAccountEmail } from '@/lib/google/sheets'
@@ -44,6 +45,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         sheet_written_at: week.sheet_written_at, sheet_written_by: week.sheet_written_by ? names[week.sheet_written_by] ?? 'Admin' : null,
         sheet_summary: week.sheet_summary,
       },
+      // Saved with the week when calculated; before that, what Calculate will use.
+      sales_sources: salesSourceText(t.day_sources ?? Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)).map((d) => ({ business_day: d, source: salesSourceFor(d) }))),
       lines,
       days: t.days ?? [],
       flags: (t.flags ?? []).map((f) => ({ ...f, text: flagText(f) })),
