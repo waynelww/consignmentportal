@@ -2,7 +2,7 @@
 // Run: npx tsx scripts/test-shopee.ts
 import assert from 'node:assert/strict'
 import { signPublic, signShop } from '../lib/shopee/sign'
-import { shopeeConfig } from '../lib/shopee/env'
+import { overrideUrl, shopeeConfig } from '../lib/shopee/env'
 import { ShopeeClient, PATHS, REFRESH_MARGIN_MS, assertAllowed, authPartnerUrl, type FetchLike } from '../lib/shopee/client'
 import { memoryShopeeStore, type ShopeeConn } from '../lib/shopee/store'
 import { ShopeeError, shopeeErrorMessage, shopeeHttpStatus } from '../lib/shopee/errors'
@@ -17,7 +17,7 @@ async function test(name: string, fn: () => void | Promise<void>) {
 }
 
 const KEY = 'shpk_test_key_0123456789'
-const cfg = shopeeConfig({ SHOPEE_PARTNER_ID: '1261005', SHOPEE_PARTNER_KEY: KEY, SHOPEE_ENV: 'test', SHOPEE_BASE_URL: 'http://shopee.mock' })
+const cfg = shopeeConfig({ SHOPEE_PARTNER_ID: '1261005', SHOPEE_PARTNER_KEY: KEY, SHOPEE_ENV: 'test', SHOPEE_BASE_URL: 'https://shopee.mock' })
 const NOW = 1_766_534_400_000 // 2025-12-24T00:00:00Z — any fixed time
 
 function conn(over: Partial<ShopeeConn> = {}): ShopeeConn {
@@ -51,11 +51,40 @@ async function main() {
     const e = shopeeConfig({})
     assert.deepEqual(e.missing, ['SHOPEE_PARTNER_ID', 'SHOPEE_PARTNER_KEY'])
     assert.equal(e.env, 'test')
-    assert.equal(e.baseUrl, 'https://partner.test-stable.shopeemobile.com')
     const live = shopeeConfig({ SHOPEE_PARTNER_ID: '1', SHOPEE_PARTNER_KEY: 'k', SHOPEE_ENV: 'live' })
-    assert.equal(live.baseUrl, 'https://partner.shopeemobile.com')
     assert.deepEqual(live.missing, [])
     assert.deepEqual(shopeeConfig({ SHOPEE_PARTNER_ID: '1', SHOPEE_PARTNER_KEY: 'k', SHOPEE_ENV: 'prod' }).missing, ['SHOPEE_ENV (must be test or live)'])
+  })
+
+  await test('hosts: test = Sandbox v2 + sandbox Seller Centre, live = partner.shopeemobile.com + seller.shopee.com.my', () => {
+    const t = shopeeConfig({ SHOPEE_PARTNER_ID: '1261005', SHOPEE_PARTNER_KEY: 'k' })
+    assert.equal(t.baseUrl, 'https://openplatform.sandbox.test-stable.shopee.sg')
+    assert.equal(t.sellerUrl, 'https://seller.sandbox.test-stable.shopee.com.my')
+    assert.equal(t.host, 'openplatform.sandbox.test-stable.shopee.sg')
+    assert.notEqual(t.baseUrl, 'https://partner.test-stable.shopeemobile.com')
+    const l = shopeeConfig({ SHOPEE_PARTNER_ID: '1', SHOPEE_PARTNER_KEY: 'k', SHOPEE_ENV: 'live' })
+    assert.equal(l.baseUrl, 'https://partner.shopeemobile.com')
+    assert.equal(l.sellerUrl, 'https://seller.shopee.com.my')
+    assert.equal(l.host, 'partner.shopeemobile.com')
+  })
+
+  await test('overrides: used when https (trailing slash dropped); empty / not https / junk ignored', () => {
+    const base = { SHOPEE_PARTNER_ID: '1', SHOPEE_PARTNER_KEY: 'k', SHOPEE_ENV: 'test' }
+    const o = shopeeConfig({ ...base, SHOPEE_BASE_URL: 'https://other.shopee.example/', SHOPEE_SELLER_URL: ' https://seller.other.example// ' })
+    assert.equal(o.baseUrl, 'https://other.shopee.example')
+    assert.equal(o.host, 'other.shopee.example')
+    assert.equal(o.sellerUrl, 'https://seller.other.example')
+    for (const bad of ['', '   ', 'http://openplatform.sandbox.test-stable.shopee.sg', 'ftp://x.example', 'not a url', 'openplatform.sandbox.test-stable.shopee.sg']) {
+      const c = shopeeConfig({ ...base, SHOPEE_BASE_URL: bad, SHOPEE_SELLER_URL: bad })
+      assert.equal(c.baseUrl, 'https://openplatform.sandbox.test-stable.shopee.sg', `base kept for ${JSON.stringify(bad)}`)
+      assert.equal(c.sellerUrl, 'https://seller.sandbox.test-stable.shopee.com.my', `seller kept for ${JSON.stringify(bad)}`)
+    }
+    const live = shopeeConfig({ ...base, SHOPEE_ENV: 'live', SHOPEE_BASE_URL: 'http://evil.example' })
+    assert.equal(live.baseUrl, 'https://partner.shopeemobile.com')
+    // Local E2E mock only: http on loopback.
+    assert.equal(shopeeConfig({ ...base, SHOPEE_BASE_URL: 'http://127.0.0.1:8602' }).baseUrl, 'http://127.0.0.1:8602')
+    assert.equal(overrideUrl('http://localhost:8602/'), 'http://localhost:8602')
+    assert.equal(overrideUrl(undefined), null)
   })
 
   await test('connect link: auth_partner signed with partner_id + path + timestamp, redirect kept', () => {

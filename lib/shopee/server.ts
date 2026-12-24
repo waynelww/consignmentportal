@@ -45,6 +45,8 @@ export function verifyShopeeState(state: string | null, cookie: string | null | 
 /** What the settings page may see: never a token. */
 export interface ShopeePublicStatus {
   env: 'test' | 'live'
+  /** Shopee host in use, name only (e.g. openplatform.sandbox.test-stable.shopee.sg). */
+  host: string
   missingEnv: string[]
   redirectUrl: string
   connected: boolean
@@ -59,6 +61,7 @@ export function publicStatus(cfg: ShopeeConfig, conn: ShopeeConn | null, redirec
   const state = !conn ? 'not_connected' : conn.status === 'disconnected' ? 'disconnected' : conn.env !== cfg.env ? 'wrong_env' : 'connected'
   return {
     env: cfg.env,
+    host: cfg.host,
     missingEnv: cfg.missing,
     redirectUrl,
     connected: state === 'connected',

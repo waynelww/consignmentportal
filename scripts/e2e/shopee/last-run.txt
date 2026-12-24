@@ -1,4 +1,4 @@
-Shopee orders E2E — 2026-12-24T01:55:20.093Z — 229/229 passed, 104 clicks
+Shopee orders E2E — 2026-12-24T03:02:49.127Z — 233/233 passed, 104 clicks
 PASS | access | signed-out: /admin/shopee → /login
 PASS | access | event PT (POS cookie): /admin/shopee → /login
 PASS | access | store owner: /admin/shopee redirected away
@@ -32,6 +32,7 @@ PASS | desktop 1280 | nav: "Shopee orders" in the admin menu
 PASS | desktop 1280 | orders (not connected): no sideways scroll
 PASS | desktop 1280 | orders (not connected): taps ≥40px
 PASS | desktop 1280 | Go to Settings → settings page
+PASS | desktop 1280 | Settings shows the Shopee host in use (override → mock, name only)
 PASS | desktop 1280 | settings (not connected): no sideways scroll
 PASS | desktop 1280 | settings (not connected): taps ≥40px
 PASS | desktop 1280 | not connected: no console errors
@@ -120,6 +121,7 @@ PASS | desktop 1280 · missing env | orders: names the missing variable (never a
 PASS | desktop 1280 · missing env | orders (missing env): no sideways scroll
 PASS | desktop 1280 · missing env | orders (missing env): taps ≥40px
 PASS | desktop 1280 · missing env | Go to Settings → missing env named, Connect disabled
+PASS | desktop 1280 · missing env | Live: Shopee host partner.shopeemobile.com (http override ignored)
 PASS | desktop 1280 · missing env | settings (missing env): no sideways scroll
 PASS | desktop 1280 · missing env | settings (missing env): taps ≥40px
 PASS | desktop 1280 · missing env | connect route → settings?shopee=missing-env
@@ -132,6 +134,7 @@ PASS | phone 390 | nav: "Shopee orders" in the admin menu | menu is a drawer on 
 PASS | phone 390 | orders (not connected): no sideways scroll
 PASS | phone 390 | orders (not connected): taps ≥40px
 PASS | phone 390 | Go to Settings → settings page
+PASS | phone 390 | Settings shows the Shopee host in use (override → mock, name only)
 PASS | phone 390 | settings (not connected): no sideways scroll
 PASS | phone 390 | settings (not connected): taps ≥40px
 PASS | phone 390 | not connected: no console errors
@@ -220,6 +223,7 @@ PASS | phone 390 · missing env | orders: names the missing variable (never a va
 PASS | phone 390 · missing env | orders (missing env): no sideways scroll
 PASS | phone 390 · missing env | orders (missing env): taps ≥40px
 PASS | phone 390 · missing env | Go to Settings → missing env named, Connect disabled
+PASS | phone 390 · missing env | Live: Shopee host partner.shopeemobile.com (http override ignored)
 PASS | phone 390 · missing env | settings (missing env): no sideways scroll
 PASS | phone 390 · missing env | settings (missing env): taps ≥40px
 PASS | phone 390 · missing env | connect route → settings?shopee=missing-env
