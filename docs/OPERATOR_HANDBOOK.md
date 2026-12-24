@@ -1355,10 +1355,19 @@ XCMS reads the customer service mailbox (`CS_MAILBOX` in `lib/cs/types.ts`), sor
   - **Not from a customer:** the classifier's `not_customer` (automated reports such as the POS Closing Stock Report, ad reports, internal briefs, event organisers) → status Not CS, no holding reply (event `not_cs`). Not when a person ran it or moved the thread back to CS (`back_to_cs` / `imported_anyway` events).
   - **Blocked** → Needs person, with the reasons shown and the reply editable. "Approve anyway" is logged as an override.
   - An AI error is retried once. After that the page shows "AI couldn't draft this: …" with **Retry** and **Write it myself**.
+- **Draft wording rules from the first real draft** (#28148, 23 Dec 2026, no migration; `lib/cs/greeting.ts`). Ms Loh replied to her order confirmation ("wrongly ordered colour, need black") and signed "Regards, Ms Loh". The draft said "Hi Yen" (the first name on the Shopify order), promised "We'll swap them for black on the spot", and ended "We'll check your reply by Thu 24 Dec, 1pm."
+  1. **Greeting name** (`pickGreetingName`). Use the name the customer **signs with**, in their form: the line after (or on the same line as) a closing such as "Regards," / "Thanks," / "Terima kasih," / "谢谢," / "- Aina" in the last lines of the newest customer message ("Ms Loh", "Aina", "Siti", "王"). No sign-off → the From display name if it looks like a person (not a company/shop/team name, `looksLikeNonPerson`); else the order's first name; else "Hi there" / "Hai," / "您好！".
+     - **Never mix names.** The drafter is told `GREETING: start the reply with exactly "Hi Ms Loh,"`; `ensureGreeting` puts that greeting in before the check. The checker blocks a draft that also uses another name we know (e.g. the order's "Yen"): "Calls the customer "Yen" as well as "Ms Loh": use one name only".
+     - The `drafted` event says where the greeting came from ("greeting from their sign-off" / From name / the order / none). The name itself is never logged.
+  2. **No stock promises.** We have no stock check yet, so a draft must never say a colour/size/design is in stock or available, or that we'll swap "on the spot". The drafter prompt says so (STOCK line), and the checker blocks it (`stockClaims`): "in stock", "available", "on the spot", "swap … right away", "we have black / size M", "kami ada stok", "tersedia", "di tempat", "有货", "现货", "当场", "我们有黑色"… A claim is not blocked when a negation comes **before** it ("Black is not in stock yet"); "No problem, …" / "tiada masalah" / "没问题" is not a negation. "Tracking will be available…" / "we're available on WhatsApp" are fine. When a real stock check is added, pass `stockChecked: true` with its facts.
+  3. **No "We'll check your reply by <time>".** `stripReplyWait` removes that sentence (EN/BM/ZH) before the check, and the checker blocks one that slips through. `promised_update_at` is still kept internally for the overdue rule. Tell the customer a time **only** for an update on something **we** are doing (e.g. a tracking update), never for waiting on their reply.
+  4. **Hand reply = supersede** (see Reply seen).
 - **Tabs:** Ready to approve, Needs person, Waiting on customer, Done, Not CS, Skipped (with Import anyway).
 - **Buttons:** Approve, Save and check, Redraft (with a note), Reject (a reason is required), Hand to person, Mark done, Not CS, Move back.
 - **Reply seen.**
   - When the thread has a SENT message from the mailbox, the conversation becomes **Replied**.
+  - **A reply typed by hand in Gmail supersedes open drafts** (since 24 Dec 2026, `supersedeForHandReply` in `lib/cs/poll.ts`). If the sent message is not an approved XCMS draft (`sentFromDraft`: the approved draft's text is in the sent body, so a word added in Gmail still counts as ours), every **ready / blocked** draft on that conversation becomes **superseded**, with one `cs_events` row `draft_superseded` "Replied by hand in Gmail: open draft superseded (vN)" each. A customer message newer than the reply (read out of order) keeps its draft. The poll summary adds "N draft(s) superseded by a hand reply".
+  - **One-time sweep** of rows from before the rule (`supersedeBackfillOnce`, first poll after deploy): open drafts on conversations whose newest message is ours and newer than the draft (and not an approved draft) are superseded the same way. It then sets `hr_secrets` **`cs_hand_reply_backfill_done`** (the time it ran) and never runs again. Delete that key to run it once more.
   - If the Gmail draft was deleted and not sent for 24 h, it goes back to **Ready**.
 - **Escalation** (Needs person) does three things:
   - sends a holding reply with a firm update time;
@@ -1446,7 +1455,7 @@ scripts/e2e/order-tracker/local-stack.sh sql < supabase/migrations/20261226_cs_s
 ```bash
 npx tsx scripts/test-cs.ts
 ```
-4. DB tests (poll, statuses, actions, address paths, auto mode, invalid_grant):
+4. DB tests (poll, statuses, actions, address paths, auto mode, invalid_grant, the #28148 replay with greeting / stock / reply-wait / hand-reply supersede, and the one-time sweep). The replay prints the stored draft text:
 ```bash
 scripts/mobile/with-local-env.sh npx tsx scripts/test-cs-db.ts
 ```

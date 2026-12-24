@@ -26,6 +26,8 @@ import { GmailError, GmailRateLimited, httpGmail, isGmailRateLimit, signState, v
 import { sendFailureKind, sendReply } from '../lib/cs/core'
 import { CS_MAILBOX, SIGN_OFF, type CsConversation, type CsMessage } from '../lib/cs/types'
 import { mytDow } from '../lib/orders/time'
+import { cleanSignedName, ensureGreeting, firstNameOf, greetingLine, namesToAvoid, pickGreetingName, signOffName, stockClaims, stripReplyWait } from '../lib/cs/greeting'
+import { sentFromDraft } from '../lib/cs/poll'
 import { ADDRESS_FIELDS, changeFlexshipAddress, changedFields, flexshipEditOrderId, matchZone, parseEditForm, type FlexshipEditClient } from '../lib/flexship/edit'
 
 let passed = 0
@@ -225,7 +227,7 @@ test('AI: drafter output passes the checker in EN / BM / ZH (mock Anthropic)', a
     for (const f of FIXTURES) {
       const prompt = draftPrompt({
         mode: 'reply', language: f.lang, sop: { key: 'where_is_my_order', title: 'Where is my order', steps: '1. Give the status.', allowed_promises: [] },
-        conversation: [{ direction: 'in', at: '22 Dec 9am', text: f.text }], customerName: 'Amy Tan',
+        conversation: [{ direction: 'in', at: '22 Dec 9am', text: f.text }], greetingName: 'Amy',
         order: { order_name: '#28123', channel: 'web', customer_line: 'Packed, going out with the 2pm batch', tracking_no: null, tracking_link: null, expected_ship: '22 Dec, 2pm', expected_delivery: null, delivered_on: null, delivery_late: false, can_change_address: false, ship_state: 'Selangor' },
         allowedDates: ['22 Dec, 2pm', '22 Dec, 6pm'], firmUpdate: '22 Dec, 2pm', note: null, extra: null,
       })
@@ -284,7 +286,7 @@ test('AI: no API key → a named AiError, no network call', async () => {
   } finally { if (prev !== undefined) process.env.ANTHROPIC_API_KEY = prev }
 })
 test('prompts: unknown order asks for the number + name, never lists orders; linked order is named once', () => {
-  const base = { mode: 'reply' as const, language: 'en' as const, sop: { key: 'x', title: 'X', steps: 's', allowed_promises: [] }, conversation: [], customerName: null, order: null, allowedDates: [], firmUpdate: 'f', note: null, extra: null }
+  const base = { mode: 'reply' as const, language: 'en' as const, sop: { key: 'x', title: 'X', steps: 's', allowed_promises: [] }, conversation: [], greetingName: null, order: null, allowedDates: [], firmUpdate: 'f', note: null, extra: null }
   const p = draftPrompt(base)
   assert.ok(/ORDER: unknown/.test(p) && /order number and the name on the order/.test(p), p.slice(-800))
   assert.ok(!/recent orders|Ask which order/.test(p), 'no candidates in the prompt')
@@ -297,7 +299,7 @@ test("prompts (A1/A5): no improve step; Wayne's line only while open; banned wor
   for (const w of ['warehouse', 'Flexship', 'courier', 'system', 'staff', 'our team']) assert.ok(FIXED_RULES.includes(w), w)
   assert.ok(!/return courier/.test(FIXED_RULES))
   assert.ok(FIXED_RULES.includes(SIGN_OFF))
-  const base = { mode: 'holding' as const, language: 'ms' as const, sop: { key: 'x', title: 'X', steps: 's', allowed_promises: [] }, conversation: [], customerName: null, order: null, allowedDates: [], firmUpdate: 'f', note: null, extra: null }
+  const base = { mode: 'holding' as const, language: 'ms' as const, sop: { key: 'x', title: 'X', steps: 's', allowed_promises: [] }, conversation: [], greetingName: null, order: null, allowedDates: [], firmUpdate: 'f', note: null, extra: null }
   const open = draftPrompt({ ...base, issueOpen: true })
   const closed = draftPrompt({ ...base, issueOpen: false })
   assert.ok(open.includes(ALWAYS_HERE_LINE.ms) && open !== closed)
@@ -1080,6 +1082,111 @@ test('ack: the gate skips a NEW thread that is only thanks ("not CS", "Acknowled
   // A real question still goes through the relevance check.
   assert.deepEqual(await gateMessage(gp({ body: 'thanks, but where is my parcel?' }), c), { import: true, note: null })
   assert.equal(calls.ai, 1)
+})
+
+// ── #28148 fixes (23 Dec 2026): greeting name, no stock claims, no "check your reply by", hand reply ──
+test('greeting: sign-off with a title keeps their form ("Regards, Ms Loh" → "Ms Loh")', () => {
+  assert.equal(signOffName('wrongly ordered colour, need black\n\nRegards, Ms Loh'), 'Ms Loh')
+  assert.equal(signOffName('need black\n\nRegards,\nMs Loh\nSent from my iPhone'), 'Ms Loh')
+  assert.equal(signOffName('hi\nBest regards,\nDr. Lim'), 'Dr. Lim')
+  const g = pickGreetingName({ inboundBodies: ['wrongly ordered colour, need black\n\nRegards, Ms Loh'], fromName: 'Yen Loh', orderCustomerName: 'Yen Loh' })
+  assert.deepEqual(g, { name: 'Ms Loh', source: 'sign_off' })
+  assert.equal(greetingLine(g.name, 'en'), 'Hi Ms Loh,')
+})
+test('greeting: sign-off with a first name only ("Thanks, Aina"; "thanks aina"; "- Aina")', () => {
+  assert.equal(signOffName('Where is my parcel?\nThanks, Aina'), 'Aina')
+  assert.equal(signOffName('Where is my parcel?\nthanks aina'), 'Aina')
+  assert.equal(signOffName('Where is my parcel?\n\n- Aina'), 'Aina')
+  assert.deepEqual(pickGreetingName({ inboundBodies: ['Where is my parcel?\nThanks, Aina'], fromName: 'Nur Aina Rahman', orderCustomerName: 'Aina Rahman' }), { name: 'Aina', source: 'sign_off' })
+  // Not names: "Thanks for your help", "Thank you!", "Best colour…", device footers.
+  assert.equal(signOffName('Please check.\nThanks for your help'), null)
+  assert.equal(signOffName('Please check.\nThank you!'), null)
+  assert.equal(signOffName('Best colour ever'), null)
+  assert.equal(signOffName('ok\nSent from my iPhone'), null)
+  assert.equal(cleanSignedName('012-345 6789'), null)
+  assert.equal(cleanSignedName('aina@example.test'), null)
+})
+test('greeting: no sign-off + a person From name → the From first name', () => {
+  assert.deepEqual(pickGreetingName({ inboundBodies: ['Where is my order #28148?'], fromName: 'Aina Rahman', orderCustomerName: 'Siti Rahman' }), { name: 'Aina', source: 'from_name' })
+  assert.equal(firstNameOf('Ms Tan Mei Ling'), 'Ms Tan')
+})
+test('greeting: no sign-off + a company From name → the order first name, else "Hi there"', () => {
+  assert.deepEqual(pickGreetingName({ inboundBodies: ['Where is my order?'], fromName: 'ABC Trading Sdn Bhd', orderCustomerName: 'Yen Loh' }), { name: 'Yen', source: 'order_name' })
+  assert.deepEqual(pickGreetingName({ inboundBodies: ['Where is my order?'], fromName: 'Customer Service', orderCustomerName: null }), { name: null, source: 'none' })
+  assert.equal(greetingLine(null, 'en'), 'Hi there,')
+  assert.equal(greetingLine(null, 'ms'), 'Hai,')
+  assert.equal(greetingLine(null, 'zh'), '您好！')
+})
+test('greeting: Malay / Chinese sign-offs ("Terima kasih, Siti", "谢谢, 王")', () => {
+  assert.equal(signOffName('Saiz salah, boleh tukar?\nTerima kasih, Siti'), 'Siti')
+  assert.equal(signOffName('Saiz salah\n\nTerima kasih banyak,\nSiti'), 'Siti')
+  assert.equal(signOffName('颜色错了\n谢谢, 王'), '王')
+  assert.equal(signOffName('颜色错了\n谢谢，王小明'), '王小明')
+  assert.equal(greetingLine('Siti', 'ms'), 'Hai Siti,')
+  assert.equal(greetingLine('王', 'zh'), '王，您好！')
+})
+test('greeting: the reply greets with ONE name (ensureGreeting + the checker blocks another name)', () => {
+  assert.equal(ensureGreeting('Hi Yen,\n\nThanks for letting us know.\n\n— Xocks Team', 'Ms Loh', 'en'), 'Hi Ms Loh,\n\nThanks for letting us know.\n\n— Xocks Team')
+  assert.equal(ensureGreeting('Hi Yen, thanks for letting us know.', 'Ms Loh', 'en'), 'Hi Ms Loh,\n\nthanks for letting us know.')
+  assert.equal(ensureGreeting('Thanks for letting us know.', null, 'en'), 'Hi there,\n\nThanks for letting us know.')
+  assert.equal(ensureGreeting('Hai Yen,\n\nTerima kasih.', 'Siti', 'ms'), 'Hai Siti,\n\nTerima kasih.')
+  assert.equal(ensureGreeting('小明您好，\n\n谢谢。', '王', 'zh'), '王，您好！\n\n谢谢。')
+  const avoid = namesToAvoid('Ms Loh', ['Yen Loh', 'Loh Yen Ling'])
+  assert.deepEqual(avoid.sort(), ['Ling', 'Yen'])
+  const mixed = codeCheck(ctx('Hi Ms Loh,\n\nThanks Yen, we will sort your order #27521 today.\n\n— Xocks Team', { greetingName: 'Ms Loh', avoidNames: avoid }))
+  assert.ok(mixed.some((r) => /Calls the customer "Yen" as well as "Ms Loh"/.test(r)), mixed.join('; '))
+  assert.ok(!codeCheck(ctx('Hi Ms Loh,\n\nWe will sort your order #27521.\n\n— Xocks Team', { greetingName: 'Ms Loh', avoidNames: ['Will'] })).some((r) => /Calls the customer/.test(r)), '"will" is not the name Will')
+})
+test('stock: "in stock" / "available" / "on the spot" / "we have black" (EN/BM/ZH) are blocked; negated is fine', () => {
+  const claims = [
+    "We'll swap them for black on the spot.",
+    "No problem, we'll swap them for black on the spot for order #28148.",
+    'Tiada masalah, kami ada stok warna hitam.',
+    '没问题，黑色有货。',
+    'Black is in stock, so we can send it.',
+    'Size L is available for you.',
+    'Good news, we have black ready.',
+    'We have size M for you.',
+    'Kami ada stok warna hitam.',
+    'Warna hitam masih tersedia.',
+    'Kami boleh tukar di tempat.',
+    '黑色有货，我们马上换给您。',
+    '我们有黑色的。',
+  ]
+  for (const c of claims) {
+    assert.ok(stockClaims(c).length > 0, c)
+    const r = codeCheck(ctx(`Hi Amy,\n\n${c} Your order #27521.\n\n— Xocks Team`, { language: /[\u4e00-\u9fff]/.test(c) ? 'zh' : /kami|warna/i.test(c) ? 'ms' : 'en' }))
+    assert.ok(r.some((x) => /no stock check/.test(x)), `${c} → ${r.join('; ')}`)
+  }
+  for (const ok of ["We'll check if black is available and confirm by Tue 22 Dec, 2pm.".replace('is available', "can't be confirmed yet"), 'Your tracking will be available once it ships.', 'Black is not in stock yet.', 'We will check what we can do for black.']) {
+    assert.equal(stockClaims(ok).length, 0, ok)
+  }
+  // A real stock check in the facts lets it through.
+  assert.ok(!codeCheck(ctx('Hi Amy,\n\nBlack is in stock for your order #27521.\n\n— Xocks Team', { stockChecked: true })).some((x) => /no stock check/.test(x)))
+  assert.ok(/on the spot/.test(FIXED_RULES) && /in stock/.test(FIXED_RULES) && /on the spot/.test(CHECKER_SYSTEM))
+})
+test('reply wait: "We\'ll check your reply by <time>" is removed (EN/BM/ZH) and blocked by the checker', () => {
+  const body = "Hi Ms Loh,\n\nSorry about the colour mix-up on your order #28148. Could you tell us the size you need? We'll check your reply by Thu 24 Dec, 1pm.\n\n— Xocks Team"
+  const out = stripReplyWait(body)
+  assert.ok(!/check your reply/i.test(out), out)
+  assert.ok(/Could you tell us the size you need\?/.test(out))
+  assert.ok(codeCheck(ctx(body.replace('#28148', '#27521'))).some((r) => /when we'll check their reply/.test(r)))
+  assert.equal(stripReplyWait("Hi,\n\nOnce you reply, we'll update you by 2pm.\n\n— Xocks Team"), 'Hi,\n\n— Xocks Team')
+  assert.ok(!/balasan anda/.test(stripReplyWait('Hai,\n\nKami akan semak balasan anda sebelum Khamis 24 Dis.\n\n— Xocks Team')))
+  assert.ok(!/回复/.test(stripReplyWait('您好！\n\n我们会在周四下午1点前查看您的回复。\n\n— Xocks Team')))
+  // An update on something WE do keeps its time.
+  const ours = "Hi,\n\nWe'll update you on your refund by Tue 22 Dec, 6pm.\n\n— Xocks Team"
+  assert.equal(stripReplyWait(ours), ours)
+  assert.ok(/never "We'll check your reply by/.test(FIXED_RULES))
+  const p = draftPrompt({ mode: 'reply', language: 'en', sop: { key: 'x', title: 'X', steps: 's', allowed_promises: [] }, conversation: [], greetingName: 'Ms Loh', order: null, allowedDates: [], firmUpdate: 'f', note: null, extra: null })
+  assert.ok(p.includes('start the reply with exactly "Hi Ms Loh,"') && /no stock check was done/.test(p) && !/CUSTOMER FIRST NAME/.test(p))
+})
+test('hand reply: a sent message that is an approved XCMS draft is recognised; a hand reply is not', () => {
+  const draft = { status: 'approved' as const, body: 'Hi Ms Loh,\n\nThanks for your patience, your order #28148 is on its way.\n\n— Xocks Team' }
+  assert.equal(sentFromDraft(draft.body, [draft]), true)
+  assert.equal(sentFromDraft(`${draft.body}\n\nSent from Gmail`, [draft]), true)
+  assert.equal(sentFromDraft('Hi, sure we can change it to black. Please send it back.', [draft]), false)
+  assert.equal(sentFromDraft(draft.body, [{ ...draft, status: 'ready' as never }]), false, 'only APPROVED drafts count')
 })
 
 ;(async () => {

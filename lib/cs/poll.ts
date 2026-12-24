@@ -60,6 +60,8 @@ export interface PollSummary {
   leftForNextRun: number
   /** Gmail said "slow down": the run stopped early and keeps its progress. */
   rateLimited?: boolean
+  /** Open drafts marked superseded because the team replied by hand in Gmail. */
+  superseded?: number
 }
 
 const empty = (): PollSummary => ({ ok: true, fetched: 0, newConversations: 0, skipped: { sender: 0, already_replied: 0, not_cs: 0 }, replies: 0, acknowledged: 0, processed: 0, aiErrors: 0, backToReady: 0, overdue: 0, leftForNextRun: 0 })
@@ -213,6 +215,9 @@ export async function pollInbox(deps: CsDeps, opts: { budgetMs?: number; actor?:
       s.stopped = RATE_LIMIT_STOP
     }
 
+    // 3b. Once: open drafts on conversations already answered by hand before this rule existed.
+    s.superseded = (s.superseded ?? 0) + await supersedeBackfillOnce(deps)
+
     // 4. Draft every conversation waiting in 'new' (within the time budget), also after a rate limit.
     const { data: waiting } = await deps.db.from('cs_conversations').select('id').eq('status', 'new').order('last_customer_at', { ascending: true }).limit(50)
     for (const w of waiting ?? []) {
@@ -246,7 +251,7 @@ export async function pollInbox(deps: CsDeps, opts: { budgetMs?: number; actor?:
   await setHrSecret(deps.db, GMAIL_SECRET_KEYS.lastPollAt, deps.now.toISOString())
   await logEvent(
     deps.db, null, 'poll',
-    `${s.mode ?? 'poll'}: ${s.fetched} message(s) read, ${s.newConversations} imported, ${skippedTotal(s)} skipped (sender ${s.skipped.sender} / already replied ${s.skipped.already_replied} / not CS ${s.skipped.not_cs}), ${s.replies} reply(ies) seen, ${s.acknowledged} thanks-only, ${s.processed} drafted (${s.aiErrors} AI error), ${s.backToReady} back to Ready, ${s.overdue} overdue alert(s)${s.leftForNextRun ? `, ${s.leftForNextRun} left for the next run` : ''}${s.rateLimited ? ` — ${RATE_LIMIT_STOP}` : ''}`,
+    `${s.mode ?? 'poll'}: ${s.fetched} message(s) read, ${s.newConversations} imported, ${skippedTotal(s)} skipped (sender ${s.skipped.sender} / already replied ${s.skipped.already_replied} / not CS ${s.skipped.not_cs}), ${s.replies} reply(ies) seen, ${s.acknowledged} thanks-only, ${s.processed} drafted (${s.aiErrors} AI error), ${s.backToReady} back to Ready, ${s.overdue} overdue alert(s)${s.superseded ? `, ${s.superseded} draft(s) superseded by a hand reply` : ''}${s.leftForNextRun ? `, ${s.leftForNextRun} left for the next run` : ''}${s.rateLimited ? ` — ${RATE_LIMIT_STOP}` : ''}`,
     opts.actor ?? 'system',
   )
   await saveLastResult(deps, s)
@@ -410,6 +415,9 @@ async function ingest(deps: CsDeps, p: ParsedMessage, s: PollSummary, conv: CsCo
   await storeMessage(deps, conv.id, p)
 
   if (outgoing) {
+    // A reply typed by hand in Gmail (not an approved XCMS draft): open drafts are out of date.
+    const sup = await supersedeForHandReply(deps, conv, p)
+    if (sup) s.superseded = (s.superseded ?? 0) + sup
     // Our reply went out (a person pressed Send in Gmail, or an auto send seen again).
     if (['new', 'draft_ready', 'needs_person', 'approved_draft_in_gmail'].includes(conv.status)) {
       await db.from('cs_drafts').update({ status: 'approved' }).eq('conversation_id', conv.id).not('gmail_draft_id', 'is', null).in('status', ['ready', 'approved'])
@@ -452,6 +460,85 @@ async function ingest(deps: CsDeps, p: ParsedMessage, s: PollSummary, conv: CsCo
   }
   await updateConversation(db, conv.id, { status: 'new', last_customer_at: p.sentAt, draft_missing_since: null })
   await logEvent(db, conv.id, 'received', 'New customer message: re-drafting')
+}
+
+// ── A reply typed by hand in Gmail supersedes open drafts ─────────────────────────────────
+// (#28148, 23 Dec 2026: the team answered in Gmail and the XCMS draft stayed "ready".)
+
+export const SUPERSEDED_EVENT = 'draft_superseded'
+export const SUPERSEDED_TEXT = 'Replied by hand in Gmail: open draft superseded'
+/** hr_secrets marker: the one-time sweep of existing rows has run (value = when). */
+export const SUPERSEDE_BACKFILL_KEY = 'cs_hand_reply_backfill_done'
+
+const squash = (t: string | null | undefined) => (t ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
+
+/** Did this sent message come from an approved XCMS draft (sent from the Gmail draft, or auto-sent)? */
+export function sentFromDraft(sentBody: string, drafts: Pick<CsDraft, 'body' | 'status'>[]): boolean {
+  const sent = squash(sentBody)
+  if (!sent) return false
+  return drafts.some((d) => {
+    if (d.status !== 'approved') return false
+    const want = squash(d.body)
+    if (!want) return false
+    // The person may add a word in Gmail: the draft's opening (after the greeting) is enough.
+    const probe = want.slice(0, 160)
+    return sent.includes(probe) || sent.includes(want.slice(Math.min(40, want.length >> 1), 200))
+  })
+}
+
+/**
+ * A reply from the mailbox that is not an approved XCMS draft → every open draft (ready / blocked)
+ * that answers a customer message older than the reply is superseded, with a cs_events row each.
+ * A draft for a customer message that came AFTER the reply is kept.
+ */
+export async function supersedeForHandReply(deps: CsDeps, conv: CsConversation, p: Pick<ParsedMessage, 'body' | 'sentAt'>): Promise<number> {
+  if (conv.last_customer_at && new Date(conv.last_customer_at).getTime() > new Date(p.sentAt).getTime()) return 0
+  const { data } = await deps.db.from('cs_drafts').select('id, version, body, status').eq('conversation_id', conv.id).in('status', ['ready', 'blocked', 'approved'])
+  const drafts = (data ?? []) as Pick<CsDraft, 'id' | 'version' | 'body' | 'status'>[]
+  const open = drafts.filter((d) => d.status === 'ready' || d.status === 'blocked')
+  if (!open.length || sentFromDraft(p.body, drafts)) return 0
+  return markSuperseded(deps, conv.id, open)
+}
+
+async function markSuperseded(deps: CsDeps, convId: string, open: Pick<CsDraft, 'id' | 'version'>[]): Promise<number> {
+  let n = 0
+  for (const d of open) {
+    const { data: upd } = await deps.db.from('cs_drafts').update({ status: 'superseded' }).eq('id', d.id).in('status', ['ready', 'blocked']).select('id')
+    if (!upd?.length) continue
+    await logEvent(deps.db, convId, SUPERSEDED_EVENT, `${SUPERSEDED_TEXT} (v${d.version})`)
+    n++
+  }
+  return n
+}
+
+/**
+ * The same rule once for rows from before it: open drafts on conversations whose newest message
+ * is ours and newer than the draft (and not an approved XCMS draft). Runs on the first poll after
+ * deploy, then never again (SUPERSEDE_BACKFILL_KEY).
+ */
+export async function supersedeBackfillOnce(deps: CsDeps, opts: { force?: boolean } = {}): Promise<number> {
+  if (!opts.force && await getHrSecret(deps.db, SUPERSEDE_BACKFILL_KEY)) return 0
+  const { data } = await deps.db.from('cs_drafts').select('id, version, conversation_id, created_at, status').in('status', ['ready', 'blocked']).limit(1000)
+  const byConv = new Map<string, { id: string; version: number; created_at: string }[]>()
+  for (const d of data ?? []) {
+    const list = byConv.get(d.conversation_id as string) ?? []
+    list.push({ id: d.id as string, version: d.version as number, created_at: d.created_at as string })
+    byConv.set(d.conversation_id as string, list)
+  }
+  let n = 0
+  for (const [convId, open] of byConv) {
+    const { data: last } = await deps.db.from('cs_messages').select('direction, sent_at, body_text').eq('conversation_id', convId).order('sent_at', { ascending: false }).limit(1)
+    const newest = last?.[0]
+    if (!newest || newest.direction !== 'out' || !newest.sent_at) continue
+    const sentMs = new Date(newest.sent_at as string).getTime()
+    const stale = open.filter((d) => new Date(d.created_at).getTime() < sentMs)
+    if (!stale.length) continue
+    const { data: appr } = await deps.db.from('cs_drafts').select('body, status').eq('conversation_id', convId).eq('status', 'approved')
+    if (sentFromDraft((newest.body_text as string) ?? '', (appr ?? []) as Pick<CsDraft, 'body' | 'status'>[])) continue
+    n += await markSuperseded(deps, convId, stale)
+  }
+  await setHrSecret(deps.db, SUPERSEDE_BACKFILL_KEY, deps.now.toISOString())
+  return n
 }
 
 /** Approved Gmail drafts that vanished without a sent reply for 24 h → back to Ready. */

@@ -4,6 +4,7 @@
 import { CUSTOMER_FORBIDDEN } from '@/lib/orders/lines'
 import { fmtDay, fmtTime, mytDow } from '@/lib/orders/time'
 import type { CsAi } from './ai'
+import { isReplyWaitSentence, stockClaims } from './greeting'
 import { globalAllowedLines } from './prompts'
 import { BANK_PLACEHOLDER } from './settings'
 import { CS_MAILBOX, ORDER_TOPICS, SIGN_OFF, type CsLanguage, type CsSettings } from './types'
@@ -31,6 +32,12 @@ export interface CheckContext {
   trackingNo: string | null
   settings: Pick<CsSettings, 'bank' | 'companyPhones'>
   now: Date
+  /** The name the reply greets with (pickGreetingName). */
+  greetingName?: string | null
+  /** The customer's other names (order / email name words) the reply must not use: one name only. */
+  avoidNames?: string[]
+  /** A real stock check is in the facts (none exist yet): only then may a reply say something is in stock. */
+  stockChecked?: boolean
 }
 
 /** Wayne's line ("I'll always be here until this is sorted.") and its old form, EN / BM / ZH. */
@@ -166,6 +173,20 @@ export function codeCheck(c: CheckContext): string[] {
   if (!c.issueOpen && ALWAYS_HERE_RE.test(main)) reasons.push('Says "I\'ll always be here until this is sorted" on a question that is answered (only while the issue is still open)')
   const improve = main.match(IMPROVE_RE)
   if (improve) reasons.push(`Promises to improve ("${improve[0]}"): leave it out`)
+
+  // No stock claims ("in stock", "available", "on the spot", "we have black"…) without a stock check.
+  if (!c.stockChecked) {
+    for (const hit of [...new Set(stockClaims(main))]) reasons.push(`Says "${hit}": we have no stock check, so never say a colour/size/design is available or swap it on the spot`)
+  }
+  // Never tell the customer when we'll check their reply.
+  const waitLine = main.split(/(?<=[.!?。！？])\s+|\n+/).find(isReplyWaitSentence)
+  if (waitLine) reasons.push(`Tells the customer when we'll check their reply ("${waitLine.trim().slice(0, 60)}"): leave it out`)
+  // One name only.
+  for (const n of c.avoidNames ?? []) {
+    if (new RegExp(`(^|[^\\p{L}])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}])`, 'u').test(main)) {
+      reasons.push(`Calls the customer "${n}"${c.greetingName ? ` as well as "${c.greetingName}"` : ''}: use one name only`)
+    }
+  }
 
   // Promises.
   const sentences = main.split(/(?<=[.!?。！？])\s+|\n+/)

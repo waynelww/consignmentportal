@@ -17,6 +17,7 @@ import {
   type CsDeps, type Loaded,
 } from './core'
 import { escalate } from './escalate'
+import { ensureGreeting, namesToAvoid, pickGreetingName, stripReplyWait } from './greeting'
 import { confirmationSubjectOrder, linkOrder, linkSource, orderNumbersIn, quotedOrders, searchNames } from './link'
 import { draftPrompt, type DraftPromptInput, type OrderFactsForAi } from './prompts'
 import { bankBlock, BANK_PLACEHOLDER } from './settings'
@@ -26,6 +27,7 @@ import { CS_MAILBOX, ORDER_TOPICS, SIGN_OFF, type CsConversation, type CsDraft, 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const dayTime = (d: Date) => `${WEEKDAYS[mytDow(d)]} ${fmtDay(d)}, ${fmtTime(d)}`
 const dayOnly = (d: Date) => `${WEEKDAYS[mytDow(d)]} ${fmtDay(d)}`
+const GREETING_SOURCE_TEXT = { sign_off: 'their sign-off', from_name: 'the email name', order_name: 'the order name', none: 'none (Hi there)' } as const
 const DISPATCHED = new Set(['picked_up', 'in_transit', 'out_for_delivery', 'delivered', 'check_in_due', 'done'])
 const digits = (s: string | null | undefined) => (s ?? '').replace(/\D/g, '').replace(/^60/, '0')
 
@@ -46,7 +48,7 @@ export function ensureOrderNamed(body: string, orderName: string, language: CsLa
   const P = ORDER_PHRASES[language] ?? ORDER_PHRASES.en
   // Skip the greeting line ("Hi Aina,") and look in the rest.
   const nl = body.indexOf('\n')
-  const start = nl >= 0 && nl < 80 && /^(hi|hello|dear|hai|salam|您好|你好)/i.test(body.trim()) ? nl : 0
+  const start = nl >= 0 && nl < 80 && /^(hi|hello|dear|hai|salam|您好|你好)|^[^\n]{0,20}(您好|你好)/i.test(body.trim()) ? nl : 0
   const rest = body.slice(start)
   const m = P.re.exec(rest)
   if (m && m.index !== undefined) {
@@ -324,12 +326,18 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
   const allowedInstants = [...batches, firm, ...statusInstants]
   const allowedDates = [...new Set([...batches.map(dayTime), dayTime(firm), ...(status ? [factsFor(status).expected_ship, factsFor(status).expected_delivery, factsFor(status).delivered_on, orderDay(status)].filter(Boolean) as string[] : [])])]
   const openBefore = mode !== 'reply' || reasons.length > 0
+  // Who we greet: the name they sign with, else a person-like From name, else the order's first name,
+  // else "Hi there". Their other names (order / email) are never used in the reply.
+  const latestFrom = latest.from_name ?? conv.customer_name
+  const greet = pickGreetingName({ inboundBodies: inbound.map((m) => m.body_text ?? ''), fromName: latestFrom, orderCustomerName: status?.customer.name ?? null })
+  const avoidNames = namesToAvoid(greet.name, [latestFrom, conv.customer_name, status?.customer.name, cls.customer_full_name])
   const promptBase: DraftPromptInput = {
     mode,
     language: cls.language,
     sop: { key: sop.key, title: sop.title, steps: sop.steps, allowed_promises: sop.allowed_promises },
     conversation: convo,
-    customerName: conv.customer_name,
+    greetingName: greet.name,
+    stockFacts: null, // no live stock check exists yet
     order: status ? factsFor(status) : null,
     allowedDates,
     firmUpdate: dayTime(firm),
@@ -346,6 +354,9 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
   const checkOrder = status?.order_name ?? (orderName && senderMatches ? orderName : null)
   const shape = (raw: string) => {
     let b = raw.replace(BANK_PLACEHOLDER, bankBlock(deps.settings)).trim()
+    // Never "We'll check your reply by <time>" (promised_update_at is still kept internally).
+    b = stripReplyWait(b)
+    b = ensureGreeting(b, greet.name, cls.language)
     if (checkOrder) b = ensureOrderNamed(b, checkOrder, cls.language)
     return b
   }
@@ -361,6 +372,7 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
       allowedText: `${sop.steps}\n${inboundText}`,
       customerEmail: conv.customer_email, customerPhone: status?.customer.phone ?? null, trackingNo: status?.tracking_no ?? null,
       settings: deps.settings, now: deps.now,
+      greetingName: greet.name, avoidNames, stockChecked: false,
     },
     convoStr,
     allowedDates,
@@ -420,7 +432,7 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
   })
   await logEvent(deps.db, conv.id, 'classified', `${topic} (${cls.confidence}), ${cls.language.toUpperCase()}${cls.is_angry ? ', angry' : ''}${cls.asks_for_human ? ', asks for a person' : ''}: ${cls.summary.slice(0, 200)}`)
   const rewriteNote = rewrite === 'fixed' ? ', after one rewrite' : rewrite === 'still_blocked' ? ', still blocked after one rewrite' : rewrite === 'ai_error' ? ', rewrite failed (AI error): first draft kept' : ''
-  await logEvent(deps.db, conv.id, 'drafted', `v${saved.version} ${kind}: ${check.ok ? 'checker passed' : `blocked (${check.reasons.length})`}${rewriteNote} → ${nextStatus}${opts.note ? ' (redraft with a note)' : ''}`, opts.actor ?? 'system')
+  await logEvent(deps.db, conv.id, 'drafted', `v${saved.version} ${kind}: ${check.ok ? 'checker passed' : `blocked (${check.reasons.length})`}${rewriteNote}, greeting from ${GREETING_SOURCE_TEXT[greet.source]} → ${nextStatus}${opts.note ? ' (redraft with a note)' : ''}`, opts.actor ?? 'system')
   await label(deps, c, STATUS_LABEL[nextStatus])
   if (needsPerson) {
     await escalate(deps, c, {
