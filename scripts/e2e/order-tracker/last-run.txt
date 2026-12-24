@@ -1,4 +1,4 @@
-Order tracker E2E — 2026-12-21T06:31:46.296Z — 173/173 passed
+Order tracker E2E — 2026-12-24T04:35:37.852Z — 201/201 passed
 PASS | access | signed-out: /admin/orders goes to /login
 PASS | access | signed-out: /api/admin/orders is 401
 PASS | access | signed-out: /api/orders/status is 401
@@ -9,109 +9,137 @@ PASS | access | ops manager: Flexship test is refused (super admin only)
 PASS | access | cron sync without a token is 401
 PASS | access | cron report with a bad x-cron-token is 401
 PASS | super_admin @ 1280 | sidebar "Orders" opens /admin/orders
-PASS | super_admin @ 1280 | empty tracker shows "No open cases"
-PASS | super_admin @ 1280 | Refresh now reads Shopify and Flexship | Refreshed: 58 from Shopify · 8 read from Flexship · 9 case(s) opened, 0 closed
-PASS | super_admin @ 1280 | last-14-day numbers shown
-PASS | super_admin @ 1280 | Needs action lists open cases, oldest first
-PASS | super_admin @ 1280 | no "Flexship not connected" / failure banner while it works
+PASS | super_admin @ 1280 | empty tracker shows "Nothing needs action"
+PASS | super_admin @ 1280 | Refresh now reads Shopify and Flexship | Refreshed: 58 from Shopify · 8 read from Flexship · 9 new problem(s), 0 closed
+PASS | super_admin @ 1280 | header: "Orders", small grey "Updated <time>", one Refresh, Stats, ⚙; no 14-day tiles on the page
+PASS | super_admin @ 1280 | Stats dialog: the same 5 last-14-day numbers; closes with × | Open problems9
+PASS | super_admin @ 1280 | ⚙ menu: Targets and Test Flexship connection (super admin); closes with Escape
+PASS | super_admin @ 1280 | three boxes: Needs action / On the way / Delivered counts match the API | {"needs_action":7,"active":50,"delivered":1,"delivered_window":"14d"}
+PASS | super_admin @ 1280 | Needs action: one row per order (problems merged), plain line, who-to-chase tag, no buttons | 7 orders, 9 problems
+PASS | super_admin @ 1280 | Needs action row opens the order page | #27813
+PASS | super_admin @ 1280 | no failure banner while Flexship works
 PASS | super_admin @ 1280 | all orders list pages (50 per page)
-PASS | super_admin @ 1280 | filter: stage
-PASS | super_admin @ 1280 | filter: region
+PASS | super_admin @ 1280 | status chip: not_shipped | 50 orders
+PASS | super_admin @ 1280 | status chip: on_the_way | 0 orders
+PASS | super_admin @ 1280 | status chip: delivered | 1 orders
+PASS | super_admin @ 1280 | status chip: needs_action | 7 orders
+PASS | super_admin @ 1280 | status chip: All brings every order back
+PASS | super_admin @ 1280 | boxes filter the list; tap again clears
+PASS | super_admin @ 1280 | More filters: closed by default; region (with a chip)
 PASS | super_admin @ 1280 | filter: Clear filters
 PASS | super_admin @ 1280 | filter: late only
 PASS | super_admin @ 1280 | filter: paid from / to
 PASS | super_admin @ 1280 | search by order no
 PASS | super_admin @ 1280 | search by phone
 PASS | super_admin @ 1280 | search by email
+PASS | super_admin @ 1280 | search by customer name
 PASS | super_admin @ 1280 | search: Clear
-PASS | super_admin @ 1280 | Acknowledge a case (dialog) and it stays after reload | C-0001
-PASS | super_admin @ 1280 | Resolve needs a note; resolved case leaves Needs action after reload | C-0002
-PASS | super_admin @ 1280 | case dialog closes with ×
-PASS | super_admin @ 1280 | Targets: edit, save, logged, kept after reload
+PASS | super_admin @ 1280 | list shows Order · Customer · Status · Last update
+PASS | super_admin @ 1280 | "Seen" (order page) marks a problem seen; kept after reload; the list row says Seen | C-0001 on #27813
+PASS | super_admin @ 1280 | "Mark as handled" needs a note; the problem leaves Needs action after reload | C-0001
+PASS | super_admin @ 1280 | problem dialog closes with ×
+PASS | super_admin @ 1280 | Targets (⚙ menu): edit, save, logged, kept after reload
 PASS | super_admin @ 1280 | Targets: a bad value is refused
 PASS | super_admin @ 1280 | Targets: put back to 24; emails and batches fields present
-PASS | super_admin @ 1280 | Test Flexship connection: steps and counts, no customer details
+PASS | super_admin @ 1280 | Test Flexship connection (⚙ menu): steps and counts, no customer details
 PASS | super_admin @ 1280 | Targets: check-in switch shows its fields; Flexship chase number shown
 PASS | super_admin @ 1280 | Stuck on stock names the seller SKU from the Delivery Order detail row ("Seller SKU - KB-8B (1)")
 PASS | super_admin @ 1280 | every open case says where it is stuck, since when, and who to chase | 8 cases
-PASS | super_admin @ 1280 | Flexship chase (TEST MODE): sync drafts ONE message, nothing sent; Copy and WhatsApp link | 6 orders in one draft
+PASS | super_admin @ 1280 | Flexship chase (TEST MODE): sync drafts ONE message, nothing sent; "Message Flexship (N orders)" opens it; Copy and WhatsApp link | Message Flexship (6 orders); 6 orders in one draft
 PASS | super_admin @ 1280 | orders page: no console errors
 PASS | super_admin @ 1280 | orders page: no unexpected 4xx/5xx
 PASS | super_admin @ 1280 | open an order from the list
+PASS | super_admin @ 1280 | order page: top card (order no, status pill, plain line) and the 4-step progress (delivered: all ticked)
+PASS | super_admin @ 1280 | order page: key facts (customer, tel:/mailto: contact, tracking no → courier, expected delivery)
+PASS | super_admin @ 1280 | order page: Details fold (customer line, paid, ship to, Flexship status, expected ship, address change, timeline, problems)
 PASS | super_admin @ 1280 | order page: summary, customer line, timeline
 PASS | super_admin @ 1280 | order page: links to Shopify, Flexship parcel, J&T
-PASS | super_admin @ 1280 | order page: Message customer (preview, edit, EN/BM, Open in WhatsApp, Copy)
-PASS | super_admin @ 1280 | Check-in done moves a delivered order to Done (kept after reload)
+PASS | super_admin @ 1280 | order page: Message customer (closed until tapped; preview, edit, EN/BM, Open in WhatsApp, Copy)
+PASS | super_admin @ 1280 | Message customer closes on a second tap
 PASS | super_admin @ 1280 | Message Flexship: hidden for a delivered order
 PASS | super_admin @ 1280 | Message Flexship: not-in-Flexship order (tags, ask, block, ship-to from Shopify, edit, Copy, Open in WhatsApp)
 PASS | super_admin @ 1280 | refused #28083-like order (#27812): case lists the refused SKUs; Message Flexship SKU line lists all 11 items, 7 marked
 PASS | super_admin @ 1280 | POS-only error log (#27813, "Location ID not match orders"): not refused, no case from it
-PASS | super_admin @ 1280 | Message Flexship: once chased, the grey line reads "Already chased N time(s), last <day time>" (from the history, read only) | Already chased 3 times, last 23 Dec, 3:30pm
+PASS | super_admin @ 1280 | Message Flexship: once chased, the grey line reads "Already chased N time(s), last <day time>" (from the history, read only) | Already chased 3 times, last 26 Dec, 1:30pm
 PASS | super_admin @ 1280 | order page: a "Product not found" refusal names the Shopify SKUs and what to do
 PASS | super_admin @ 1280 | order page: add a note to a case (kept after reload)
-PASS | super_admin @ 1280 | order page: Acknowledge and Resolve buttons
+PASS | super_admin @ 1280 | order page: Seen and Mark as handled buttons
 PASS | super_admin @ 1280 | order page: unknown order shows a clear message
 PASS | super_admin @ 1280 | back link returns to Orders
 PASS | super_admin @ 1280 | notification for a new case links to Orders
 PASS | super_admin @ 1280 | order pages: no console errors
 PASS | super_admin @ 1280 | order pages: no unexpected 4xx/5xx
 PASS | super_admin @ 390 | sidebar "Orders" opens /admin/orders
-PASS | super_admin @ 390 | Refresh now reads Shopify and Flexship | Refreshed: 58 from Shopify · 0 read from Flexship · 0 case(s) opened, 0 closed
-PASS | super_admin @ 390 | last-14-day numbers shown
-PASS | super_admin @ 390 | Needs action lists open cases, oldest first
-PASS | super_admin @ 390 | no "Flexship not connected" / failure banner while it works
+PASS | super_admin @ 390 | Refresh now reads Shopify and Flexship | Refreshed: 58 from Shopify · 0 read from Flexship · 0 new problem(s), 0 closed
+PASS | super_admin @ 390 | header: "Orders", small grey "Updated <time>", one Refresh, Stats, ⚙; no 14-day tiles on the page
+PASS | super_admin @ 390 | Stats dialog: the same 5 last-14-day numbers; closes with × | Open problems7
+PASS | super_admin @ 390 | ⚙ menu: Targets and Test Flexship connection (super admin); closes with Escape
+PASS | super_admin @ 390 | three boxes: Needs action / On the way / Delivered counts match the API | {"needs_action":5,"active":52,"delivered":1,"delivered_window":"14d"}
+PASS | super_admin @ 390 | Needs action: one row per order (problems merged), plain line, who-to-chase tag, no buttons | 5 orders, 7 problems
+PASS | super_admin @ 390 | Needs action row opens the order page | #27804
+PASS | super_admin @ 390 | no failure banner while Flexship works
 PASS | super_admin @ 390 | all orders list pages (50 per page)
-PASS | super_admin @ 390 | filter: stage
-PASS | super_admin @ 390 | filter: region
+PASS | super_admin @ 390 | status chip: not_shipped | 50 orders
+PASS | super_admin @ 390 | status chip: on_the_way | 0 orders
+PASS | super_admin @ 390 | status chip: delivered | 1 orders
+PASS | super_admin @ 390 | status chip: needs_action | 5 orders
+PASS | super_admin @ 390 | status chip: All brings every order back
+PASS | super_admin @ 390 | boxes filter the list; tap again clears
+PASS | super_admin @ 390 | More filters: closed by default; region (with a chip)
 PASS | super_admin @ 390 | filter: Clear filters
 PASS | super_admin @ 390 | filter: late only
 PASS | super_admin @ 390 | filter: paid from / to
 PASS | super_admin @ 390 | search by order no
 PASS | super_admin @ 390 | search by phone
 PASS | super_admin @ 390 | search by email
+PASS | super_admin @ 390 | search by customer name
 PASS | super_admin @ 390 | search: Clear
+PASS | super_admin @ 390 | list shows Order · Customer · Status · Last update
 PASS | super_admin @ 390 | orders page fits a 390px screen
-PASS | super_admin @ 390 | Acknowledge a case (dialog) and it stays after reload | C-0006
-PASS | super_admin @ 390 | Resolve needs a note; resolved case leaves Needs action after reload | C-0004
-PASS | super_admin @ 390 | case dialog closes with ×
-PASS | super_admin @ 390 | Targets: edit, save, logged, kept after reload
+PASS | super_admin @ 390 | "Seen" (order page) marks a problem seen; kept after reload; the list row says Seen | C-0002 on #27801
+PASS | super_admin @ 390 | "Mark as handled" needs a note; the problem leaves Needs action after reload | C-0002
+PASS | super_admin @ 390 | problem dialog closes with ×
+PASS | super_admin @ 390 | Targets (⚙ menu): edit, save, logged, kept after reload
 PASS | super_admin @ 390 | Targets: a bad value is refused
 PASS | super_admin @ 390 | Targets: put back to 24; emails and batches fields present
-PASS | super_admin @ 390 | Test Flexship connection: steps and counts, no customer details
+PASS | super_admin @ 390 | Test Flexship connection (⚙ menu): steps and counts, no customer details
 PASS | super_admin @ 390 | dialogs fit a 390px screen
 PASS | super_admin @ 390 | orders page: no console errors
 PASS | super_admin @ 390 | orders page: no unexpected 4xx/5xx
 PASS | super_admin @ 390 | open an order from the list
+PASS | super_admin @ 390 | order page: top card (order no, status pill, plain line) and the 4-step progress (delivered: all ticked)
+PASS | super_admin @ 390 | order page: key facts (customer, tel:/mailto: contact, tracking no → courier, expected delivery)
+PASS | super_admin @ 390 | order page: Details fold (customer line, paid, ship to, Flexship status, expected ship, address change, timeline, problems)
 PASS | super_admin @ 390 | order page: summary, customer line, timeline
 PASS | super_admin @ 390 | order page: links to Shopify, Flexship parcel, J&T
-PASS | super_admin @ 390 | order page: Message customer (preview, edit, EN/BM, Open in WhatsApp, Copy)
-PASS | super_admin @ 390 | check-in already done: button hidden
+PASS | super_admin @ 390 | order page: Message customer (closed until tapped; preview, edit, EN/BM, Open in WhatsApp, Copy)
+PASS | super_admin @ 390 | Message customer closes on a second tap
 PASS | super_admin @ 390 | order page fits a 390px screen
 PASS | super_admin @ 390 | Message Flexship: hidden for a delivered order
 PASS | super_admin @ 390 | Message Flexship: not-in-Flexship order (tags, ask, block, ship-to from Shopify, edit, Copy, Open in WhatsApp)
 PASS | super_admin @ 390 | refused #28083-like order (#27812): case lists the refused SKUs; Message Flexship SKU line lists all 11 items, 7 marked
 PASS | super_admin @ 390 | POS-only error log (#27813, "Location ID not match orders"): not refused, no case from it
-PASS | super_admin @ 390 | Message Flexship: once chased, the grey line reads "Already chased N time(s), last <day time>" (from the history, read only) | Already chased 3 times, last 23 Dec, 3:30pm
+PASS | super_admin @ 390 | Message Flexship: once chased, the grey line reads "Already chased N time(s), last <day time>" (from the history, read only) | Already chased 3 times, last 26 Dec, 1:30pm
 PASS | super_admin @ 390 | order page: a "Product not found" refusal names the Shopify SKUs and what to do
 PASS | super_admin @ 390 | order page: add a note to a case (kept after reload)
-PASS | super_admin @ 390 | order page: Acknowledge and Resolve buttons
+PASS | super_admin @ 390 | order page: Seen and Mark as handled buttons
 PASS | super_admin @ 390 | order page: unknown order shows a clear message
 PASS | super_admin @ 390 | back link returns to Orders
 PASS | super_admin @ 390 | notification for a new case links to Orders
 PASS | super_admin @ 390 | order pages: no console errors
 PASS | super_admin @ 390 | order pages: no unexpected 4xx/5xx
 PASS | ops_manager @ 1280 | Orders page loads with cases and orders
-PASS | ops_manager @ 1280 | no "Test Flexship connection" button (super admin only)
+PASS | ops_manager @ 1280 | ⚙ menu has Targets but no "Test Flexship connection" (super admin only)
 PASS | ops_manager @ 1280 | Targets panel opens for ops
 PASS | ops_manager @ 1280 | ops: no console errors
 PASS | ops_manager @ 1280 | ops: no unexpected 4xx/5xx
 PASS | ops_manager @ 390 | Orders page loads with cases and orders
-PASS | ops_manager @ 390 | no "Test Flexship connection" button (super admin only)
+PASS | ops_manager @ 390 | ⚙ menu has Targets but no "Test Flexship connection" (super admin only)
 PASS | ops_manager @ 390 | Targets panel opens for ops
 PASS | ops_manager @ 390 | fits a 390px screen
 PASS | ops_manager @ 390 | ops: no console errors
 PASS | ops_manager @ 390 | ops: no unexpected 4xx/5xx
-PASS | Flexship problems @ 1280 | changed page layout: "Flexship read failed at <time>: <reason>", last good data kept | Flexship read failed at 21 Dec, 2:32pm: delivery order page: column "Shipping Note" not found (headers: Delivery Order ID | AWB | Date Added
+PASS | Flexship problems @ 1280 | changed page layout: one red line "Flexship couldn't be read at <time> — showing the last good data", reason kept, last good data kept | Flexship couldn't be read at 12:36pm — showing the last good data [delivery order page: column "Shipping Note" not found (headers: Delivery Order ID | AWB | Date Added]
 PASS | Flexship problems @ 1280 | captcha at sign-in: stops and says so
 PASS | Flexship problems @ 1280 | sign-in that silently bounces back to the sign-in page is caught; no cases opened or closed
 PASS | Flexship problems @ 1280 | an order not in Flexship (no results table, "You have not made any previous orders!") is "not in Flexship yet"; the run reads on | 7 searched, #27805 first
@@ -129,8 +157,8 @@ PASS | api + safety | cron sync with the cron secret runs and returns a summary
 PASS | api + safety | daily digest via cron: no email key locally, error recorded, nothing sent
 PASS | api + safety | re-running the sync added no duplicate events or cases
 PASS | api + safety | customer tables unreadable with the anon key and a signed-in user
-PASS | api + safety | read-only: Flexship got only sign-in, searches, page opens and sign-out | 85 requests, 5 sign-ins
-PASS | api + safety | read-only: Shopify got no mutation | 81 queries
+PASS | api + safety | read-only: Flexship got only sign-in, searches, page opens and sign-out | 91 requests, 5 sign-ins
+PASS | api + safety | read-only: Shopify got no mutation | 88 queries
 PASS | api + safety | no Flexship password or username in app logs or API answers
 PASS | api + safety | in-app alerts: one per role per instant case, each logged as alert_sent
 PASS | Message customer, every stage @ 1280 | placed_paid | Paid
@@ -167,7 +195,7 @@ PASS | Message customer, every stage @ 390 | cancelled | hidden
 PASS | Message customer, every stage @ 390 | no phone: Copy message only, no Open in WhatsApp
 PASS | Message customer, every stage @ 390 | message sweep: no console errors
 PASS | Message customer, every stage @ 390 | message sweep: no unexpected 4xx/5xx
-PASS | Flexship not connected (no env vars) @ 390 | page shows "Flexship not connected"
+PASS | Flexship not connected (no env vars) @ 390 | no grey banner; "Flexship not connected" is in the ⚙ menu and the Test Flexship dialog
 PASS | Flexship not connected (no env vars) @ 390 | Refresh now still works (Shopify only)
 PASS | Flexship not connected (no env vars) @ 390 | fits a 390px screen
 PASS | Flexship not connected (no env vars) @ 390 | not connected: no console errors
