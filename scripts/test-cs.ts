@@ -149,6 +149,40 @@ test('checker: bank details must match Settings; placeholder must be filled', ()
   // The tracking number is not a bank number.
   assert.ok(!codeCheck(ctx(GOOD_EN.replace('You will get', 'Tracking: 630012345678. You will get'))).some((x) => /long number/.test(x)))
 })
+test('checker: a long number never joins digits across a line break (#28148 v2, 24 Dec 2026)', () => {
+  const acc = settings.bank.accountNo
+  const longNo = (r: string[]) => r.some((x) => /long number|Bank account number/.test(x))
+  const bankLines = `${settings.bank.bankName}\nAccount name: ${settings.bank.accountName}\nAccount no: ${acc}`
+  // Bank account followed by a numbered list line.
+  const list = `What we need from you:\n1. Pay RM5.30 by bank transfer to:\n${bankLines}\n2. Send us the proof of payment by replying to this email.\n`
+  const a = codeCheck(ctx(GOOD_EN.replace('You will get', `${list}You will get`)))
+  assert.ok(!longNo(a), a.join('|'))
+  // Account at the end of a line, "2." starting the next (also with \r\n).
+  for (const nl of ['\n', '\r\n']) {
+    const b = codeCheck(ctx(GOOD_EN.replace('You will get', `Account no: ${acc}${nl}2. Reply with your proof.${nl}You will get`)))
+    assert.ok(!longNo(b), JSON.stringify(nl) + ' ' + b.join('|'))
+  }
+  // A stranger's 12-digit number still blocks.
+  const c = codeCheck(ctx(GOOD_EN.replace('You will get', 'Please quote 987654321012 when you pay. You will get')))
+  assert.ok(c.some((x) => /long number/.test(x)), c.join('|'))
+  const c2 = codeCheck(ctx(GOOD_EN.replace('You will get', 'Ref 9876 5432 1012 for this one. You will get')))
+  assert.ok(c2.some((x) => /long number/.test(x)), c2.join('|'))
+  // The account written with spaces or dashes passes.
+  for (const w of ['8605 806 682', '8605-806-682', '8605 806-682']) {
+    assert.equal(acc, '8605806682')
+    const d = codeCheck(ctx(GOOD_EN.replace('You will get', `${settings.bank.bankName}\nAccount no: ${w}\n2. Send us the proof.\nYou will get`)))
+    assert.ok(!longNo(d), w + ' ' + d.join('|'))
+  }
+})
+test('checker: replay of the real #28148 v2 draft (24 Dec 2026, 12:25 MYT) passes the code checks', () => {
+  const body = "Hi Ms Loh,\n\nThanks for telling us you're in Johor, that helps. Since Central Market is too far, here's how we sort the black socks for your order #28148 🧦\n\nYour parcel was delivered on Wed 23 Dec, which is within 3 days, so we can arrange a GDEX pickup from you and then reship. You don't need to send it back yourself or use any address.\n\nWhat we need from you:\n1. Pay RM5.30 by bank transfer to:\nCIMB Bank\nAccount name: Wayne Group Holding Sdn Bhd\nAccount no: 8605806682\n2. Send us the proof of payment by replying to this email.\n\nPlease keep the socks unused and in the original packaging. Once we receive your proof, we'll go ahead with the pickup and reship. We can't promise a particular colour or size is available until we check, so we'll confirm that with you.\n\nI'll always be here until this is sorted.\n\n— Xocks Team"
+  const r = codeCheck(ctx(body, {
+    orderName: '#28148', topic: 'change_design', issueOpen: true, allowedPromises: ['pickup'],
+    allowedInstants: [new Date('2026-12-23T04:00:00Z')], allowedText: 'delivered on Wed 23 Dec',
+    customerEmail: 'loh@example.test', customerPhone: null, trackingNo: null, now: new Date('2026-12-24T04:25:00Z'),
+  }))
+  assert.deepEqual(r, [])
+})
 test('checker: wrong language', () => {
   const r = codeCheck(ctx(GOOD_EN, { language: 'ms' }))
   assert.ok(r.some((x) => /Written in EN/.test(x)), r.join('|'))
