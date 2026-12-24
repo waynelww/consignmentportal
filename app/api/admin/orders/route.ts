@@ -1,7 +1,16 @@
 /**
  * GET /api/admin/orders — the Orders page: numbers (last 14 days), Needs action (open cases,
- * oldest first), all orders (filters: stage, late, region, date; search by order no / phone /
- * email), Flexship state, targets and their change log. Admin + ops only.
+ * oldest first), all orders (filters: show, stage, late, region, date; search by order no /
+ * phone / email / customer name), the three box counts, Flexship state, targets and their
+ * change log. Admin + ops only. Read only.
+ *
+ * show (the page's status chips and boxes, by the stored stage):
+ *   not_shipped   Paid, In Flexship, Label made, Refused (not picked up yet)
+ *   on_the_way    Picked up, In transit, Out for delivery
+ *   active        paid, not delivered or cancelled, and no open case (the "On the way" box)
+ *   delivered     Delivered, Check-in due, Done, delivered in the date range (Paid from/to), or
+ *                 in the last 14 days when no range is set
+ *   needs_action  orders with an open case
  */
 import { json, requireOrdersAdmin } from '@/lib/orders/admin'
 import { flexshipConfigured } from '@/lib/flexship/config'
@@ -14,6 +23,18 @@ import { BEFORE_DELIVERY, CASE_TYPE_LABELS, STAGES, STAGE_LABELS } from '@/lib/o
 import type { OrderRow, Stage } from '@/lib/orders/types'
 
 const PAGE = 50
+
+const NOT_SHIPPED: Stage[] = ['placed_paid', 'in_flexship', 'label', 'refused']
+const ON_THE_WAY: Stage[] = ['picked_up', 'in_transit', 'out_for_delivery']
+const DELIVERED: Stage[] = ['delivered', 'check_in_due', 'done']
+const SHOWS = ['not_shipped', 'on_the_way', 'active', 'delivered', 'needs_action'] as const
+
+/** The latest thing that happened to an order (for "Last update"). */
+function lastUpdateAt(o: OrderRow): string | null {
+  const ts = [o.paid_at, o.placed_at, o.shopify_fulfilled_at, o.label_at, o.picked_up_at, o.last_scan_at, o.out_for_delivery_at, o.delivered_at, o.problem_scan_at]
+    .filter((x): x is string => !!x)
+  return ts.length ? ts.reduce((a, b) => (new Date(b).getTime() > new Date(a).getTime() ? b : a)) : null
+}
 
 export async function GET(request: Request) {
   const auth = await requireOrdersAdmin()
@@ -31,9 +52,27 @@ export async function GET(request: Request) {
   const to = sp.get('to') ? mytDateTextToIso(sp.get('to')!) : null
   const q = (sp.get('q') ?? '').trim()
   const page = Math.max(0, Number(sp.get('page') ?? 0) || 0)
+  const show = (SHOWS as readonly string[]).includes(sp.get('show') ?? '') ? (sp.get('show') as (typeof SHOWS)[number]) : ''
+  const fourteen = new Date(now.getTime() - 14 * 86400_000)
+
+  // Open cases first: "Needs action" and the "On the way" box are about which orders have one.
+  const needs = await loadOpenCases(db, now, t)
+  const openOrderIds = [...new Set(needs.map((n) => n.case.order_tracking_id).filter(Boolean))] as string[]
+  const notIn = `(${openOrderIds.join(',')})`
 
   let query = db.from('order_tracking').select('*', { count: 'exact' })
   if ((STAGES as readonly string[]).includes(stage)) query = query.eq('stage', stage)
+  if (show === 'not_shipped') query = query.in('stage', NOT_SHIPPED)
+  if (show === 'on_the_way') query = query.in('stage', ON_THE_WAY)
+  if (show === 'active') {
+    query = query.in('stage', BEFORE_DELIVERY)
+    if (openOrderIds.length) query = query.not('id', 'in', notIn)
+  }
+  if (show === 'delivered') {
+    query = query.in('stage', DELIVERED)
+    if (!from && !to) query = query.gte('delivered_at', fourteen.toISOString())
+  }
+  if (show === 'needs_action') query = query.in('id', openOrderIds.length ? openOrderIds : ['00000000-0000-0000-0000-000000000000'])
   if (late) query = query.lt('due_at', now.toISOString()).in('stage', BEFORE_DELIVERY).eq('is_test', false)
   if (region === 'peninsula' || region === 'east') query = query.eq('region', region)
   if (from) query = query.gte('paid_at', from)
@@ -45,7 +84,8 @@ export async function GET(request: Request) {
       const digits = safe.replace(/\D/g, '')
       const phone = digits.length >= 9 ? normalizePhone(digits) : null
       if (phone) query = query.or(`phone.eq.${phone},order_name.ilike.%${digits}%`)
-      else query = query.ilike('order_name', `%${safe.replace(/^#/, '')}%`)
+      else if (/^#?\d+$/.test(safe)) query = query.ilike('order_name', `%${safe.replace(/^#/, '')}%`)
+      else query = query.or(`order_name.ilike.%${safe.replace(/^#/, '')}%,customer_name.ilike.%${safe}%`)
     }
   }
   const { data: rows, count, error } = await query
@@ -68,14 +108,29 @@ export async function GET(request: Request) {
       order_name: o.order_name, stage: st, stage_label: STAGE_LABELS[st], paid_at: o.paid_at, region: o.region,
       customer_name: o.customer_name, ship_state: o.ship_state, due_at: due?.toISOString() ?? null, late_ms: lateMs,
       open_cases: openCount.get(o.id) ?? 0, tracking_no: o.tracking_no ?? o.shopify_tracking_no, is_test: o.is_test,
-      flexship_status: o.flexship_status,
+      flexship_status: o.flexship_status, last_update_at: lastUpdateAt(o),
     }
   })
 
-  // ── Numbers, Needs action ──
-  const fourteen = new Date(now.getTime() - 14 * 86400_000)
-  const [metrics, needs, stuckOnStock, chase] = await Promise.all([
-    loadMetrics(db, fourteen, now, now, t), loadOpenCases(db, now, t), loadStuckOnStock(db), loadChaseSettings(db),
+  // ── The three boxes (same date range and region as the list; not the search or chips) ──
+  const countQ = () => {
+    let c = db.from('order_tracking').select('id', { count: 'exact', head: true })
+    if (region === 'peninsula' || region === 'east') c = c.eq('region', region)
+    if (from) c = c.gte('paid_at', from)
+    if (to) c = c.lt('paid_at', new Date(new Date(to).getTime() + 86400_000).toISOString())
+    return c
+  }
+  let activeQ = countQ().in('stage', BEFORE_DELIVERY)
+  if (openOrderIds.length) activeQ = activeQ.not('id', 'in', notIn)
+  let deliveredQ = countQ().in('stage', DELIVERED)
+  if (!from && !to) deliveredQ = deliveredQ.gte('delivered_at', fourteen.toISOString())
+  const needsQ = openOrderIds.length ? countQ().in('id', openOrderIds) : null
+  const [activeC, deliveredC, needsC] = await Promise.all([activeQ, deliveredQ, needsQ])
+  const counts = { needs_action: needsC?.count ?? 0, active: activeC.count ?? 0, delivered: deliveredC.count ?? 0, delivered_window: from || to ? 'range' : '14d' }
+
+  // ── Numbers ──
+  const [metrics, stuckOnStock, chase] = await Promise.all([
+    loadMetrics(db, fourteen, now, now, t), loadStuckOnStock(db), loadChaseSettings(db),
   ])
 
   // ── Runs: last sync, last Flexship read, last test ──
@@ -97,9 +152,10 @@ export async function GET(request: Request) {
       id: n.case.id, case_no: n.case.case_no, order_name: n.case.order_name, type: n.case.type,
       type_label: CASE_TYPE_LABELS[n.case.type] ?? n.case.type, status: n.case.status, summary: n.case.summary,
       opened_at: n.case.opened_at, late_ms: n.lateMs, stage: n.stage, promised_update_at: n.case.promised_update_at,
+      customer_name: n.case.customer_name,
       promised_overdue: n.promisedOverdue,
     })),
-    orders, total: count ?? 0, page, page_size: PAGE,
+    orders, total: count ?? 0, page, page_size: PAGE, counts,
     flexship: {
       configured: flexshipConfigured(),
       last_read: lastFlexshipRead ? { at: lastFlexshipRead.finished_at, ok: lastFlexshipRead.flexship_ok, error: lastFlexshipRead.flexship_error } : null,

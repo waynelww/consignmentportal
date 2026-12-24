@@ -498,9 +498,9 @@ export async function runFlexshipChase(db: Db, now: Date, deps: ChaseDeps = {}):
     sum.reminded = plan.reminders.length
     const n = all.length
     if (m.status === 'draft') {
-      await notifyTeamInApp(db, { title: `Flexship chase ready (${n} order${n === 1 ? '' : 's'})`, message: 'Test mode: nothing was sent. Copy it or open it in WhatsApp from Orders → Flexship chase.', reference_id: m.ids[0], reference_type: 'flexship_chase' })
+      await notifyTeamInApp(db, { title: `Flexship chase ready (${n} order${n === 1 ? '' : 's'})`, message: 'Test mode: nothing was sent. Copy it or open it in WhatsApp from Orders → Needs action → Message Flexship.', reference_id: m.ids[0], reference_type: 'flexship_chase' })
     } else if (m.status === 'failed') {
-      await notifyTeamInApp(db, { title: `Flexship chase NOT sent (${n} order${n === 1 ? '' : 's'})`, message: `Kept as a draft in Orders → Flexship chase: send it by hand. ${m.error ?? ''}`.trim(), reference_id: m.ids[0], reference_type: 'flexship_chase' })
+      await notifyTeamInApp(db, { title: `Flexship chase NOT sent (${n} order${n === 1 ? '' : 's'})`, message: `Kept as a draft in Orders → Needs action → Message Flexship: send it by hand. ${m.error ?? ''}`.trim(), reference_id: m.ids[0], reference_type: 'flexship_chase' })
     }
   }
 
@@ -511,7 +511,7 @@ export async function runFlexshipChase(db: Db, now: Date, deps: ChaseDeps = {}):
     await recordOrders(db, plan.followUps, 'follow-up', m.status, m.ids[0], now)
     sum.followedUp = plan.followUps.length
     if (m.status === 'failed') {
-      await notifyTeamInApp(db, { title: `Flexship follow-up NOT sent (${plan.followUps.length})`, message: `Kept as a draft in Orders → Flexship chase. ${m.error ?? ''}`.trim(), reference_id: m.ids[0], reference_type: 'flexship_chase' })
+      await notifyTeamInApp(db, { title: `Flexship follow-up NOT sent (${plan.followUps.length})`, message: `Kept as a draft in Orders → Needs action → Message Flexship. ${m.error ?? ''}`.trim(), reference_id: m.ids[0], reference_type: 'flexship_chase' })
     }
   }
 

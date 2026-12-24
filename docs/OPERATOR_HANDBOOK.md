@@ -632,21 +632,64 @@ emails and WhatsApp to Flexship are later steps.
   days. After that each run reads orders updated since the last cursor
   (`settings.order_tracker_shopify_cursor`). Shopify test orders are tracked but
   never open cases or count in the numbers.
-- **Screens** (super_admin + ops_manager, phone-first):
+- **Screens** (super_admin + ops_manager, phone-first). Simplified 24 Dec 2026
+  for the CS / office team (layout only; no migration). Labels say "problem"
+  and "status"; the code, API and tables keep "case" and "stage".
   - `/admin/orders`:
-    - the last-14-day numbers
-    - **Needs action** (open cases, oldest first; an overdue promised update shows red)
-    - all orders with filters (stage, late only, region, paid from/to) and search
-      by order no, phone or email
-    - **Refresh now**, **Targets**, and **Test Flexship connection** (super_admin only)
-  - `/admin/orders/<order no>`: the order page, with:
-    - the team line and "What the customer would be told"
-    - the timeline and the cases (acknowledge, resolve with a note, add a note)
-    - links to Shopify, the Flexship parcel page and J&T
-    - **Message customer** (21 Dec 2026): the WhatsApp text, filled in, for a
-      person to read, edit and send themselves. Nothing is ever sent from XCMS.
-      See "Message customer" below.
-    - **Check-in done** once the order is delivered
+    - Header: **Orders**, a grey "Updated <time>" (last sync), one **Refresh**,
+      a **Stats** link (dialog with the last-14-day numbers: shipped on time,
+      order → label, delivered on time, order → delivered, open problems) and a
+      **⚙** menu: **Targets**, **Test Flexship connection** (super_admin only),
+      the last Flexship read, and "Flexship not connected…" when the env vars
+      are missing (no grey banner any more).
+    - One red line only when the last Flexship read failed: "Flexship couldn't
+      be read at <time> — showing the last good data". The reason is in the
+      line's tooltip and in the ⚙ menu.
+    - Three tap-to-filter boxes (tap again to clear): **Needs action** (orders
+      with an open problem), **On the way** (paid, not delivered or cancelled,
+      no open problem: API `show=active`), **Delivered** (delivered / check-in
+      due / done, delivered in the last 14 days, or paid in the More filters
+      dates when set). The counts follow region and paid from/to.
+    - **Needs action**: one row per order (several problems → "+N more
+      problems"): order no, customer, the problem in one plain line (the case
+      summary before " · Stuck at: …") and a grey who-to-chase tag from the
+      summary's "Chase:" (Flexship / Courier / Us = Office). "Seen" when every
+      problem on it is acknowledged; late / overdue promised update in red;
+      the stuck-on-stock line on top. Tap a row → the order page. Problems are
+      marked handled / seen there, not on this list. **Message Flexship (N
+      orders)** at the top opens the Flexship chase (latest messages with Copy /
+      Open in WhatsApp, and the orders waiting on Flexship by stuck point) when
+      a chase message is ready; otherwise a small "Waiting on Flexship (N)".
+    - **All orders**: one search box (order no, customer name, phone or email),
+      status chips **All · Not shipped · On the way · Delivered · Needs
+      action** (API `show=not_shipped|on_the_way|delivered|needs_action`;
+      chip On the way = picked up / in transit / out for delivery), and **More
+      filters** (closed by default): region, paid from/to, late only. Columns:
+      Order · Customer · Status · Last update (the latest event time); cards
+      with the same on a phone; 50 a page.
+  - `/admin/orders/<order no>`:
+    - Top card: order no, status pill, the team line, and a progress line
+      Paid → Packed → Shipped → Delivered. Each done step is ticked with its
+      time (Packed = label made or Shopify fulfilled; Shipped = picked up or
+      Shopify fulfilled; Delivered = delivered). The current step is yellow,
+      red with "due <time>" when the order is late (first item of the late
+      list). Done and cancelled orders have no current step. "Sent by hand
+      (Office)" / "Placed by hand in Flexship" stay as a small tag.
+    - Key facts: Customer, Contact (phone `tel:`, email `mailto:`), Tracking no
+      (tap → J&T tracking; GDEX shows the number only) and courier, Expected
+      delivery. Small grey links: Shopify order · Flexship parcel.
+    - **Message customer** and **Message Flexship** buttons; each opens its card
+      (see "Message customer" below) only when tapped, one at a time. Message
+      Flexship shows only while the order is stuck at Flexship; neither shows
+      on a cancelled order.
+    - Each open problem: its plain line, **Mark as handled** (= resolve, needs
+      a note) and a smaller **Seen** (= acknowledge).
+    - **Details** (closed by default): what the customer would be told, the
+      late list, paid time, ship to, Flexship status, expected ship, address
+      change, checked-in time, the timeline, and open / closed problems with
+      their history and **Add note**.
+    - The "Check-in done" button is gone from the page; the API
+      (`POST /api/admin/orders/<no>/check-in`) is kept.
 - **Tables** (migration `supabase/migrations/20261218_order_tracker.sql`):
   - `order_tracking`: one row per order, holding its stage, due time, region,
     Flexship and J&T facts, and the customer contact.
@@ -895,7 +938,7 @@ emails and WhatsApp to Flexship are later steps.
     DO line ending "· Chased N times") in the day's first
     message for orders chased on an earlier day and still stuck.
   - **Test mode (default):** `order_chase_send` = `false`: NOTHING is sent. Each
-    message is saved as a draft, shown in Orders → "Chase Flexship" with Copy
+    message is saved as a draft, shown in Orders → Needs action → "Message Flexship (N orders)" with Copy
     message and Open in WhatsApp (a wa.me link with the text filled in; a person
     presses send), and the team gets an in-app alert "Flexship chase ready (N
     orders)". `order_chase_enabled` = `false` makes no messages at all.
@@ -1249,7 +1292,11 @@ emails and WhatsApp to Flexship are later steps.
     `scripts/mobile/with-local-env.sh npx next build` (a plain build bakes in the
     wrong Supabase URL and every signed-in check fails with 401). Stop any old
     `next start` on ports 3000/3001 first. It writes
-    `scripts/e2e/order-tracker/last-run.txt`.
+    `scripts/e2e/order-tracker/last-run.txt`. Since the 24 Dec 2026 layout it
+    also taps every box, status chip, More filters, the Stats dialog, the ⚙
+    menu, Message Flexship (N orders), the order page's Message buttons,
+    Details fold, Seen / Mark as handled, checks the progress steps, the
+    who-to-chase tags and that every button is at least 44 px tall.
   - The mock portal (`mock-flexship.mjs`) has the real shapes: the chooser page,
     the getForm form with `action=""`, the Delivery Order page with loose filter
     inputs and a GET search that only finds `#<no>`, and modes `changed`,

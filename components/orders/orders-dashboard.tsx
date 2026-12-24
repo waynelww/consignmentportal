@@ -1,18 +1,21 @@
 'use client'
 
-// /admin/orders — order tracker (admin + ops). Phone-first: cards below md, tables above.
-// Reads /api/admin/orders; actions: Refresh now, Acknowledge / Resolve a case, Targets,
-// Test Flexship connection (super_admin). Nothing here writes to Shopify, Flexship or a customer.
+// /admin/orders — order tracker (admin + ops), for the CS / office team to look up an order and
+// see what needs chasing. Phone-first: cards below md, a table above. Reads /api/admin/orders;
+// actions: Refresh, Stats, the ⚙ menu (Targets; Test Flexship connection for super_admin) and
+// Message Flexship. Problems are marked handled / seen on the order page. Nothing here writes to
+// Shopify, Flexship or a customer. Labels say "problem" and "status"; the code keeps "case" and
+// "stage".
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { toast } from 'sonner'
-import { AlertTriangle, CheckCircle2, Loader2, PlugZap, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react'
+import { AlertTriangle, BarChart3, CheckCircle2, ChevronDown, ChevronRight, Loader2, MessageCircle, PlugZap, RefreshCw, Search, Settings, SlidersHorizontal, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { FiltersToggle, MobileCard, MobileCardList, Modal, ResponsiveTable, StickyActionBar } from '@/components/shared/mobile'
-import { fmtDay, fmtDayTime, fmtDuration } from '@/lib/orders/time'
-import { STAGES, STAGE_LABELS, type Targets } from '@/lib/orders/types'
-import { FlexshipChase } from './flexship-chase'
+import { MobileCard, MobileCardList, Modal, ResponsiveTable, StickyActionBar } from '@/components/shared/mobile'
+import { fmtDay, fmtDayTime, fmtDuration, fmtTime } from '@/lib/orders/time'
+import type { Targets } from '@/lib/orders/types'
+import { FlexshipChaseDialog, readyChaseOrders, useChaseView } from './flexship-chase'
 
 interface Metrics {
   orders: number
@@ -37,6 +40,7 @@ interface NeedsItem {
   late_ms: number
   promised_update_at: string | null
   promised_overdue: boolean
+  customer_name: string | null
 }
 
 interface OrderItem {
@@ -53,7 +57,10 @@ interface OrderItem {
   tracking_no: string | null
   is_test: boolean
   flexship_status: string | null
+  last_update_at: string | null
 }
+
+type Show = '' | 'not_shipped' | 'on_the_way' | 'active' | 'delivered' | 'needs_action'
 
 interface Data {
   now: string
@@ -64,6 +71,7 @@ interface Data {
   total: number
   page: number
   page_size: number
+  counts: { needs_action: number; active: number; delivered: number; delivered_window: '14d' | 'range' }
   flexship: {
     configured: boolean
     last_read: { at: string | null; ok: boolean | null; error: string | null } | null
@@ -91,7 +99,7 @@ export function StagePill({ stage, label }: { stage: string; label: string }) {
 
 function Tile({ label, value, sub, testId }: { label: string; value: string; sub?: string; testId: string }) {
   return (
-    <div className="bg-white rounded-xl shadow-sm p-3 sm:p-4 min-w-0" data-testid={testId}>
+    <div className="bg-gray-50 rounded-xl p-3 sm:p-4 min-w-0" data-testid={testId}>
       <div className="text-[11px] uppercase tracking-wide text-gray-400">{label}</div>
       <div className="text-xl sm:text-2xl font-bold text-[#0A0A0A] mt-0.5">{value}</div>
       {sub && <div className="text-xs text-gray-500 mt-0.5">{sub}</div>}
@@ -101,7 +109,7 @@ function Tile({ label, value, sub, testId }: { label: string; value: string; sub
 
 const pct = (n: number | null) => (n === null ? '–' : `${n}%`)
 const dur = (ms: number | null) => (ms === null ? '–' : fmtDuration(ms))
-const btn = 'inline-flex items-center justify-center gap-2 min-h-10 px-3 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50'
+const btn = 'inline-flex items-center justify-center gap-2 min-h-11! px-3 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50'
 const btnDark = `${btn} bg-[#0A0A0A] text-[#FFD700] hover:bg-black`
 const btnLight = `${btn} border border-gray-200 bg-white text-gray-700 hover:bg-gray-50`
 const input = 'w-full border border-gray-200 rounded-lg px-3 py-2 text-base sm:text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#FFD700]'
@@ -114,7 +122,7 @@ export function CaseActionDialog({ caseNo, action, onClose, onDone, caseId }: {
   const [note, setNote] = useState('')
   const [saving, setSaving] = useState(false)
   const needsNote = action !== 'acknowledge'
-  const title = action === 'acknowledge' ? `Acknowledge ${caseNo}` : action === 'resolve' ? `Resolve ${caseNo}` : `Add a note to ${caseNo}`
+  const title = action === 'acknowledge' ? `Mark ${caseNo} as seen` : action === 'resolve' ? `Mark ${caseNo} as handled` : `Add a note to ${caseNo}`
   async function submit() {
     if (needsNote && !note.trim()) { toast.error('Add a short note'); return }
     setSaving(true)
@@ -124,22 +132,23 @@ export function CaseActionDialog({ caseNo, action, onClose, onDone, caseId }: {
     const body = await res.json().catch(() => ({}))
     setSaving(false)
     if (!res.ok) { toast.error(body.error ?? 'Could not save'); return }
-    toast.success(action === 'acknowledge' ? `${caseNo} acknowledged` : action === 'resolve' ? `${caseNo} resolved` : 'Note added')
+    toast.success(action === 'acknowledge' ? `${caseNo} marked as seen` : action === 'resolve' ? `${caseNo} marked as handled` : 'Note added')
     onDone()
   }
   return (
     <Modal label={title} className="max-w-md p-5" onBackdrop={onClose}>
       <div className="flex items-start justify-between gap-3 mb-3">
         <h2 className="text-lg font-bold text-[#0A0A0A]">{title}</h2>
-        <button type="button" aria-label="Close" onClick={onClose} className="p-2 -m-2 text-gray-400 hover:text-gray-700"><X size={18} /></button>
+        <button type="button" aria-label="Close" onClick={onClose} className="inline-flex items-center justify-center min-h-11! min-w-11 -m-2 text-gray-400 hover:text-gray-700"><X size={18} /></button>
       </div>
       <label className="block text-sm text-gray-600 mb-1" htmlFor="case-note">{needsNote ? 'Short note (required)' : 'Note (optional)'}</label>
       <textarea id="case-note" value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} rows={3} className={input} placeholder={action === 'resolve' ? 'What was done' : ''} />
+      {action === 'resolve' && <p className="text-xs text-gray-500 mt-1">The problem closes and leaves Needs action.</p>}
       <StickyActionBar className="flex gap-2 justify-end mt-4">
         <button type="button" onClick={onClose} className={btnLight}>Cancel</button>
         <button type="button" onClick={submit} disabled={saving} className={btnDark} data-testid="case-action-save">
           {saving && <Loader2 size={16} className="animate-spin" />}
-          {action === 'acknowledge' ? 'Acknowledge' : action === 'resolve' ? 'Resolve' : 'Add note'}
+          {action === 'acknowledge' ? 'Mark as seen' : action === 'resolve' ? 'Mark as handled' : 'Add note'}
         </button>
       </StickyActionBar>
     </Modal>
@@ -189,9 +198,9 @@ function TargetsDialog({ data, onClose, onSaved }: { data: Data; onClose: () => 
     <Modal label="Targets" className="max-w-lg p-5 max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain" onBackdrop={onClose}>
       <div className="flex items-start justify-between gap-3 mb-1">
         <h2 className="text-lg font-bold text-[#0A0A0A]">Targets</h2>
-        <button type="button" aria-label="Close" onClick={onClose} className="p-2 -m-2 text-gray-400 hover:text-gray-700"><X size={18} /></button>
+        <button type="button" aria-label="Close" onClick={onClose} className="inline-flex items-center justify-center min-h-11! min-w-11 -m-2 text-gray-400 hover:text-gray-700"><X size={18} /></button>
       </div>
-      <p className="text-sm text-gray-500 mb-4">Used for due times, late flags and cases. Every change is logged.</p>
+      <p className="text-sm text-gray-500 mb-4">Used for due times, late flags and problems. Every change is logged.</p>
       <div className="space-y-3">
         {TARGET_FIELDS.filter((f) => !f.checkin).map((f) => (
           <div key={f.key}>
@@ -207,7 +216,7 @@ function TargetsDialog({ data, onClose, onSaved }: { data: Data; onClose: () => 
             <input type="checkbox" checked={checkin} onChange={(e) => setCheckin(e.target.checked)} data-testid="t-checkin-enabled" />
             Check-in (for the CS build, {checkin ? 'on' : 'off'})
           </label>
-          <p className="text-xs text-gray-500 mt-1">Off: a delivered order is done, with no check-in stage, case or line.</p>
+          <p className="text-xs text-gray-500 mt-1">Off: a delivered order is done, with no check-in status, problem or line.</p>
           {checkin && TARGET_FIELDS.filter((f) => f.checkin).map((f) => (
             <div key={f.key} className="mt-3">
               <label htmlFor={`t-${f.key}`} className="block text-sm font-medium text-gray-700">{f.label}</label>
@@ -253,9 +262,31 @@ function TargetsDialog({ data, onClose, onSaved }: { data: Data; onClose: () => 
   )
 }
 
+const NOT_CONNECTED = 'Flexship not connected. Shopify orders are tracked; Flexship and courier steps, and the problems that need them, start once FLEXSHIP_USERNAME and FLEXSHIP_PASSWORD are set in Vercel.'
+
+// ── Stats dialog (the last-14-day numbers) ─────────────────────────────────────────────────────
+
+function StatsDialog({ m, onClose }: { m: Metrics; onClose: () => void }) {
+  return (
+    <Modal label="Stats, last 14 days" className="max-w-lg p-5" onBackdrop={onClose}>
+      <div className="flex items-start justify-between gap-3 mb-3">
+        <h2 className="text-lg font-bold text-[#0A0A0A]">Last 14 days</h2>
+        <button type="button" aria-label="Close" onClick={onClose} className="inline-flex items-center justify-center min-h-11! min-w-11 -m-2 text-gray-400 hover:text-gray-700"><X size={18} /></button>
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:gap-3" data-testid="stats-dialog">
+        <Tile testId="kpi-shipped" label="Shipped on time" value={pct(m.shippedOnTimePct)} sub={`of ${m.shippedCounted} orders`} />
+        <Tile testId="kpi-to-label" label="Order → label" value={dur(m.avgOrderToLabelMs)} sub="average" />
+        <Tile testId="kpi-delivered" label="Delivered on time" value={pct(m.deliveredOnTimePct)} sub={`of ${m.deliveredCounted} orders`} />
+        <Tile testId="kpi-to-delivered" label="Order → delivered" value={dur(m.avgOrderToDeliveredMs)} sub="average" />
+        <Tile testId="kpi-open-cases" label="Open problems" value={String(m.openCases)} />
+      </div>
+    </Modal>
+  )
+}
+
 // ── Flexship test dialog ───────────────────────────────────────────────────────────────────────
 
-function FlexshipTestDialog({ onClose }: { onClose: () => void }) {
+function FlexshipTestDialog({ onClose, notConnected }: { onClose: () => void; notConnected: boolean }) {
   const [steps, setSteps] = useState<{ step: string; ok: boolean; detail: string }[] | null>(null)
   const [running, setRunning] = useState(true)
   useEffect(() => {
@@ -275,8 +306,9 @@ function FlexshipTestDialog({ onClose }: { onClose: () => void }) {
     <Modal label="Test Flexship connection" className="max-w-lg p-5" onBackdrop={running ? undefined : onClose}>
       <div className="flex items-start justify-between gap-3 mb-3">
         <h2 className="text-lg font-bold text-[#0A0A0A]">Test Flexship connection</h2>
-        <button type="button" aria-label="Close" onClick={onClose} className="p-2 -m-2 text-gray-400 hover:text-gray-700"><X size={18} /></button>
+        <button type="button" aria-label="Close" onClick={onClose} className="inline-flex items-center justify-center min-h-11! min-w-11 -m-2 text-gray-400 hover:text-gray-700"><X size={18} /></button>
       </div>
+      {notConnected && <p className="text-sm text-gray-700 mb-3" data-testid="flexship-not-connected-test">{NOT_CONNECTED}</p>}
       <p className="text-sm text-gray-500 mb-3">Opens the Flexship session the runs use (signs in only if it has expired), reads one order list page, one error log and one tracking page, and keeps the session. Shows counts and columns only.</p>
       {running && <div className="flex items-center gap-2 text-sm text-gray-600"><Loader2 size={16} className="animate-spin" /> Testing…</div>}
       {steps && (
@@ -298,19 +330,115 @@ function FlexshipTestDialog({ onClose }: { onClose: () => void }) {
 
 // ── Page ─────────────────────────────────────────────────────────────────────────────────────
 
+/** "Flexship" / "Courier" / "Us": who to chase, from the problem's "· Chase: …" (by type if absent). */
+function whoToChase(summary: string, type: string): 'Flexship' | 'Courier' | 'Us' {
+  const m = summary.match(/ · Chase: (Flexship|Courier|Office)\b/)
+  if (m) return m[1] === 'Office' ? 'Us' : (m[1] as 'Flexship' | 'Courier')
+  return ['not_picked_up', 'stuck', 'problem_scan', 'late_delivery'].includes(type) ? 'Courier' : 'Flexship'
+}
+/** The problem in one plain line: its text without the "· Stuck at: … · Chase: …" tail. */
+const plainLine = (summary: string) => summary.split(' · Stuck at: ')[0]
+
+interface NeedsRow { key: string; order_name: string | null; customer_name: string | null; items: NeedsItem[] }
+
+function groupByOrder(items: NeedsItem[]): NeedsRow[] {
+  const rows = new Map<string, NeedsRow>()
+  for (const c of items) {
+    const key = c.order_name ?? c.case_no
+    const r = rows.get(key) ?? { key, order_name: c.order_name, customer_name: c.customer_name, items: [] }
+    r.items.push(c)
+    rows.set(key, r)
+  }
+  return [...rows.values()]
+}
+
+const CHIPS: { show: Show; label: string }[] = [
+  { show: '', label: 'All' }, { show: 'not_shipped', label: 'Not shipped' }, { show: 'on_the_way', label: 'On the way' },
+  { show: 'delivered', label: 'Delivered' }, { show: 'needs_action', label: 'Needs action' },
+]
+
+function SettingsMenu({ data, onTargets, onTest }: { data: Data | null; onTargets: () => void; onTest: () => void }) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent | KeyboardEvent) => {
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !ref.current?.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', close)
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', close) }
+  }, [open])
+  const fx = data?.flexship
+  const item = 'flex w-full items-center gap-2 min-h-11! px-3 text-left text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50'
+  return (
+    <div className="relative" ref={ref}>
+      <button type="button" aria-label="Settings" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)} className={cn(btnLight, 'min-w-11 px-2.5')} data-testid="settings-menu">
+        <Settings size={18} />
+      </button>
+      {open && (
+        <div role="menu" className="absolute right-0 z-30 mt-1 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-gray-200 bg-white py-1 shadow-lg" data-testid="settings-menu-list">
+          <button type="button" role="menuitem" className={item} disabled={!data} onClick={() => { setOpen(false); onTargets() }} data-testid="open-targets">
+            <SlidersHorizontal size={16} /> Targets
+          </button>
+          {data?.role === 'super_admin' && (
+            <button type="button" role="menuitem" className={item} onClick={() => { setOpen(false); onTest() }} data-testid="flexship-test">
+              <PlugZap size={16} /> Test Flexship connection
+            </button>
+          )}
+          {fx && !fx.configured && <p className="border-t border-gray-100 px-3 py-2 text-xs text-gray-600" data-testid="flexship-not-connected">{NOT_CONNECTED}</p>}
+          {fx?.configured && fx.last_read && (
+            <p className="border-t border-gray-100 px-3 py-2 text-xs text-gray-500 break-words" data-testid="flexship-last-read">
+              Last Flexship read {fx.last_read.at ? fmtDayTime(fx.last_read.at) : '–'}: {fx.last_read.ok === false ? `failed (${fx.last_read.error ?? 'unknown reason'})` : 'OK'}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Box({ label, count, sub, active, tone, onClick, testId }: { label: string; count: number | null; sub?: string; active: boolean; tone: 'red' | 'dark' | 'green'; onClick: () => void; testId: string }) {
+  const num = tone === 'red' && count ? 'text-red-700' : tone === 'green' ? 'text-green-700' : 'text-[#0A0A0A]'
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      className={cn('min-h-11! min-w-0 rounded-xl bg-white p-3 sm:p-4 text-left shadow-sm border-2 transition-colors', active ? 'border-[#0A0A0A]' : 'border-transparent hover:border-gray-200')}
+      data-testid={testId}
+    >
+      <div className={cn('text-2xl sm:text-3xl font-bold', num)} data-testid={`${testId}-count`}>{count ?? '–'}</div>
+      <div className="text-sm font-medium text-gray-700 leading-tight">{label}</div>
+      {sub && <div className="text-[11px] text-gray-400 leading-tight mt-0.5">{sub}</div>}
+    </button>
+  )
+}
+
+function StatusCell({ o }: { o: OrderItem }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <StagePill stage={o.stage} label={o.stage_label} />
+      {o.open_cases > 0 && <span className="text-xs font-medium text-red-700">{o.open_cases === 1 ? '1 problem' : `${o.open_cases} problems`}</span>}
+      {o.late_ms > 0 && <span className="text-xs font-medium text-red-700">{fmtDuration(o.late_ms)} late</span>}
+    </span>
+  )
+}
+
 export function OrdersDashboard() {
   const [data, setData] = useState<Data | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
-  const [filters, setFilters] = useState({ stage: '', late: false, region: '', from: '', to: '', q: '' })
+  const [filters, setFilters] = useState<{ show: Show; late: boolean; region: string; from: string; to: string; q: string }>({ show: '', late: false, region: '', from: '', to: '', q: '' })
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(0)
-  const [dialog, setDialog] = useState<null | { kind: 'targets' } | { kind: 'flexship' } | { kind: 'case'; action: 'acknowledge' | 'resolve'; id: string; caseNo: string }>(null)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [dialog, setDialog] = useState<null | 'targets' | 'flexship' | 'stats' | 'chase'>(null)
 
   const qs = useMemo(() => {
     const p = new URLSearchParams()
-    if (filters.stage) p.set('stage', filters.stage)
+    if (filters.show) p.set('show', filters.show)
     if (filters.late) p.set('late', '1')
     if (filters.region) p.set('region', filters.region)
     if (filters.from) p.set('from', filters.from)
@@ -337,6 +465,10 @@ export function OrdersDashboard() {
 
   useEffect(() => { load() }, [load])
 
+  const chase = useChaseView(data?.last_sync?.at ?? '')
+  const readyOrders = readyChaseOrders(chase.view)
+  const chaseCount = chase.view?.groups.reduce((n, g) => n + g.orders.length, 0) ?? 0
+
   async function refreshNow() {
     setRefreshing(true)
     const res = await fetch('/api/admin/orders/refresh', { method: 'POST' })
@@ -352,8 +484,8 @@ export function OrdersDashboard() {
           : `${s.flexship.ordersRead} read from Flexship`)
       }
       parts.push(s.recompute.casesHeld && s.flexship.connected
-        ? 'cases on hold until Flexship reads work'
-        : `${s.recompute.casesOpened} case(s) opened, ${s.recompute.casesAutoResolved} closed`)
+        ? 'problems on hold until Flexship reads work'
+        : `${s.recompute.casesOpened} new problem(s), ${s.recompute.casesAutoResolved} closed`)
       if (s.shopify.error) toast.error(`Shopify: ${s.shopify.error}`)
       else if (s.recompute.error) toast.error(`Update failed: ${s.recompute.error}`)
       else toast.success(`Refreshed: ${parts.join(' · ')}`)
@@ -361,60 +493,60 @@ export function OrdersDashboard() {
     load()
   }
 
-  const activeFilters = [filters.stage, filters.late, filters.region, filters.from, filters.to].filter(Boolean).length
-  const m = data?.metrics
+  const setShow = (show: Show) => { setPage(0); setFilters((f) => ({ ...f, show: f.show === show ? '' : show })) }
+  const moreActive = [filters.late, filters.region, filters.from, filters.to].filter(Boolean).length
   const fx = data?.flexship
+  const needsRows = data ? groupByOrder(data.needs_action) : []
+  const deliveredSub = data?.counts.delivered_window === 'range' ? 'paid in the dates set' : 'last 14 days'
 
   return (
     <div className="space-y-5 max-w-6xl">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <h1 className="text-2xl font-bold text-[#0A0A0A]">Orders</h1>
-          <p className="text-sm text-gray-500">Paid web orders, checkout to delivery.{data?.last_sync?.at ? ` Last update ${fmtDayTime(data.last_sync.at)}.` : ''}</p>
+          <p className="text-xs text-gray-400" data-testid="updated-at">{data?.last_sync?.at ? `Updated ${fmtDayTime(data.last_sync.at)}` : data ? 'Not updated yet' : '\u00a0'}</p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={() => setDialog('stats')} disabled={!data} className={cn(btn, 'text-gray-600 hover:text-black px-2')} data-testid="open-stats">
+            <BarChart3 size={16} /> Stats
+          </button>
           <button type="button" onClick={refreshNow} disabled={refreshing} className={btnDark} data-testid="refresh-now">
-            <RefreshCw size={16} className={cn(refreshing && 'animate-spin')} /> {refreshing ? 'Refreshing…' : 'Refresh now'}
+            <RefreshCw size={16} className={cn(refreshing && 'animate-spin')} /> {refreshing ? 'Refreshing…' : 'Refresh'}
           </button>
-          <button type="button" onClick={() => setDialog({ kind: 'targets' })} disabled={!data} className={btnLight} data-testid="open-targets">
-            <SlidersHorizontal size={16} /> Targets
-          </button>
-          {data?.role === 'super_admin' && (
-            <button type="button" onClick={() => setDialog({ kind: 'flexship' })} className={btnLight} data-testid="flexship-test">
-              <PlugZap size={16} /> Test Flexship connection
-            </button>
-          )}
+          <SettingsMenu data={data} onTargets={() => setDialog('targets')} onTest={() => setDialog('flexship')} />
         </div>
       </div>
 
-      {fx && !fx.configured && (
-        <div className="rounded-xl border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-700" data-testid="flexship-banner">
-          <strong>Flexship not connected.</strong> Shopify orders are tracked; Flexship and J&T steps, and the cases that need them, start once FLEXSHIP_USERNAME and FLEXSHIP_PASSWORD are set in Vercel.
-        </div>
-      )}
       {fx?.configured && fx.last_read && fx.last_read.ok === false && (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 break-words" data-testid="flexship-banner">
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 break-words" data-testid="flexship-banner" title={fx.last_read.error ?? 'unknown reason'} data-reason={fx.last_read.error ?? 'unknown reason'}>
           <AlertTriangle size={16} className="inline -mt-0.5 mr-1" />
-          Flexship read failed at {fmtDayTime(fx.last_read.at ?? data!.now)}: {fx.last_read.error ?? 'unknown reason'}. Showing the last good data.
+          Flexship couldn&apos;t be read at {fmtTime(fx.last_read.at ?? data!.now)} — showing the last good data
         </div>
       )}
       {error && <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>}
 
-      {/* Numbers, last 14 days */}
-      <section aria-label="Last 14 days">
-        <h2 className="text-sm font-semibold text-gray-500 mb-2">Last 14 days</h2>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-3">
-          <Tile testId="kpi-shipped" label="Shipped on time" value={pct(m?.shippedOnTimePct ?? null)} sub={m ? `of ${m.shippedCounted} orders` : undefined} />
-          <Tile testId="kpi-to-label" label="Order → label" value={dur(m?.avgOrderToLabelMs ?? null)} sub="average" />
-          <Tile testId="kpi-delivered" label="Delivered on time" value={pct(m?.deliveredOnTimePct ?? null)} sub={m ? `of ${m.deliveredCounted} orders` : undefined} />
-          <Tile testId="kpi-to-delivered" label="Order → delivered" value={dur(m?.avgOrderToDeliveredMs ?? null)} sub="average" />
-          <Tile testId="kpi-open-cases" label="Open cases" value={m ? String(m.openCases) : '–'} />
-        </div>
-      </section>
+      {/* The three boxes */}
+      <div className="grid grid-cols-3 gap-2 sm:gap-3" role="group" aria-label="Show orders">
+        <Box testId="box-needs" label="Needs action" count={data ? data.counts.needs_action : null} tone="red" active={filters.show === 'needs_action'} onClick={() => setShow('needs_action')} />
+        <Box testId="box-active" label="On the way" count={data ? data.counts.active : null} tone="dark" active={filters.show === 'active'} onClick={() => setShow('active')} />
+        <Box testId="box-delivered" label="Delivered" sub={deliveredSub} count={data ? data.counts.delivered : null} tone="green" active={filters.show === 'delivered'} onClick={() => setShow('delivered')} />
+      </div>
 
-      {/* Needs action */}
+      {/* Needs action: one row per order */}
       <section aria-label="Needs action" className="space-y-2">
-        <h2 className="text-lg font-bold text-[#0A0A0A]">Needs action {data && <span className="text-gray-400 font-normal">({data.needs_action.length})</span>}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-bold text-[#0A0A0A]">Needs action {data && <span className="text-gray-400 font-normal">({needsRows.length})</span>}</h2>
+          {readyOrders.length > 0 ? (
+            <button type="button" onClick={() => setDialog('chase')} className={btnDark} data-testid="chase-open">
+              <MessageCircle size={16} /> Message Flexship ({readyOrders.length} order{readyOrders.length === 1 ? '' : 's'})
+            </button>
+          ) : chaseCount > 0 ? (
+            <button type="button" onClick={() => setDialog('chase')} className={cn(btn, 'text-gray-500 hover:text-black px-2')} data-testid="chase-open">
+              Waiting on Flexship ({chaseCount})
+            </button>
+          ) : null}
+        </div>
         {!!data?.stuck_on_stock?.length && (
           <p className="text-sm bg-amber-50 border border-amber-200 text-amber-900 rounded-lg px-3 py-2" data-testid="stuck-on-stock">
             <span className="font-semibold">Stuck on stock:</span>{' '}
@@ -425,47 +557,45 @@ export function OrdersDashboard() {
         )}
         {loading ? (
           <div className="bg-white rounded-xl shadow-sm p-4 animate-pulse h-16" />
-        ) : !data?.needs_action.length ? (
+        ) : !needsRows.length ? (
           <div className="bg-white rounded-xl shadow-sm p-4 text-sm text-gray-500" data-testid="needs-empty">Nothing needs action.</div>
         ) : (
-          <ul className="space-y-2" data-testid="needs-list">
-            {data.needs_action.map((c) => (
-              <li key={c.id} className={cn('bg-white rounded-xl shadow-sm p-3 sm:p-4 border-l-4', c.promised_overdue ? 'border-red-600' : c.status === 'open' ? 'border-[#FFD700]' : 'border-gray-200')} data-testid="needs-item">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Link href={orderHref(c.order_name)} className="font-semibold text-[#0A0A0A] underline-offset-2 hover:underline">{c.order_name ?? c.case_no}</Link>
-                      <span className="text-sm text-gray-700">{c.type_label}</span>
-                      <span className="text-xs text-gray-400">{c.case_no}</span>
-                      {c.status === 'acknowledged' && <span className="text-xs px-1.5 py-0.5 rounded bg-gray-100 text-gray-600">Acknowledged</span>}
-                    </div>
-                    <p className="text-sm text-gray-600 mt-1 break-words">{c.summary}</p>
-                    <p className="text-xs mt-1">
-                      {c.late_ms > 0
-                        ? <span className="text-red-700 font-medium">{fmtDuration(c.late_ms)} late</span>
-                        : <span className="text-gray-500">Open {fmtDuration(new Date(data.now).getTime() - new Date(c.opened_at).getTime())}</span>}
-                      {c.promised_update_at && (
-                        <span className={cn('ml-2', c.promised_overdue ? 'text-red-700 font-semibold' : 'text-gray-500')}>
-                          Update promised by {fmtDayTime(c.promised_update_at)}{c.promised_overdue ? ' (overdue)' : ''}
-                        </span>
+          <ul className="bg-white rounded-xl shadow-sm divide-y divide-gray-100" data-testid="needs-list">
+            {needsRows.map((r) => {
+              const first = r.items[0]
+              const late = Math.max(...r.items.map((c) => c.late_ms))
+              const overdue = r.items.find((c) => c.promised_overdue)
+              const seen = r.items.every((c) => c.status === 'acknowledged')
+              const who = whoToChase(first.summary, first.type)
+              return (
+                <li key={r.key} data-testid="needs-item" data-cases={r.items.map((c) => c.case_no).join(' ')}>
+                  <Link href={orderHref(r.order_name)} className="flex items-start gap-3 min-h-11! px-3 py-3 sm:px-4 hover:bg-gray-50">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="font-semibold text-[#0A0A0A]">{r.order_name ?? first.case_no}</span>
+                        {r.customer_name && <span className="text-sm text-gray-600 truncate max-w-[12rem]">{r.customer_name}</span>}
+                        <span className={cn('text-[11px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-600')} data-testid="who-tag">{who}</span>
+                        {seen && <span className="text-[11px] px-1.5 py-0.5 rounded bg-gray-50 text-gray-500" data-testid="seen-tag">Seen</span>}
+                      </div>
+                      <p className="text-sm text-gray-700 mt-0.5 break-words" data-testid="needs-line">
+                        {plainLine(first.summary)}
+                        {r.items.length > 1 && <span className="text-gray-500"> (+{r.items.length - 1} more problem{r.items.length > 2 ? 's' : ''})</span>}
+                      </p>
+                      {(late > 0 || overdue) && (
+                        <p className="text-xs mt-0.5 text-red-700 font-medium">
+                          {late > 0 && `${fmtDuration(late)} late`}
+                          {overdue && `${late > 0 ? ' · ' : ''}update promised by ${fmtDayTime(overdue.promised_update_at!)} (overdue)`}
+                        </p>
                       )}
-                    </p>
-                  </div>
-                  <div className="flex gap-2 shrink-0">
-                    {c.status === 'open' && (
-                      <button type="button" className={btnLight} onClick={() => setDialog({ kind: 'case', action: 'acknowledge', id: c.id, caseNo: c.case_no })} data-testid="ack-case">Acknowledge</button>
-                    )}
-                    <button type="button" className={btnDark} onClick={() => setDialog({ kind: 'case', action: 'resolve', id: c.id, caseNo: c.case_no })} data-testid="resolve-case">Resolve</button>
-                  </div>
-                </div>
-              </li>
-            ))}
+                    </div>
+                    <ChevronRight size={18} className="mt-1 shrink-0 text-gray-300" />
+                  </Link>
+                </li>
+              )
+            })}
           </ul>
         )}
       </section>
-
-      {/* Chase Flexship */}
-      <FlexshipChase reloadKey={data?.last_sync?.at ?? ''} />
 
       {/* All orders */}
       <section aria-label="All orders" className="space-y-3">
@@ -477,39 +607,61 @@ export function OrdersDashboard() {
         >
           <div className="relative flex-1 min-w-0">
             <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-            <input aria-label="Search orders" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Order no, phone or email" className={cn(input, 'pl-9')} data-testid="order-search" />
+            <input aria-label="Search orders" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search order no, name, phone or email" className={cn(input, 'pl-9 min-h-11!')} data-testid="order-search" />
           </div>
           <button type="submit" className={btnDark} data-testid="order-search-go">Search</button>
           {filters.q && <button type="button" className={btnLight} onClick={() => { setSearch(''); setPage(0); setFilters({ ...filters, q: '' }) }}>Clear</button>}
         </form>
-        <FiltersToggle active={activeFilters} className="flex flex-wrap items-end gap-2 lg:gap-3">
-          <label className="text-sm text-gray-600 w-full sm:w-auto">Stage
-            <select aria-label="Stage" value={filters.stage} onChange={(e) => { setPage(0); setFilters({ ...filters, stage: e.target.value }) }} className={cn(input, 'mt-1 sm:w-44')} data-testid="filter-stage">
-              <option value="">All stages</option>
-              {STAGES.map((s) => <option key={s} value={s}>{STAGE_LABELS[s]}</option>)}
-            </select>
-          </label>
-          <label className="text-sm text-gray-600 w-full sm:w-auto">Region
-            <select aria-label="Region" value={filters.region} onChange={(e) => { setPage(0); setFilters({ ...filters, region: e.target.value }) }} className={cn(input, 'mt-1 sm:w-40')} data-testid="filter-region">
-              <option value="">All regions</option>
-              <option value="peninsula">Peninsula</option>
-              <option value="east">East Malaysia</option>
-            </select>
-          </label>
-          <label className="text-sm text-gray-600 w-[calc(50%-0.25rem)] sm:w-auto">Paid from
-            <input type="date" aria-label="Paid from" value={filters.from} onChange={(e) => { setPage(0); setFilters({ ...filters, from: e.target.value }) }} className={cn(input, 'mt-1 sm:w-40')} data-testid="filter-from" />
-          </label>
-          <label className="text-sm text-gray-600 w-[calc(50%-0.25rem)] sm:w-auto">Paid to
-            <input type="date" aria-label="Paid to" value={filters.to} onChange={(e) => { setPage(0); setFilters({ ...filters, to: e.target.value }) }} className={cn(input, 'mt-1 sm:w-40')} data-testid="filter-to" />
-          </label>
-          <label className="flex items-center gap-2 text-sm text-gray-700 min-h-10 px-1">
-            <input type="checkbox" checked={filters.late} onChange={(e) => { setPage(0); setFilters({ ...filters, late: e.target.checked }) }} className="w-5 h-5 accent-black" data-testid="filter-late" />
-            Late only
-          </label>
-          {activeFilters > 0 && (
-            <button type="button" className={btnLight} onClick={() => { setPage(0); setFilters({ stage: '', late: false, region: '', from: '', to: '', q: filters.q }) }} data-testid="filter-clear">Clear filters</button>
-          )}
-        </FiltersToggle>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Status">
+            {CHIPS.map((c) => {
+              const on = filters.show === c.show
+              return (
+                <button
+                  key={c.label}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => { setPage(0); setFilters({ ...filters, show: c.show }) }}
+                  className={cn('min-h-11! px-3 rounded-full border text-sm font-medium', on ? 'bg-[#0A0A0A] text-[#FFD700] border-[#0A0A0A]' : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50')}
+                  data-testid={`chip-${c.show || 'all'}`}
+                >
+                  {c.label}
+                </button>
+              )
+            })}
+          </div>
+          <button type="button" aria-expanded={moreOpen} onClick={() => setMoreOpen((v) => !v)} className={cn(btn, 'text-gray-600 hover:text-black px-2')} data-testid="more-filters">
+            <SlidersHorizontal size={16} /> More filters
+            {moreActive > 0 && <span className="px-1.5 py-0.5 rounded-full bg-[#0A0A0A] text-[#FFD700] text-[10px] font-bold">{moreActive}</span>}
+            <ChevronDown size={14} className={cn('transition-transform', moreOpen && 'rotate-180')} />
+          </button>
+        </div>
+        {filters.show === 'active' && <p className="text-xs text-gray-500" data-testid="show-note">On the way: paid, not delivered yet, no open problem.</p>}
+        {filters.show === 'delivered' && <p className="text-xs text-gray-500" data-testid="show-note">Delivered: {deliveredSub}.</p>}
+        {moreOpen && (
+          <div className="flex flex-wrap items-end gap-2 lg:gap-3 rounded-xl bg-white p-3 shadow-sm" data-testid="more-filters-panel">
+            <label className="text-sm text-gray-600 w-full sm:w-auto">Region
+              <select aria-label="Region" value={filters.region} onChange={(e) => { setPage(0); setFilters({ ...filters, region: e.target.value }) }} className={cn(input, 'mt-1 min-h-11! sm:w-40')} data-testid="filter-region">
+                <option value="">All regions</option>
+                <option value="peninsula">Peninsula</option>
+                <option value="east">East Malaysia</option>
+              </select>
+            </label>
+            <label className="text-sm text-gray-600 w-[calc(50%-0.25rem)] sm:w-auto">Paid from
+              <input type="date" aria-label="Paid from" value={filters.from} onChange={(e) => { setPage(0); setFilters({ ...filters, from: e.target.value }) }} className={cn(input, 'mt-1 min-h-11! sm:w-40')} data-testid="filter-from" />
+            </label>
+            <label className="text-sm text-gray-600 w-[calc(50%-0.25rem)] sm:w-auto">Paid to
+              <input type="date" aria-label="Paid to" value={filters.to} onChange={(e) => { setPage(0); setFilters({ ...filters, to: e.target.value }) }} className={cn(input, 'mt-1 min-h-11! sm:w-40')} data-testid="filter-to" />
+            </label>
+            <label className="flex items-center gap-2 text-sm text-gray-700 min-h-11! px-1">
+              <input type="checkbox" checked={filters.late} onChange={(e) => { setPage(0); setFilters({ ...filters, late: e.target.checked }) }} className="w-5 h-5 accent-black" data-testid="filter-late" />
+              Late only
+            </label>
+            {moreActive > 0 && (
+              <button type="button" className={btnLight} onClick={() => { setPage(0); setFilters({ ...filters, late: false, region: '', from: '', to: '' }) }} data-testid="filter-clear">Clear filters</button>
+            )}
+          </div>
+        )}
 
         {data && (
           <div data-testid="orders-list" data-ready={loadedQs === qs ? '1' : '0'}>
@@ -518,16 +670,14 @@ export function OrdersDashboard() {
               <MobileCardList>
                 {data.orders.length === 0 && <div className="bg-white rounded-xl shadow-sm p-4 text-sm text-gray-500">No orders match.</div>}
                 {data.orders.map((o) => (
-                  <Link key={o.order_name} href={orderHref(o.order_name)} className="block" data-testid="order-card">
+                  <Link key={o.order_name} href={orderHref(o.order_name)} className="block min-h-11!" data-testid="order-card">
                     <MobileCard
                       title={<span>{o.order_name}{o.is_test && <span className="ml-1 text-xs text-gray-400">(test)</span>}</span>}
-                      subtitle={o.paid_at ? `Paid ${fmtDayTime(o.paid_at)}` : undefined}
+                      subtitle={o.customer_name ?? undefined}
                       badge={<StagePill stage={o.stage} label={o.stage_label} />}
                       fields={[
-                        { label: 'Due', value: o.late_ms > 0 ? <span className="text-red-700 font-medium">{fmtDuration(o.late_ms)} late</span> : o.due_at ? fmtDayTime(o.due_at) : '–' },
-                        { label: 'Region', value: o.region === 'east' ? 'East' : o.region === 'peninsula' ? 'Peninsula' : '–' },
-                        { label: 'Customer', value: o.customer_name ?? '–' },
-                        { label: 'Cases', value: o.open_cases ? <span className="text-red-700 font-medium">{o.open_cases} open</span> : '–' },
+                        { label: 'Last update', value: o.last_update_at ? fmtDayTime(o.last_update_at) : '–' },
+                        { label: 'Status', value: o.open_cases || o.late_ms ? <span className="text-red-700 font-medium">{[o.open_cases ? (o.open_cases === 1 ? '1 problem' : `${o.open_cases} problems`) : '', o.late_ms ? `${fmtDuration(o.late_ms)} late` : ''].filter(Boolean).join(' · ')}</span> : 'OK' },
                       ]}
                     />
                   </Link>
@@ -538,21 +688,17 @@ export function OrdersDashboard() {
             <table className="w-full text-sm bg-white rounded-xl shadow-sm overflow-hidden" data-testid="orders-table">
               <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
                 <tr>
-                  <th className="px-3 py-2">Order</th><th className="px-3 py-2">Paid</th><th className="px-3 py-2">Stage</th>
-                  <th className="px-3 py-2">Due</th><th className="px-3 py-2">Region</th><th className="px-3 py-2">Customer</th><th className="px-3 py-2">Cases</th>
+                  <th className="px-3 py-2">Order</th><th className="px-3 py-2">Customer</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Last update</th>
                 </tr>
               </thead>
               <tbody>
-                {data.orders.length === 0 && <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-500">No orders match.</td></tr>}
+                {data.orders.length === 0 && <tr><td colSpan={4} className="px-3 py-6 text-center text-gray-500">No orders match.</td></tr>}
                 {data.orders.map((o) => (
                   <tr key={o.order_name} className="border-t border-gray-100 hover:bg-gray-50">
-                    <td className="px-3 py-2 font-semibold"><Link href={orderHref(o.order_name)} className="hover:underline">{o.order_name}</Link>{o.is_test && <span className="ml-1 text-xs text-gray-400">(test)</span>}</td>
-                    <td className="px-3 py-2 whitespace-nowrap">{o.paid_at ? fmtDayTime(o.paid_at) : '–'}</td>
-                    <td className="px-3 py-2"><StagePill stage={o.stage} label={o.stage_label} /></td>
-                    <td className="px-3 py-2 whitespace-nowrap">{o.late_ms > 0 ? <span className="text-red-700 font-medium">{fmtDuration(o.late_ms)} late</span> : o.due_at ? fmtDayTime(o.due_at) : '–'}</td>
-                    <td className="px-3 py-2">{o.region === 'east' ? 'East' : o.region === 'peninsula' ? 'Peninsula' : '–'}</td>
-                    <td className="px-3 py-2 max-w-[14rem] truncate">{o.customer_name ?? '–'}</td>
-                    <td className="px-3 py-2">{o.open_cases ? <span className="text-red-700 font-medium">{o.open_cases} open</span> : '–'}</td>
+                    <td className="px-3 py-2 font-semibold"><Link href={orderHref(o.order_name)} className="inline-flex items-center min-h-11! hover:underline">{o.order_name}</Link>{o.is_test && <span className="ml-1 text-xs text-gray-400">(test)</span>}</td>
+                    <td className="px-3 py-2 max-w-[16rem] truncate">{o.customer_name ?? '–'}</td>
+                    <td className="px-3 py-2"><StatusCell o={o} /></td>
+                    <td className="px-3 py-2 whitespace-nowrap text-gray-600">{o.last_update_at ? fmtDayTime(o.last_update_at) : '–'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -569,11 +715,10 @@ export function OrdersDashboard() {
         )}
       </section>
 
-      {dialog?.kind === 'targets' && data && <TargetsDialog data={data} onClose={() => setDialog(null)} onSaved={() => { setDialog(null); load() }} />}
-      {dialog?.kind === 'flexship' && <FlexshipTestDialog onClose={() => { setDialog(null); load() }} />}
-      {dialog?.kind === 'case' && (
-        <CaseActionDialog caseId={dialog.id} caseNo={dialog.caseNo} action={dialog.action} onClose={() => setDialog(null)} onDone={() => { setDialog(null); load() }} />
-      )}
+      {dialog === 'stats' && data && <StatsDialog m={data.metrics} onClose={() => setDialog(null)} />}
+      {dialog === 'targets' && data && <TargetsDialog data={data} onClose={() => setDialog(null)} onSaved={() => { setDialog(null); load() }} />}
+      {dialog === 'flexship' && <FlexshipTestDialog notConnected={!!fx && !fx.configured} onClose={() => { setDialog(null); load() }} />}
+      {dialog === 'chase' && <FlexshipChaseDialog view={chase.view} error={chase.error} onClose={() => setDialog(null)} />}
     </div>
   )
 }

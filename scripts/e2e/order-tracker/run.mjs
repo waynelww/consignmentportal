@@ -207,10 +207,39 @@ async function orderNamesShown(page, phone) {
   const sel = phone ? '[data-testid="order-card"]:visible' : '[data-testid="orders-table"] tbody tr td:first-child a'
   return (await page.locator(sel).allTextContents()).map((s) => (s.match(/#\d+/) ?? [''])[0])
 }
-async function openFilters(page, phone) {
-  if (!phone) return
-  if (!(await tid(page, 'filter-stage').isVisible())) await page.getByRole('button', { name: /^Filters/ }).click()
+// "More filters" is closed by default (both sizes).
+async function openFilters(page) {
+  if (!(await tid(page, 'filter-region').isVisible())) await tid(page, 'more-filters').click()
+  await tid(page, 'filter-region').waitFor()
 }
+// The ⚙ menu (Targets; Test Flexship connection for super_admin).
+async function menuItem(page, id) {
+  if (!(await tid(page, 'settings-menu-list').isVisible())) await tid(page, 'settings-menu').click()
+  await tid(page, id).click()
+}
+// Message customer / Message Flexship open only when tapped.
+async function openCard(page, which) {
+  const box = which === 'customer' ? 'msg-text' : 'fx-text'
+  if (!(await tid(page, box).count())) await tid(page, `open-message-${which}`).click()
+  await tid(page, box).waitFor()
+}
+async function openDetails(page) {
+  if (!(await tid(page, 'details').count())) await tid(page, 'details-toggle').click()
+  await tid(page, 'details').waitFor()
+}
+// Every named tap target at least 44 px tall (2 px slack for sub-pixel rounding).
+async function tapTargets(page, ids) {
+  const small = []
+  for (const id of ids) {
+    for (const l of await tid(page, id).all()) {
+      if (!(await l.isVisible())) continue
+      const b = await l.boundingBox()
+      if (b && b.height < 42) small.push(`${id} ${Math.round(b.height)}px`)
+    }
+  }
+  ok(!small.length, small.join(', '))
+}
+const statusIn = async (cookies, show) => (await api(3000, cookies, `/api/admin/orders?show=${show}`)).body
 async function api(port, cookies, p, init = {}) {
   const res = await fetch(`http://localhost:${port}${p}`, { ...init, headers: { ...(cookies ? { cookie: cookieHeader(cookies) } : {}), ...(init.headers ?? {}) }, redirect: 'manual' })
   let body = null
@@ -260,7 +289,7 @@ async function adminFlow(browser, cookies, vp, phone) {
       await page.getByRole('heading', { name: 'Orders', exact: true, level: 1 }).first().waitFor()
     })
     if (!phone) {
-      await check(S, 'empty tracker shows "No open cases"', async () => { await tid(page, 'needs-empty').waitFor({ timeout: 15_000 }) })
+      await check(S, 'empty tracker shows "Nothing needs action"', async () => { await tid(page, 'needs-empty').waitFor({ timeout: 15_000 }) })
     }
     await check(S, 'Refresh now reads Shopify and Flexship', async () => {
       await clickRefresh(page)
@@ -268,18 +297,72 @@ async function adminFlow(browser, cookies, vp, phone) {
       ok(/Refreshed/.test(text), text)
       return text.trim()
     })
-    await check(S, 'last-14-day numbers shown', async () => {
+    await check(S, 'header: "Orders", small grey "Updated <time>", one Refresh, Stats, ⚙; no 14-day tiles on the page', async () => {
+      const u = ((await tid(page, 'updated-at').textContent()) ?? '').trim()
+      ok(/^Updated \d{1,2} [A-Z][a-z]{2}, /.test(u), u)
+      ok((await page.getByRole('button', { name: /Refresh/ }).count()) === 1, 'more than one Refresh')
+      ok(!(await tid(page, 'kpi-shipped').count()), 'tiles still on the page')
+      ok(!(await tid(page, 'open-targets').isVisible().catch(() => false)) && !(await tid(page, 'flexship-test').isVisible().catch(() => false)), 'Targets / Test shown outside the ⚙ menu')
+    })
+    await check(S, 'Stats dialog: the same 5 last-14-day numbers; closes with ×', async () => {
+      await tid(page, 'open-stats').click()
+      await tid(page, 'stats-dialog').waitFor()
       for (const k of ['kpi-shipped', 'kpi-to-label', 'kpi-delivered', 'kpi-to-delivered', 'kpi-open-cases']) ok(await tid(page, k).isVisible(), `${k} missing`)
       const open = (await tid(page, 'kpi-open-cases').textContent()) ?? ''
-      ok(/\d/.test(open), open)
+      ok(/Open problems\s*\d/.test(open), open)
+      const want = (await api(3000, cookies.admin, '/api/admin/orders')).body.metrics.openCases
+      ok(open.includes(String(want)), `${open} vs ${want}`)
+      if (phone) await noOverflow(page)
+      await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click()
+      ok(!(await tid(page, 'stats-dialog').count()), 'still open')
+      return open.trim()
     })
-    await check(S, 'Needs action lists open cases, oldest first', async () => {
+    await check(S, '⚙ menu: Targets and Test Flexship connection (super admin); closes with Escape', async () => {
+      await tid(page, 'settings-menu').click()
+      await tid(page, 'settings-menu-list').waitFor()
+      ok(await tid(page, 'open-targets').isVisible() && await tid(page, 'flexship-test').isVisible(), 'items missing')
+      ok(/Last Flexship read .+: OK/.test((await tid(page, 'flexship-last-read').textContent()) ?? ''), 'last read line')
+      ok(!(await tid(page, 'flexship-not-connected').count()), 'not-connected text while connected')
+      if (phone) await noOverflow(page)
+      await page.keyboard.press('Escape')
+      await tid(page, 'settings-menu-list').waitFor({ state: 'detached' })
+    })
+    await check(S, 'three boxes: Needs action / On the way / Delivered counts match the API', async () => {
+      const c = (await api(3000, cookies.admin, '/api/admin/orders')).body.counts
+      const shown = async (id) => Number(((await tid(page, `${id}-count`).textContent()) ?? '').trim())
+      ok(await shown('box-needs') === c.needs_action && await shown('box-active') === c.active && await shown('box-delivered') === c.delivered, JSON.stringify(c))
+      ok(c.needs_action > 0 && c.active > 0, JSON.stringify(c))
+      await tapTargets(page, ['box-needs', 'box-active', 'box-delivered', 'refresh-now', 'open-stats', 'settings-menu'])
+      return JSON.stringify(c)
+    })
+    await check(S, 'Needs action: one row per order (problems merged), plain line, who-to-chase tag, no buttons', async () => {
+      const body = (await api(3000, cookies.admin, '/api/admin/orders')).body
+      const orders = [...new Set(body.needs_action.map((n) => n.order_name))]
       const n = await tid(page, 'needs-item').count()
-      ok(n >= 5, `${n} items`)
-      const types = await tid(page, 'needs-list').textContent()
-      ok(/Refused by Flexship/.test(types) && /Insufficient stock/.test(types) && /No label yet/.test(types), 'case types missing')
+      ok(n === orders.length && n >= 4, `${n} rows for ${orders.length} orders`)
+      ok(body.needs_action.length > orders.length, 'fixture has no order with 2+ problems')
+      ok((await tid(page, 'needs-list').textContent()).includes('more problem'), '"+N more problems" missing')
+      const tags = await tid(page, 'who-tag').allTextContents()
+      ok(tags.every((t) => ['Flexship', 'Courier', 'Us'].includes(t)) && tags.includes('Flexship'), tags.join(','))
+      const lines = await tid(page, 'needs-line').allTextContents()
+      ok(lines.every((l) => l.length > 5 && !/Stuck at|Chase:|stage|case|batch/i.test(l)), lines.find((l) => /Stuck at|Chase:|stage|case|batch/i.test(l)))
+      ok(/Flexship refused|insufficient stock|No label/i.test(lines.join(' | ')), lines.join(' | ').slice(0, 200))
+      ok(!(await tid(page, 'ack-case').count()) && !(await tid(page, 'resolve-case').count()), 'Acknowledge/Resolve still on the list')
+      ok(!(await tid(page, 'flexship-chase').count()), 'Chase Flexship still a page section')
+      await tapTargets(page, ['needs-item'])
+      return `${n} orders, ${body.needs_action.length} problems`
     })
-    await check(S, 'no "Flexship not connected" / failure banner while it works', async () => { ok(!(await tid(page, 'flexship-banner').count()), 'banner shown') })
+    await check(S, 'Needs action row opens the order page', async () => {
+      const row = tid(page, 'needs-item').first()
+      const name = ((await row.textContent()) ?? '').match(/#\d+/)[0]
+      await row.locator('a').click()
+      await page.waitForURL(new RegExp(`/admin/orders/${name.slice(1)}$`))
+      await tid(page, 'team-line').waitFor()
+      await page.goBack()
+      await listReady(page)
+      return name
+    })
+    await check(S, 'no failure banner while Flexship works', async () => { ok(!(await tid(page, 'flexship-banner').count()), 'banner shown') })
     await check(S, 'all orders list pages (50 per page)', async () => {
       const n = await rowsShown(page, phone)
       ok(n === 50, `${n} rows on page 1`)
@@ -291,30 +374,66 @@ async function adminFlow(browser, cookies, vp, phone) {
       await tid(page, 'page-prev').click()
       await page.getByText(/Page 1 of 2/).waitFor()
     })
-    await check(S, 'filter: stage', async () => {
-      await openFilters(page, phone)
-      await tid(page, 'filter-stage').selectOption('refused')
-      const names = await orderNamesShown(page, phone)
-      ok(names.length === 3 && ['#27805', '#27806', '#27812'].every((n) => names.includes(n)), names.join(','))
+    const sameAs = async (show, extra = '') => {
+      const names = (await orderNamesShown(page, phone)).sort()
+      const want = (await api(3000, cookies.admin, `/api/admin/orders?show=${show}${extra}`)).body.orders.map((o) => o.order_name).sort()
+      ok(names.join() === want.join(), `${show}: shown ${names.join(',')} / api ${want.join(',')}`)
+      return names
+    }
+    for (const [chip, stages] of [['not_shipped', ['placed_paid', 'in_flexship', 'label', 'refused']], ['on_the_way', ['picked_up', 'in_transit', 'out_for_delivery']], ['delivered', ['delivered', 'check_in_due', 'done']], ['needs_action', null]]) {
+      await check(S, `status chip: ${chip}`, async () => {
+        await tid(page, `chip-${chip}`).click()
+        ok((await tid(page, `chip-${chip}`).getAttribute('aria-pressed')) === 'true', 'chip not pressed')
+        const names = await sameAs(chip)
+        const rows = (await api(3000, cookies.admin, `/api/admin/orders?show=${chip}`)).body.orders
+        if (stages) ok(rows.every((o) => stages.includes(o.stage)), rows.map((o) => o.stage).join(','))
+        else ok(rows.length > 0 && rows.every((o) => o.open_cases > 0), 'an order without an open problem')
+        if (chip === 'not_shipped') ok(['#27805', '#27806', '#27812'].every((n) => names.includes(n)), names.join(','))
+        return `${names.length} orders`
+      })
+    }
+    await check(S, 'status chip: All brings every order back', async () => {
+      await tid(page, 'chip-all').click()
+      ok((await rowsShown(page, phone)) === 50, 'not all rows back')
     })
-    await check(S, 'filter: region', async () => {
+    await check(S, 'boxes filter the list; tap again clears', async () => {
+      for (const [box, show] of [['box-needs', 'needs_action'], ['box-active', 'active'], ['box-delivered', 'delivered']]) {
+        await tid(page, box).click()
+        ok((await tid(page, box).getAttribute('aria-pressed')) === 'true', `${box} not pressed`)
+        const names = await sameAs(show)
+        const cnt = Number(((await tid(page, `${box}-count`).textContent()) ?? '').trim())
+        ok(Math.min(cnt, 50) === names.length, `${box}: box ${cnt}, list ${names.length}`)
+      }
+      const active = (await api(3000, cookies.admin, '/api/admin/orders?show=active')).body.orders
+      ok(active.every((o) => o.open_cases === 0 && !['delivered', 'check_in_due', 'done', 'cancelled'].includes(o.stage)), 'On the way has a problem or finished order')
+      await tid(page, 'box-delivered').click()
+      ok((await tid(page, 'box-delivered').getAttribute('aria-pressed')) === 'false', 'not cleared')
+      ok((await rowsShown(page, phone)) === 50, 'not all rows back')
+    })
+    await check(S, 'More filters: closed by default; region (with a chip)', async () => {
+      ok(!(await tid(page, 'filter-region').isVisible()), 'More filters open by default')
+      await openFilters(page)
+      await tid(page, 'chip-not_shipped').click()
       await tid(page, 'filter-region').selectOption('east')
-      const names = await orderNamesShown(page, phone)
-      ok(names.length === 1 && names[0] === '#27806', names.join(','))
+      const names = await sameAs('not_shipped', '&region=east')
+      ok(names.includes('#27806'), names.join(','))
+      const rows = (await api(3000, cookies.admin, '/api/admin/orders?show=not_shipped&region=east')).body.orders
+      ok(rows.every((o) => o.region === 'east'), 'not east')
+      await tid(page, 'chip-all').click()
     })
     await check(S, 'filter: Clear filters', async () => {
       await tid(page, 'filter-clear').click()
       ok((await rowsShown(page, phone)) === 50, 'not all rows back')
     })
     await check(S, 'filter: late only', async () => {
-      await openFilters(page, phone)
+      await openFilters(page)
       await tid(page, 'filter-late').check()
       const names = await orderNamesShown(page, phone)
       ok(names.length >= 4 && !names.includes('#27803') && names.every((n) => !n.startsWith('#280')), names.join(','))
       await tid(page, 'filter-late').uncheck()
     })
     await check(S, 'filter: paid from / to', async () => {
-      await openFilters(page, phone)
+      await openFilters(page)
       await tid(page, 'filter-from').fill('2026-12-12')
       await tid(page, 'filter-to').fill('2026-12-12')
       const names = await orderNamesShown(page, phone)
@@ -322,7 +441,7 @@ async function adminFlow(browser, cookies, vp, phone) {
       await tid(page, 'filter-clear').click()
       await page.waitForLoadState('networkidle')
     })
-    for (const [label, q, want] of [['order no', '27803', '#27803'], ['phone', '012-000 7804', '#27804'], ['email', 'BUYER27805@example.test', '#27805']]) {
+    for (const [label, q, want] of [['order no', '27803', '#27803'], ['phone', '012-000 7804', '#27804'], ['email', 'BUYER27805@example.test', '#27805'], ['customer name', 'test buyer 27804', '#27804']]) {
       await check(S, `search by ${label}`, async () => {
         await tid(page, 'order-search').fill(q)
         await tid(page, 'order-search-go').click()
@@ -334,49 +453,80 @@ async function adminFlow(browser, cookies, vp, phone) {
       await page.getByRole('button', { name: 'Clear', exact: true }).click()
       ok((await rowsShown(page, phone)) === 50, 'rows not back')
     })
+    await check(S, 'list shows Order · Customer · Status · Last update', async () => {
+      if (phone) {
+        const t = (await tid(page, 'order-card').first().textContent()) ?? ''
+        ok(/#\d+/.test(t) && /Last update/.test(t) && /Status/.test(t), t.slice(0, 160))
+        await tapTargets(page, ['order-card'])
+      } else {
+        const heads = (await page.locator('[data-testid="orders-table"] thead th').allTextContents()).map((x) => x.trim().toLowerCase())
+        ok(heads.join('|') === 'order|customer|status|last update', heads.join('|'))
+      }
+      await tapTargets(page, ['order-search', 'order-search-go', 'more-filters', 'chip-all', 'chip-not_shipped', 'chip-on_the_way', 'chip-delivered', 'chip-needs_action', 'page-next', 'page-prev'])
+    })
     if (phone) await check(S, 'orders page fits a 390px screen', () => noOverflow(page))
 
-    // Acknowledge, then resolve (with the note check), and reload persistence.
+    // Seen, then Mark as handled (with the note check), on the order page; reload persistence.
     let ackNo = ''
-    await check(S, 'Acknowledge a case (dialog) and it stays after reload', async () => {
-      const item = tid(page, 'needs-item').filter({ has: tid(page, 'ack-case') }).first()
-      ackNo = ((await item.textContent()) ?? '').match(/C-\d{4}/)?.[0] ?? ''
-      await item.locator('[data-testid="ack-case"]').click()
+    await check(S, '"Seen" (order page) marks a problem seen; kept after reload; the list row says Seen', async () => {
+      const body = (await api(3000, cookies.admin, '/api/admin/orders')).body
+      const byOrder = new Map()
+      for (const n of body.needs_action) byOrder.set(n.order_name, [...(byOrder.get(n.order_name) ?? []), n])
+      // An order whose only problem is open, not one needed later (#27804 stock, #27805/#27812 refused).
+      const [name, [c]] = [...byOrder].find(([o, l]) => l.length === 1 && l[0].status === 'open' && !['#27804', '#27805', '#27812'].includes(o))
+      ackNo = c.case_no
+      await page.goto(`http://localhost:3000/admin/orders/${name.slice(1)}`)
+      await tid(page, 'open-problem').first().waitFor()
+      await tapTargets(page, ['detail-ack', 'detail-resolve'])
+      await tid(page, 'detail-ack').first().click()
+      ok(/Mark .+ as seen/.test((await page.getByRole('dialog').textContent()) ?? ''), 'dialog title')
       await tid(page, 'case-action-save').click()
-      await toast(page, new RegExp(`${ackNo} acknowledged`))
+      await toast(page, new RegExp(`${ackNo} marked as seen`))
       await page.reload()
-      await tid(page, 'needs-item').filter({ hasText: ackNo }).filter({ hasText: 'Acknowledged' }).waitFor()
-      return ackNo
+      await tid(page, 'open-problem').filter({ hasText: 'Seen' }).waitFor()
+      ok(!(await tid(page, 'detail-ack').count()), 'Seen still offered')
+      await page.goto('http://localhost:3000/admin/orders')
+      await tid(page, 'needs-item').filter({ hasText: name }).filter({ has: tid(page, 'seen-tag') }).waitFor()
+      return `${ackNo} on ${name}`
     })
-    await check(S, 'Resolve needs a note; resolved case leaves Needs action after reload', async () => {
-      // A "No label yet" case (there are several): the stock and refusal cases are needed later.
-      const item = tid(page, 'needs-item').filter({ hasText: 'No label yet' }).first()
-      const no = ((await item.textContent()) ?? '').match(/C-\d{4}/)?.[0] ?? ''
-      await item.locator('[data-testid="resolve-case"]').click()
+    await check(S, '"Mark as handled" needs a note; the problem leaves Needs action after reload', async () => {
+      const body = (await api(3000, cookies.admin, '/api/admin/orders')).body
+      const c = body.needs_action.find((n) => /No label yet/.test(n.type_label) && !['#27804', '#27805', '#27812'].includes(n.order_name))
+      ok(c, 'no "No label yet" problem')
+      await page.goto(`http://localhost:3000/admin/orders/${c.order_name.slice(1)}`)
+      await tid(page, 'open-problem').filter({ hasText: 'No label yet' }).locator('[data-testid="detail-resolve"]').click()
+      ok(/Mark .+ as handled/.test((await page.getByRole('dialog').textContent()) ?? ''), 'dialog title')
       await tid(page, 'case-action-save').click()
       await toast(page, /Add a short note/)
       await page.locator('#case-note').fill('E2E test: checked and fixed')
       await tid(page, 'case-action-save').click()
-      await toast(page, new RegExp(`${no} resolved`))
+      await toast(page, new RegExp(`${c.case_no} marked as handled`))
       await page.reload()
+      await openDetails(page)
+      ok(/Handled/.test((await tid(page, 'closed-cases').textContent()) ?? ''), 'not under Closed problems as Handled')
+      await page.goto('http://localhost:3000/admin/orders')
       await tid(page, 'needs-list').waitFor()
-      ok(!(await tid(page, 'needs-item').filter({ hasText: no }).count()), `${no} still listed`)
-      return no
+      const after = (await api(3000, cookies.admin, '/api/admin/orders')).body.needs_action
+      ok(!after.some((n) => n.case_no === c.case_no), `${c.case_no} still listed`)
+      return c.case_no
     })
-    await check(S, 'case dialog closes with ×', async () => {
-      await tid(page, 'needs-item').first().locator('[data-testid="resolve-case"]').click()
+    await check(S, 'problem dialog closes with ×', async () => {
+      await tid(page, 'needs-item').first().locator('a').click()
+      await tid(page, 'detail-resolve').first().click()
       await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click()
       ok(!(await tid(page, 'case-action-save').count()), 'dialog still open')
+      await page.goto('http://localhost:3000/admin/orders')
+      await listReady(page)
     })
 
     // Targets panel.
-    await check(S, 'Targets: edit, save, logged, kept after reload', async () => {
-      await tid(page, 'open-targets').click()
+    await check(S, 'Targets (⚙ menu): edit, save, logged, kept after reload', async () => {
+      await menuItem(page, 'open-targets')
       await page.locator('#t-labelHours').fill('30')
       await tid(page, 'targets-save').click()
       await toast(page, /Saved 1 change/)
       await page.reload()
-      await tid(page, 'open-targets').click()
+      await menuItem(page, 'open-targets')
       ok((await page.locator('#t-labelHours').inputValue()) === '30', 'value not kept')
       const log = (await tid(page, 'targets-log').textContent()) ?? ''
       ok(/24/.test(log) && /30/.test(log), `log: ${log.slice(0, 120)}`)
@@ -396,8 +546,8 @@ async function adminFlow(browser, cookies, vp, phone) {
     })
 
     if (!phone || true) {
-      await check(S, 'Test Flexship connection: steps and counts, no customer details', async () => {
-        await tid(page, 'flexship-test').click()
+      await check(S, 'Test Flexship connection (⚙ menu): steps and counts, no customer details', async () => {
+        await menuItem(page, 'flexship-test')
         const steps = tid(page, 'flexship-test-steps')
         await steps.waitFor({ timeout: 60_000 })
         await page.waitForFunction(() => !document.body.innerText.includes('Testing…'), null, { timeout: 60_000 })
@@ -421,7 +571,7 @@ async function adminFlow(browser, cookies, vp, phone) {
     }
     if (!phone) {
       await check(S, 'Targets: check-in switch shows its fields; Flexship chase number shown', async () => {
-        await tid(page, 'open-targets').click()
+        await menuItem(page, 'open-targets')
         const sw = tid(page, 't-checkin-enabled')
         ok(await sw.isChecked(), 'check-in switch not on (set on for this run)')
         ok(await page.locator('#t-checkinWindowDays').isVisible(), 'check-in fields hidden while on')
@@ -443,11 +593,15 @@ async function adminFlow(browser, cookies, vp, phone) {
         ok(c.length > 0 && !bad.length, JSON.stringify(bad.slice(0, 2)))
         return `${c.length} cases`
       })
-      await check(S, 'Flexship chase (TEST MODE): sync drafts ONE message, nothing sent; Copy and WhatsApp link', async () => {
+      await check(S, 'Flexship chase (TEST MODE): sync drafts ONE message, nothing sent; "Message Flexship (N orders)" opens it; Copy and WhatsApp link', async () => {
         const sunday = new Date(Date.now() + 8 * 3600_000).getUTCDay() === 0
         const r = await api(3000, null, '/api/cron/order-tracker-sync', { headers: { authorization: `Bearer ${CRON}` } })
         ok(r.status === 200, `${r.status}`)
         await page.reload()
+        await tid(page, 'chase-open').waitFor({ timeout: 30_000 })
+        const btnText = ((await tid(page, 'chase-open').textContent()) ?? '').trim()
+        ok(!(await tid(page, 'flexship-chase').count()), 'chase card open before the tap')
+        await tid(page, 'chase-open').click()
         const panel = tid(page, 'flexship-chase')
         await tid(page, 'chase-mode').waitFor({ timeout: 30_000 })
         ok(/TEST MODE: nothing is sent/.test((await tid(page, 'chase-mode').textContent()) ?? ''), 'not test mode')
@@ -469,7 +623,10 @@ async function adminFlow(browser, cookies, vp, phone) {
         await api(3000, null, '/api/cron/order-tracker-sync', { headers: { authorization: `Bearer ${CRON}` } })
         const again = await rest('order_flexship_chases?select=id&kind=eq.chase')
         ok(again.length === 1, `${again.length} chase rows after a second sync`)
-        return `${rows[0].order_names.length} orders in one draft`
+        ok(btnText === `Message Flexship (${rows[0].order_names.length} orders)`, btnText)
+        await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click()
+        ok(!(await tid(page, 'flexship-chase').count()), 'chase dialog still open')
+        return `${btnText}; ${rows[0].order_names.length} orders in one draft`
       })
     }
     if (phone) await check(S, 'dialogs fit a 390px screen', () => noOverflow(page))
@@ -477,9 +634,6 @@ async function adminFlow(browser, cookies, vp, phone) {
 
     // Order page.
     await check(S, 'open an order from the list', async () => {
-      // The fixture delivers #27803 on 14 Dec 2026; a check-in is only due within 7 days of delivery,
-      // so pin a recent delivery (the real clock moves on) to keep the Check-in done button.
-      if (!phone) await rest('order_tracking?order_name=eq.%2327803', { method: 'PATCH', body: JSON.stringify({ delivered_at: new Date(Date.now() - 86400_000).toISOString(), stage: 'delivered' }) })
       await tid(page, 'order-search').fill('27803')
       await tid(page, 'order-search-go').click()
       await listReady(page)
@@ -487,6 +641,31 @@ async function adminFlow(browser, cookies, vp, phone) {
       else await page.locator('[data-testid="orders-table"] a', { hasText: '#27803' }).click()
       await page.waitForURL(/\/admin\/orders\/27803$/)
       await tid(page, 'team-line').waitFor()
+    })
+    await check(S, 'order page: top card (order no, status pill, plain line) and the 4-step progress (delivered: all ticked)', async () => {
+      ok(/#27803/.test((await tid(page, 'order-head').textContent()) ?? ''), 'order no')
+      for (const k of ['paid', 'packed', 'shipped', 'delivered']) ok((await tid(page, `step-${k}`).getAttribute('data-state')) === 'done', `${k} not done`)
+      ok(/Delivered\s*\d{1,2} [A-Z][a-z]{2}/.test((await tid(page, 'step-delivered').textContent()) ?? ''), 'delivered time missing')
+      ok(!(await tid(page, 'step-due').count()), 'red due on a delivered order')
+    })
+    await check(S, 'order page: key facts (customer, tel:/mailto: contact, tracking no → courier, expected delivery)', async () => {
+      const f = (await tid(page, 'key-facts').textContent()) ?? ''
+      ok(/Customer/.test(f) && /Contact/.test(f) && /Tracking no/.test(f) && /Expected delivery/.test(f), f)
+      ok((await tid(page, 'contact-phone').getAttribute('href')) === 'tel:+60120007803', await tid(page, 'contact-phone').getAttribute('href'))
+      ok(/^mailto:buyer27803@example\.test$/i.test(await tid(page, 'contact-email').getAttribute('href')), await tid(page, 'contact-email').getAttribute('href'))
+      ok(/630000000003/.test((await tid(page, 'link-jt').textContent()) ?? ''), 'tracking no is not the courier link')
+      ok(!(await tid(page, 'customer-line').count()) && !(await tid(page, 'timeline').count()), 'Details open by default')
+      ok(!(await tid(page, 'msg-text').count()), 'Message customer open by default')
+      ok(!(await tid(page, 'check-in-done').count()), 'Check-in done still shown')
+    })
+    await check(S, 'order page: Details fold (customer line, paid, ship to, Flexship status, expected ship, address change, timeline, problems)', async () => {
+      await tid(page, 'details-toggle').click()
+      await tid(page, 'details').waitFor()
+      const d = (await tid(page, 'details').textContent()) ?? ''
+      for (const k of ['What the customer would be told', 'Paid', 'Ship to', 'Flexship status', 'Expected ship', 'Address change', 'Timeline', 'Open problems']) ok(d.includes(k), `${k} missing`)
+      await tid(page, 'details-toggle').click()
+      ok(!(await tid(page, 'details').count()), 'Details did not fold')
+      await openDetails(page)
     })
     await check(S, 'order page: summary, customer line, timeline', async () => {
       const team = (await tid(page, 'team-line').textContent()) ?? ''
@@ -504,7 +683,10 @@ async function adminFlow(browser, cookies, vp, phone) {
       for (const id of ['link-shopify', 'link-flexship', 'link-jt']) ok((await tid(page, id).getAttribute('target')) === '_blank', `${id} not a new tab`)
       ok(!(await tid(page, 'link-whatsapp').count()), 'old plain WhatsApp link still shown')
     })
-    await check(S, 'order page: Message customer (preview, edit, EN/BM, Open in WhatsApp, Copy)', async () => {
+    await check(S, 'order page: Message customer (closed until tapped; preview, edit, EN/BM, Open in WhatsApp, Copy)', async () => {
+      await tapTargets(page, ['open-message-customer', 'details-toggle', 'back-to-orders', 'link-shopify', 'link-flexship'])
+      await openCard(page, 'customer')
+      ok((await tid(page, 'open-message-customer').getAttribute('aria-expanded')) === 'true', 'not expanded')
       const box = tid(page, 'msg-text')
       const en = await box.inputValue()
       ok(/^Hi \S+! 👋/.test(en) && en.includes('#27803') && en.trimEnd().endsWith('— Xocks Team'), JSON.stringify(en))
@@ -532,29 +714,29 @@ async function adminFlow(browser, cookies, vp, phone) {
         ok(b && b.height >= 40, `${id} is ${b?.height}px tall`)
       }
     })
-    if (!phone) {
-      await check(S, 'Check-in done moves a delivered order to Done (kept after reload)', async () => {
-        await tid(page, 'check-in-done').click()
-        await toast(page, /Check-in marked done/)
-        await page.reload()
-        await page.getByText(/Checked in/).waitFor()
-        ok(/Done/.test((await tid(page, 'order-head').textContent()) ?? ''), 'stage not Done')
-      })
-    } else {
-      await check(S, 'check-in already done: button hidden', async () => { ok(!(await tid(page, 'check-in-done').count()), 'button still shown') })
-    }
-    if (phone) await check(S, 'order page fits a 390px screen', () => noOverflow(page))
+    await check(S, 'Message customer closes on a second tap', async () => {
+      await tid(page, 'open-message-customer').click()
+      ok(!(await tid(page, 'msg-text').count()), 'still open')
+    })
+    if (phone) await check(S, 'order page fits a 390px screen', async () => { await openCard(page, 'customer'); await noOverflow(page) })
     await check(S, 'Message Flexship: hidden for a delivered order', async () => {
-      ok(!(await tid(page, 'message-flexship').count()), 'Message Flexship shown on a delivered order')
+      ok(!(await tid(page, 'open-message-flexship').count()) && !(await tid(page, 'message-flexship').count()), 'Message Flexship shown on a delivered order')
     })
     await check(S, 'Message Flexship: not-in-Flexship order (tags, ask, block, ship-to from Shopify, edit, Copy, Open in WhatsApp)', async () => {
       await page.goto('http://localhost:3000/admin/orders/27805')
       await tid(page, 'team-line').waitFor()
+      // Refused and late: Packed is the current step, red, with its due time.
+      ok((await tid(page, 'step-paid').getAttribute('data-state')) === 'done' && (await tid(page, 'step-packed').getAttribute('data-state')) === 'late', 'progress')
+      ok(/^due \d{1,2} [A-Z][a-z]{2}, /.test(((await tid(page, 'step-due').textContent()) ?? '').trim()), 'due time')
+      // Both buttons, Message Flexship after Message customer; closed until tapped; one card at a time.
+      const [mb, fb] = [await tid(page, 'open-message-customer').boundingBox(), await tid(page, 'open-message-flexship').boundingBox()]
+      ok(mb && fb && (fb.x > mb.x || fb.y > mb.y), 'button order')
+      ok(!(await tid(page, 'message-flexship').count()), 'open by default')
+      await tapTargets(page, ['open-message-customer', 'open-message-flexship', 'detail-resolve', 'detail-ack'])
+      await openCard(page, 'customer')
+      await openCard(page, 'flexship')
+      ok(!(await tid(page, 'msg-text').count()), 'both cards open')
       const card = tid(page, 'message-flexship')
-      await card.waitFor()
-      // Under Message customer, same style.
-      const [mc, fx] = [await tid(page, 'message-customer').boundingBox(), await card.boundingBox()]
-      ok(mc && fx && fx.y > mc.y, `card order: customer ${mc?.y}, flexship ${fx?.y}`)
       const box = tid(page, 'fx-text')
       const m = await box.inputValue()
       const j = JSON.stringify(m)
@@ -604,6 +786,8 @@ async function adminFlow(browser, cookies, vp, phone) {
       await page.goto('http://localhost:3000/admin/orders/27812')
       await tid(page, 'team-line').waitFor()
       ok(/Refused/i.test((await tid(page, 'order-head').textContent()) ?? ''), 'stage not refused')
+      await openDetails(page)
+      await openCard(page, 'flexship')
       const cards = await tid(page, 'case-card').allTextContents()
       const rc = cards.find((t) => /Flexship refused the order/.test(t))
       ok(rc && rc.includes(`Product not found: ${FOODIE.join(', ')}`), `refused case: ${rc?.slice(0, 300)}`)
@@ -632,6 +816,7 @@ async function adminFlow(browser, cookies, vp, phone) {
       ok(!cs.some((c) => c.order_name === '#27813'), JSON.stringify(cs))
       await page.goto('http://localhost:3000/admin/orders/27813')
       await tid(page, 'team-line').waitFor()
+      await openDetails(page)
       const cards = await tid(page, 'case-card').allTextContents()
       ok(!cards.some((t) => /Location ID|refused/i.test(t)), `case cards: ${cards.join(' | ').slice(0, 300)}`)
       ok(!/Refused/i.test((await tid(page, 'order-head').textContent()) ?? ''), 'stage shows refused')
@@ -642,6 +827,7 @@ async function adminFlow(browser, cookies, vp, phone) {
       const [o] = await rest('order_tracking?select=id&order_name=eq.%2327805')
       const cs = await rest(`cases?select=id&order_tracking_id=eq.${o.id}&order=opened_at.asc`)
       await page.goto('http://localhost:3000/admin/orders/27805')
+      await openCard(page, 'flexship')
       const stuckAt = ((await tid(page, 'fx-stuck-at').textContent()) ?? '').trim()
       const n0 = Number((((await tid(page, 'fx-chase-line').textContent()) ?? '').match(/^Already chased (\d+) time/) ?? [, 0])[1])
       // Two later rows (a day and two days from now), added one at a time.
@@ -654,11 +840,13 @@ async function adminFlow(browser, cookies, vp, phone) {
       try {
         const before = await (await fetch('http://127.0.0.1:8444/log')).json()
         await page.reload()
+        await openCard(page, 'flexship')
         await tid(page, 'fx-chase-line').waitFor()
         let t = (await tid(page, 'fx-chase-line').textContent()) ?? ''
         ok(t === `Already chased ${plural(n0 + 1)}, last ${appDayTime(at1)}`, t)
         await rest('case_events', { method: 'POST', body: JSON.stringify([row(at2, 'reminder', 2)]) })
-        await page.reload()
+ await page.reload()
+        await openCard(page, 'flexship')
         await tid(page, 'fx-chase-line').waitFor()
         t = (await tid(page, 'fx-chase-line').textContent()) ?? ''
         ok(t === `Already chased ${plural(n0 + 2)}, last ${appDayTime(at2)}`, t)
@@ -677,11 +865,13 @@ async function adminFlow(browser, cookies, vp, phone) {
     await check(S, 'order page: a "Product not found" refusal names the Shopify SKUs and what to do', async () => {
       await page.goto('http://localhost:3000/admin/orders/27805')
       await tid(page, 'team-line').waitFor()
-      const body = (await page.locator('body').textContent()) ?? '' // closed cases too (collapsed)
+      await openDetails(page)
+      const body = (await page.locator('body').textContent()) ?? '' // closed problems too
       ok(/Shopify SKUs: PKOLO MEE ×1 · SKU not in Flexship — place by hand or fix the SKU/.test(body), body.slice(0, 600))
     })
     await check(S, 'order page: add a note to a case (kept after reload)', async () => {
       await page.goto('http://localhost:3000/admin/orders/27804')
+      await openDetails(page)
       await tid(page, 'case-card').first().waitFor()
       const note = `E2E note ${vp.width}`
       await tid(page, 'detail-note').first().click()
@@ -689,9 +879,10 @@ async function adminFlow(browser, cookies, vp, phone) {
       await tid(page, 'case-action-save').click()
       await toast(page, /Note added/)
       await page.reload()
+      await openDetails(page)
       await tid(page, 'case-history').filter({ hasText: note }).first().waitFor()
     })
-    await check(S, 'order page: Acknowledge and Resolve buttons', async () => {
+    await check(S, 'order page: Seen and Mark as handled buttons', async () => {
       // Pick an order that still has an open case (the desktop run already closed some).
       const list = await (await page.request.get('http://localhost:3000/api/admin/orders')).json()
       const target = (list.needs_action.find((n) => n.status === 'open' && n.type === 'refused_by_flexship') ?? list.needs_action.find((n) => n.status === 'open'))?.order_name ?? list.needs_action[0]?.order_name
@@ -702,15 +893,16 @@ async function adminFlow(browser, cookies, vp, phone) {
       if (await ack.count()) {
         await ack.click()
         await tid(page, 'case-action-save').click()
-        await toast(page, /acknowledged/)
+        await toast(page, /marked as seen/)
       }
       await tid(page, 'detail-resolve').first().click()
       await page.locator('#case-note').fill('E2E: refusal sorted in Flexship')
       await tid(page, 'case-action-save').click()
-      await toast(page, /resolved/)
+      await toast(page, /marked as handled/)
       await page.reload()
+      await openDetails(page)
       await tid(page, 'closed-cases').waitFor()
-      ok(/Resolved/.test((await tid(page, 'closed-cases').textContent()) ?? ''), 'not in closed cases')
+      ok(/Handled/.test((await tid(page, 'closed-cases').textContent()) ?? ''), 'not in closed problems')
     })
     await check(S, 'order page: unknown order shows a clear message', async () => {
       w.allow.push((r) => r.status() === 404 && r.url().includes('/api/admin/orders/99999'))
@@ -746,18 +938,23 @@ async function failureFlow(browser, cookies) {
   try {
     await page.goto('http://localhost:3000/admin/orders')
     const before = (await api(3000, cookies.admin, '/api/admin/orders/27802')).body?.status?.flexship_status
-    await check(S, 'changed page layout: "Flexship read failed at <time>: <reason>", last good data kept', async () => {
+    await check(S, 'changed page layout: one red line "Flexship couldn\'t be read at <time> — showing the last good data", reason kept, last good data kept', async () => {
       await rest('order_tracking?order_name=eq.%2327802', { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
       await flexMode('changed')
       await clickRefresh(page)
       await toast(page, /Refreshed/, 90_000)
       const b = tid(page, 'flexship-banner')
       await b.waitFor()
-      const text = (await b.textContent()) ?? ''
-      ok(/Flexship read failed at .+: .*(Reference|Status|column)/i.test(text), text)
+      const text = ((await b.textContent()) ?? '').trim()
+      ok(/^Flexship couldn.t be read at \d{1,2}(:\d\d)?(am|pm) — showing the last good data$/.test(text), text)
+      const reason = (await b.getAttribute('data-reason')) ?? ''
+      ok(/(Reference|Status|column)/i.test(reason), reason)
+      await tid(page, 'settings-menu').click()
+      ok(/failed \(/.test((await tid(page, 'flexship-last-read').textContent()) ?? ''), 'reason not in the ⚙ menu')
+      await page.keyboard.press('Escape')
       const after = (await api(3000, cookies.admin, '/api/admin/orders/27802')).body?.status?.flexship_status
       ok(after === before && after, `status ${before} → ${after}`)
-      return text.trim().slice(0, 140)
+      return `${text} [${reason.slice(0, 100)}]`
     })
     await check(S, 'captcha at sign-in: stops and says so', async () => {
       await flexMode('captcha')
@@ -765,7 +962,7 @@ async function failureFlow(browser, cookies) {
       await rest('order_tracking?order_name=eq.%2327802', { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
       await clickRefresh(page)
       await toast(page, /Refreshed/, 90_000)
-      await tid(page, 'flexship-banner').filter({ hasText: /captcha/i }).waitFor()
+      await page.locator('[data-testid="flexship-banner"][data-reason*="captcha" i]').waitFor()
     })
     await check(S, 'sign-in that silently bounces back to the sign-in page is caught; no cases opened or closed', async () => {
       await flexMode('bounce')
@@ -775,7 +972,7 @@ async function failureFlow(browser, cookies) {
       await rest('order_tracking?order_name=eq.%2327802', { method: 'PATCH', body: JSON.stringify({ flexship_read_at: '2026-12-01T00:00:00Z' }) })
       await clickRefresh(page)
       await toast(page, /Refreshed/, 90_000)
-      await tid(page, 'flexship-banner').filter({ hasText: /sign-in refused or not kept/i }).waitFor()
+      await page.locator('[data-testid="flexship-banner"][data-reason*="not kept"]').waitFor()
       const runs = await rest('order_tracker_runs?select=flexship_ok,flexship_error,summary&kind=eq.refresh&order=started_at.desc&limit=1')
       ok(runs[0]?.flexship_ok === false, `flexship_ok ${runs[0]?.flexship_ok}`)
       ok(/not kept/.test(runs[0]?.summary?.flexship?.error ?? '') && !runs[0]?.summary?.shopify?.error, JSON.stringify(runs[0]?.summary ?? {}).slice(0, 200))
@@ -875,7 +1072,7 @@ async function failureFlow(browser, cookies) {
       ok(o2?.picked_up_at && o2.last_scan_place === 'CHERAS', JSON.stringify(o2))
       const ev = await rest(`order_tracking_events?select=kind,place,raw_label&source=eq.courier&order_tracking_id=eq.${open.find((o) => o.order_name === '#27802').id}`)
       ok(ev.some((e) => e.raw_label === '到件扫描' && e.place === 'CHERAS') && !ev.some((e) => e.kind === 'out_for_delivery'), JSON.stringify(ev))
-      await tid(page, 'flexship-banner').filter({ hasText: /tracking page/i }).waitFor()
+      await page.locator('[data-testid="flexship-banner"][data-reason*="tracking page"]').waitFor()
       await flexShipped({}); await flexTracking({})
       return `${f.ordersRead}/${f.due} read, ${f.trackingFailed} tracking pages failed`
     })
@@ -962,9 +1159,14 @@ async function opsFlow(browser, cookies, vp) {
       await tid(page, 'needs-list').waitFor()
       ok((await rowsShown(page, vp.width < 500)) > 0, 'no orders')
     })
-    await check(S, 'no "Test Flexship connection" button (super admin only)', async () => { ok(!(await tid(page, 'flexship-test').count()), 'button shown') })
+    await check(S, '⚙ menu has Targets but no "Test Flexship connection" (super admin only)', async () => {
+      await tid(page, 'settings-menu').click()
+      await tid(page, 'open-targets').waitFor()
+      ok(!(await tid(page, 'flexship-test').count()), 'Test Flexship shown')
+      await page.keyboard.press('Escape')
+    })
     await check(S, 'Targets panel opens for ops', async () => {
-      await tid(page, 'open-targets').click()
+      await menuItem(page, 'open-targets')
       await page.locator('#t-labelHours').waitFor()
       await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click()
     })
@@ -1026,7 +1228,7 @@ async function messageSweepFlow(browser, cookies, vp) {
         await tid(page, 'team-line').waitFor()
         const head = (await tid(page, 'order-head').textContent()) ?? ''
         if (label === 'cancelled') {
-          ok(!(await tid(page, 'message-customer').count()), 'card shown for a cancelled order')
+          ok(!(await tid(page, 'message-customer').count()) && !(await tid(page, 'open-message-customer').count()), 'card shown for a cancelled order')
           ok(!(await tid(page, 'message-flexship').count()), 'Message Flexship shown for a cancelled order')
           ok(!(await page.getByText('Open in WhatsApp').count()), 'Open in WhatsApp shown')
           out.push(`=== cancelled (${head})\n(no message, card hidden)\n`)
@@ -1034,10 +1236,11 @@ async function messageSweepFlow(browser, cookies, vp) {
         }
         // Message Flexship: only while stuck at Flexship (never delivered / done / sent by hand).
         const fxWanted = ['placed_paid', 'in_flexship', 'refused', 'late (not shipped)'].includes(label)
-        const fxShown = (await tid(page, 'message-flexship').count()) > 0
+        const fxShown = (await tid(page, 'open-message-flexship').count()) > 0
         ok(fxShown === fxWanted, `Message Flexship ${fxShown ? 'shown' : 'hidden'} at ${label}`)
         let fxText = ''
         if (fxShown) {
+          await openCard(page, 'flexship')
           fxText = await tid(page, 'fx-text').inputValue()
           ok(fxText.startsWith("@Roy (Fulfilment Centre) @~R'z @~ateneykin98 hi, ") && fxText.includes('*#27990* (Shopify)') && fxText.endsWith('Thank you! 🙏'), JSON.stringify(fxText))
           // Name / Phone / Address only when not in Flexship at all.
@@ -1051,6 +1254,7 @@ async function messageSweepFlow(browser, cookies, vp) {
           if (label !== 'late (not shipped)') ok(want[0] === expectedChaseLine(placed, placed), `under 24 h the due time is placed + 24 h: ${want[0]}`)
           fxText += `\n[grey line] ${got}`
         }
+        await openCard(page, 'customer')
         const box = tid(page, 'msg-text')
         await box.waitFor()
         const en = await box.inputValue()
@@ -1091,7 +1295,7 @@ async function messageSweepFlow(browser, cookies, vp) {
     await check(S, 'no phone: Copy message only, no Open in WhatsApp', async () => {
       await rest(`order_tracking?order_name=eq.${encodeURIComponent(name)}`, { method: 'PATCH', body: JSON.stringify({ ...blank, phone: null }) })
       await page.goto('http://localhost:3000/admin/orders/27990')
-      await tid(page, 'msg-text').waitFor()
+      await openCard(page, 'customer')
       ok(!(await tid(page, 'msg-open-wa').count()), 'Open in WhatsApp shown with no phone')
       await tid(page, 'msg-copy').click()
       await toast(page, /Copied/)
@@ -1112,8 +1316,17 @@ async function notConnectedFlow(browser, cookies) {
   const w = watch(page, S)
   try {
     await page.goto('http://localhost:3001/admin/orders')
-    await check(S, 'page shows "Flexship not connected"', async () => {
-      await tid(page, 'flexship-banner').filter({ hasText: 'Flexship not connected' }).waitFor()
+    await check(S, 'no grey banner; "Flexship not connected" is in the ⚙ menu and the Test Flexship dialog', async () => {
+      await tid(page, 'updated-at').waitFor()
+      await tid(page, 'box-needs-count').filter({ hasText: /\d/ }).waitFor()
+      ok(!(await tid(page, 'flexship-banner').count()), 'banner shown')
+      await tid(page, 'settings-menu').click()
+      ok(/^Flexship not connected/.test(((await tid(page, 'flexship-not-connected').textContent()) ?? '').trim()), 'menu text')
+      await noOverflow(page)
+      await tid(page, 'flexship-test').click()
+      await tid(page, 'flexship-not-connected-test').waitFor()
+      await page.waitForFunction(() => !document.body.innerText.includes('Testing…'), null, { timeout: 60_000 })
+      await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).first().click()
     })
     await check(S, 'Refresh now still works (Shopify only)', async () => {
       await clickRefresh(page)

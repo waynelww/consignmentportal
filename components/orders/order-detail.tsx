@@ -1,14 +1,17 @@
 'use client'
 
-// /admin/orders/[orderName] — one order: summary line, timeline, cases with history, links.
-// Links open Shopify / Flexship / J&T pages to look at. "Message customer" and "Message Flexship"
-// fill in a WhatsApp message for a person to read, edit and send themselves (nothing is sent from
-// XCMS).
+// /admin/orders/[orderName] — one order, for the CS / office team: the status and one plain line,
+// a Paid → Packed → Shipped → Delivered progress line, the key facts and links, then "Message
+// customer" / "Message Flexship" (closed until tapped) and, with an open problem, "Mark as handled"
+// / "Seen". Everything else (customer line, timeline, problem history…) is under "Details".
+// Links open Shopify / Flexship / courier pages to look at. The messages are filled in for a person
+// to read, edit and send themselves (nothing is sent from XCMS). Labels say "problem" and
+// "status"; the code keeps "case" and "stage".
 
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { toast } from 'sonner'
-import { ArrowLeft, CheckCircle2, Copy, ExternalLink, Loader2, MessageCircle } from 'lucide-react'
+import { ArrowLeft, Check, ChevronDown, Copy, ExternalLink, Loader2, MessageCircle } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { fmtDay, fmtDayTime, fmtTime } from '@/lib/orders/time'
 import { customerMessage, waMeMessageLink, type MessageFacts, type MessageLang } from '@/lib/orders/customer-message'
@@ -77,7 +80,7 @@ const KIND_LABELS: Record<string, string> = {
 /** Same text as lib/orders/facts.ts COURIER_READ_MARKER (kept here: a client file). */
 const COURIER_READ_MARKER = 'Courier page read (no scans yet)'
 const SOURCE_LABELS: Record<string, string> = { shopify: 'Shopify', flexship: 'Flexship', courier: 'J&T' }
-const btn = 'inline-flex items-center justify-center gap-2 min-h-10 px-3 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50'
+const btn = 'inline-flex items-center justify-center gap-2 min-h-11! px-3 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50'
 const btnDark = `${btn} bg-[#0A0A0A] text-[#FFD700] hover:bg-black`
 const btnLight = `${btn} border border-gray-200 bg-white text-gray-700 hover:bg-gray-50`
 
@@ -92,7 +95,7 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 
 function ExtLink({ href, children, testId }: { href: string; children: React.ReactNode; testId: string }) {
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-sm font-medium text-blue-700 hover:underline min-h-10" data-testid={testId}>
+    <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-gray-500 hover:text-black hover:underline min-h-11!" data-testid={testId}>
       {children} <ExternalLink size={14} />
     </a>
   )
@@ -133,7 +136,7 @@ function MessageCustomer({ status }: { status: MessageFacts }) {
       type="button"
       onClick={() => setLang(l)}
       aria-pressed={lang === l}
-      className={cn('min-h-10 min-w-12 px-3 text-sm font-medium', lang === l ? 'bg-[#0A0A0A] text-[#FFD700]' : 'bg-white text-gray-700 hover:bg-gray-50')}
+      className={cn('min-h-11! min-w-12 px-3 text-sm font-medium', lang === l ? 'bg-[#0A0A0A] text-[#FFD700]' : 'bg-white text-gray-700 hover:bg-gray-50')}
       data-testid={`msg-lang-${l}`}
     >
       {label}
@@ -219,11 +222,71 @@ function MessageFlexship({ card }: { card: NonNullable<Detail['flexship']> }) {
   )
 }
 
+type StepKey = 'paid' | 'packed' | 'shipped' | 'delivered'
+const STEP_LABELS: Record<StepKey, string> = { paid: 'Paid', packed: 'Packed', shipped: 'Shipped', delivered: 'Delivered' }
+const PACKED_OR_LATER = ['label', 'picked_up', 'in_transit', 'out_for_delivery', 'delivered', 'check_in_due', 'done']
+const SHIPPED_OR_LATER = ['picked_up', 'in_transit', 'out_for_delivery', 'delivered', 'check_in_due', 'done']
+const DELIVERED_OR_LATER = ['delivered', 'check_in_due']
+
+/** The stored stages on four plain steps: each done (with its time when known), and the current one. */
+function progress(s: Status): { steps: { key: StepKey; done: boolean; at: string | null }[]; current: StepKey | null } {
+  const first = (...kinds: string[]) => s.timeline.find((e) => kinds.includes(e.kind))?.at ?? null
+  const packedAt = first('label') ?? s.sent_at
+  const shippedAt = first('picked_up') ?? s.sent_at
+  const steps: { key: StepKey; done: boolean; at: string | null }[] = [
+    { key: 'paid', done: !!s.paid_at, at: s.paid_at },
+    { key: 'packed', done: PACKED_OR_LATER.includes(s.stage) || !!packedAt, at: packedAt },
+    { key: 'shipped', done: SHIPPED_OR_LATER.includes(s.stage) || !!s.sent_at, at: shippedAt },
+    { key: 'delivered', done: DELIVERED_OR_LATER.includes(s.stage) || !!s.delivered_at, at: s.delivered_at },
+  ]
+  if (s.stage === 'cancelled' || s.stage === 'done') return { steps, current: null }
+  return { steps, current: steps.find((x) => !x.done)?.key ?? null }
+}
+
+function Progress({ s }: { s: Status }) {
+  const { steps, current } = progress(s)
+  const late = s.late[0]
+  return (
+    <ol className="grid grid-cols-4 gap-1" aria-label="Progress" data-testid="progress">
+      {steps.map((st, i) => {
+        const isNow = st.key === current
+        const red = isNow && !!late
+        return (
+          <li key={st.key} className="min-w-0" data-testid={`step-${st.key}`} data-state={st.done ? 'done' : isNow ? (red ? 'late' : 'current') : 'todo'}>
+            <div className="flex items-center">
+              <span className={cn('flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 text-[11px] font-bold',
+                st.done ? 'border-[#0A0A0A] bg-[#0A0A0A] text-[#FFD700]' : red ? 'border-red-600 bg-red-50 text-red-700' : isNow ? 'border-[#FFD700] bg-[#FFD700] text-[#0A0A0A]' : 'border-gray-200 bg-white text-gray-400')}>
+                {st.done ? <Check size={14} strokeWidth={3} /> : i + 1}
+              </span>
+              {i < steps.length - 1 && <span className={cn('h-0.5 flex-1', steps[i + 1].done ? 'bg-[#0A0A0A]' : 'bg-gray-200')} />}
+            </div>
+            <div className={cn('mt-1 text-xs font-semibold', red ? 'text-red-700' : st.done || isNow ? 'text-[#0A0A0A]' : 'text-gray-400')}>{STEP_LABELS[st.key]}</div>
+            {st.done && st.at && <div className="text-[11px] leading-tight text-gray-500">{fmtDayTime(st.at)}</div>}
+            {red && <div className="text-[11px] leading-tight text-red-700" data-testid="step-due">due {fmtDayTime(late.due_at)}</div>}
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+/** A closed-by-default card toggle (Message customer / Message Flexship). */
+function Toggle({ open, onClick, testId, children }: { open: boolean; onClick: () => void; testId: string; children: React.ReactNode }) {
+  return (
+    <button type="button" aria-expanded={open} onClick={onClick} className={cn(open ? btnDark : btnLight)} data-testid={testId}>
+      <MessageCircle size={16} /> {children}
+    </button>
+  )
+}
+
+const CASE_STATUS: Record<string, string> = { open: 'Open', acknowledged: 'Seen', resolved: 'Handled', auto_resolved: 'Closed automatically' }
+
 export function OrderDetail({ orderName }: { orderName: string }) {
   const [data, setData] = useState<Detail | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [dialog, setDialog] = useState<null | { action: 'acknowledge' | 'resolve' | 'note'; id: string; caseNo: string }>(null)
-  const [checking, setChecking] = useState(false)
+  const [msg, setMsg] = useState<null | 'customer' | 'flexship'>(null)
+  const [details, setDetails] = useState(false)
 
   const load = useCallback(async () => {
     const res = await fetch(`/api/admin/orders/${encodeURIComponent(orderName)}`, { cache: 'no-store' })
@@ -234,19 +297,10 @@ export function OrderDetail({ orderName }: { orderName: string }) {
 
   useEffect(() => { load() }, [load])
 
-  async function checkIn() {
-    setChecking(true)
-    const res = await fetch(`/api/admin/orders/${encodeURIComponent(orderName)}/check-in`, { method: 'POST' })
-    const body = await res.json().catch(() => ({}))
-    setChecking(false)
-    if (!res.ok) toast.error(body.error ?? 'Could not save')
-    else { toast.success('Check-in marked done'); load() }
-  }
-
   if (error) {
     return (
       <div className="space-y-3 max-w-3xl">
-        <Link href="/admin/orders" className="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-black min-h-10" data-testid="back-to-orders"><ArrowLeft size={16} /> Orders</Link>
+        <Link href="/admin/orders" className="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-black min-h-11!" data-testid="back-to-orders"><ArrowLeft size={16} /> Orders</Link>
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800" data-testid="order-error">{error}</div>
       </div>
     )
@@ -256,25 +310,22 @@ export function OrderDetail({ orderName }: { orderName: string }) {
   const s = data.status
   const open = data.cases.filter((c) => c.status === 'open' || c.status === 'acknowledged')
   const closed = data.cases.filter((c) => c.status === 'resolved' || c.status === 'auto_resolved')
+  const canMessage = s.stage !== 'cancelled'
 
   const caseCard = (c: CaseItem) => (
-    <li key={c.id} className="bg-white rounded-xl shadow-sm p-3 sm:p-4" data-testid="case-card">
+    <li key={c.id} className="rounded-lg border border-gray-200 p-3" data-testid="case-card">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold text-[#0A0A0A]">{c.type_label}</span>
             <span className="text-xs text-gray-400">{c.case_no}</span>
             <span className={cn('text-xs px-1.5 py-0.5 rounded', c.status === 'open' ? 'bg-yellow-100 text-yellow-900' : c.status === 'acknowledged' ? 'bg-gray-100 text-gray-700' : 'bg-green-50 text-green-700')} data-testid="case-status">
-              {c.status === 'auto_resolved' ? 'Auto-resolved' : c.status[0].toUpperCase() + c.status.slice(1)}
+              {CASE_STATUS[c.status] ?? c.status}
             </span>
           </div>
           <p className="text-sm text-gray-600 mt-1 break-words">{c.summary}</p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          {c.status === 'open' && <button type="button" className={btnLight} onClick={() => setDialog({ action: 'acknowledge', id: c.id, caseNo: c.case_no })} data-testid="detail-ack">Acknowledge</button>}
-          {(c.status === 'open' || c.status === 'acknowledged') && <button type="button" className={btnDark} onClick={() => setDialog({ action: 'resolve', id: c.id, caseNo: c.case_no })} data-testid="detail-resolve">Resolve</button>}
-          <button type="button" className={btnLight} onClick={() => setDialog({ action: 'note', id: c.id, caseNo: c.case_no })} data-testid="detail-note">Add note</button>
-        </div>
+        <button type="button" className={btnLight} onClick={() => setDialog({ action: 'note', id: c.id, caseNo: c.case_no })} data-testid="detail-note">Add note</button>
       </div>
       <ol className="mt-2 border-t border-gray-50 pt-2 space-y-1" data-testid="case-history">
         {c.history.map((h, i) => (
@@ -287,82 +338,141 @@ export function OrderDetail({ orderName }: { orderName: string }) {
   )
 
   return (
-    <div className="space-y-5 max-w-3xl">
-      <Link href="/admin/orders" className="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-black min-h-10" data-testid="back-to-orders"><ArrowLeft size={16} /> Orders</Link>
+    <div className="space-y-4 max-w-3xl">
+      <Link href="/admin/orders" className="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-black min-h-11!" data-testid="back-to-orders"><ArrowLeft size={16} /> Orders</Link>
 
+      {/* Top card: order no, status, one plain line, progress */}
       <div className="bg-white rounded-xl shadow-sm p-4 space-y-3">
         <div className="flex flex-wrap items-center gap-2" data-testid="order-head">
-          <h1 className="text-2xl font-bold text-[#0A0A0A]">{s.order_name}</h1>
+          <h1 className="text-3xl font-bold text-[#0A0A0A]">{s.order_name}</h1>
           <StagePill stage={s.stage} label={s.stage_label} />
           {s.is_test && <span className="text-xs text-gray-400">(Shopify test order)</span>}
           {s.sent_by_hand && <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800" data-testid="sent-by-hand">{s.hand_label ?? 'Sent by hand (Office)'}</span>}
         </div>
         <p className="text-sm text-gray-800" data-testid="team-line">{s.team_line}</p>
-        <div className="rounded-lg bg-gray-50 px-3 py-2">
-          <div className="text-[11px] uppercase tracking-wide text-gray-400">What the customer would be told</div>
-          <p className="text-sm text-gray-700" data-testid="customer-line">{s.customer_line}</p>
-        </div>
-        {s.late.length > 0 && (
-          <ul className="space-y-1" data-testid="late-list">
-            {s.late.map((l) => <li key={l.what} className="text-sm text-red-700"><strong>{l.what}</strong> was due {fmtDayTime(l.due_at)}: {l.late_text} late</li>)}
-          </ul>
-        )}
-        <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2">
-          <Fact label="Paid">{s.paid_at ? fmtDayTime(s.paid_at) : '–'}</Fact>
-          <Fact label="Ship to">{s.customer.ship_state ?? '–'}{s.region === 'east' ? ' (East)' : ''}</Fact>
-          <Fact label="Flexship status">{s.sent_by_hand ? `Not shipped by Flexship${s.flexship_status ? ` (${s.flexship_status})` : ''}` : s.flexship_status ?? '–'}</Fact>
-          <Fact label="Tracking no">{s.tracking_no ? `${s.tracking_no}${s.courier ? ` · ${s.courier}` : ''}` : '–'}</Fact>
-          <Fact label="Expected ship">{s.expected_ship_batch ? `${fmtDay(s.expected_ship_batch)}, ${fmtTime(s.expected_ship_batch)}` : '–'}</Fact>
-          <Fact label="Expected delivery">{s.expected_delivery_day ? `by ${fmtDay(s.expected_delivery_day)}` : '–'}</Fact>
-          <Fact label="Address change">{s.can_change_address ? 'Still possible' : 'Too late'}</Fact>
-          <Fact label="Customer">{s.customer.name ?? '–'}</Fact>
-          <Fact label="Contact">{[s.customer.phone ? `+${s.customer.phone}` : null, s.customer.email].filter(Boolean).join(' · ') || '–'}</Fact>
-        </dl>
-        <div className="flex flex-wrap gap-x-4 gap-y-1">
-          {data.shopify_link && <ExtLink href={data.shopify_link} testId="link-shopify">Shopify order</ExtLink>}
-          {s.flexship_link && <ExtLink href={s.flexship_link} testId="link-flexship">Flexship parcel</ExtLink>}
-          {s.tracking_link && <ExtLink href={s.tracking_link} testId="link-jt">J&T tracking</ExtLink>}
-        </div>
-        {/* Remount (drop edits) when the facts behind the message change, e.g. after a reload. */}
-        <MessageCustomer key={`${customerMessage(s, 'en')}|${customerMessage(s, 'bm')}`} status={s} />
-        {data.flexship && <MessageFlexship key={flexshipOrderMessage(data.flexship.item)} card={data.flexship} />}
-        {(s.stage === 'delivered' || s.stage === 'check_in_due') && !data.checked_in_at && (
-          <button type="button" onClick={checkIn} disabled={checking} className={btnDark} data-testid="check-in-done">
-            {checking ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle2 size={16} />} Check-in done
-          </button>
-        )}
-        {data.checked_in_at && <p className="text-sm text-green-700">Checked in {fmtDayTime(data.checked_in_at)}</p>}
+        {s.stage !== 'cancelled' && <Progress s={s} />}
       </div>
 
-      <section aria-label="Timeline">
-        <h2 className="text-lg font-bold text-[#0A0A0A] mb-2">Timeline</h2>
-        <ol className="bg-white rounded-xl shadow-sm p-4 space-y-2" data-testid="timeline">
-          {s.timeline.length === 0 && <li className="text-sm text-gray-500">No events yet.</li>}
-          {s.timeline.map((e, i) => (
-            <li key={i} className="flex gap-3 text-sm">
-              <span className="text-gray-400 whitespace-nowrap w-28 shrink-0">{fmtDayTime(e.at)}</span>
-              <span className="min-w-0 break-words">
-                {e.source === 'courier' && e.raw_label === COURIER_READ_MARKER ? (
-                  // Not a scan: the courier page was read and had none yet.
-                  <span className="text-gray-500" data-testid="courier-read-marker">{e.raw_label} · {s.courier === 'GDEX' ? 'GDEX' : 'J&T'}</span>
-                ) : (<>
-                <span className={cn('font-medium', e.kind === 'problem' || e.kind === 'refused' || e.kind === 'insufficient_stock' ? 'text-red-700' : 'text-gray-900')}>{KIND_LABELS[e.kind] ?? e.kind}</span>
-                <span className="text-gray-500"> · {e.source === 'courier' && s.courier === 'GDEX' ? 'GDEX' : SOURCE_LABELS[e.source] ?? e.source}{e.place ? ` · ${e.place}` : ''}{e.raw_label && e.source !== 'courier' ? ` · ${e.raw_label}` : ''}</span>
-                </>)}
+      {/* Key facts */}
+      <div className="bg-white rounded-xl shadow-sm p-4 space-y-2">
+        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-3" data-testid="key-facts">
+          <Fact label="Customer">{s.customer.name ?? '–'}</Fact>
+          <Fact label="Contact">
+            {s.customer.phone || s.customer.email ? (
+              <span className="flex flex-col">
+                {s.customer.phone && <a href={`tel:+${s.customer.phone}`} className="inline-flex items-center min-h-11! sm:min-h-0 text-[#0A0A0A] underline-offset-2 hover:underline" data-testid="contact-phone">+{s.customer.phone}</a>}
+                {s.customer.email && <a href={`mailto:${s.customer.email}`} className="inline-flex items-center min-h-11! sm:min-h-0 break-all text-[#0A0A0A] underline-offset-2 hover:underline" data-testid="contact-email">{s.customer.email}</a>}
               </span>
-            </li>
-          ))}
-        </ol>
-      </section>
+            ) : '–'}
+          </Fact>
+          <Fact label="Tracking no">
+            {s.tracking_no ? (
+              <span>
+                {s.tracking_link
+                  ? <a href={s.tracking_link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 min-h-11! sm:min-h-0 font-medium text-blue-700 hover:underline" data-testid="link-jt">{s.tracking_no}<ExternalLink size={12} /></a>
+                  : <span data-testid="tracking-no">{s.tracking_no}</span>}
+                {s.courier ? ` · ${s.courier}` : ''}
+              </span>
+            ) : '–'}
+          </Fact>
+          <Fact label="Expected delivery">{s.expected_delivery_day ? `by ${fmtDay(s.expected_delivery_day)}` : '–'}</Fact>
+        </dl>
+        {(data.shopify_link || s.flexship_link) && (
+          <div className="flex flex-wrap gap-x-4 border-t border-gray-50 pt-1">
+            {data.shopify_link && <ExtLink href={data.shopify_link} testId="link-shopify">Shopify order</ExtLink>}
+            {s.flexship_link && <ExtLink href={s.flexship_link} testId="link-flexship">Flexship parcel</ExtLink>}
+          </div>
+        )}
+      </div>
 
-      <section aria-label="Cases" className="space-y-2">
-        <h2 className="text-lg font-bold text-[#0A0A0A]">Open cases <span className="text-gray-400 font-normal">({open.length})</span></h2>
-        {open.length === 0 ? <p className="text-sm text-gray-500">None.</p> : <ul className="space-y-2" data-testid="open-cases">{open.map(caseCard)}</ul>}
-        {closed.length > 0 && (
-          <>
-            <h2 className="text-lg font-bold text-[#0A0A0A] pt-2">Closed cases <span className="text-gray-400 font-normal">({closed.length})</span></h2>
-            <ul className="space-y-2" data-testid="closed-cases">{closed.map(caseCard)}</ul>
-          </>
+      {/* Actions */}
+      {(canMessage || open.length > 0) && (
+        <div className="space-y-3" data-testid="actions">
+          <div className="flex flex-wrap gap-2">
+            {canMessage && <Toggle open={msg === 'customer'} onClick={() => setMsg(msg === 'customer' ? null : 'customer')} testId="open-message-customer">Message customer</Toggle>}
+            {data.flexship && <Toggle open={msg === 'flexship'} onClick={() => setMsg(msg === 'flexship' ? null : 'flexship')} testId="open-message-flexship">Message Flexship</Toggle>}
+          </div>
+          {/* Remount (drop edits) when the facts behind the message change, e.g. after a reload. */}
+          {msg === 'customer' && canMessage && <div className="bg-white rounded-xl shadow-sm"><MessageCustomer key={`${customerMessage(s, 'en')}|${customerMessage(s, 'bm')}`} status={s} /></div>}
+          {msg === 'flexship' && data.flexship && <div className="bg-white rounded-xl shadow-sm"><MessageFlexship key={flexshipOrderMessage(data.flexship.item)} card={data.flexship} /></div>}
+          {open.length > 0 && (
+            <ul className="space-y-2" data-testid="open-problems">
+              {open.map((c) => (
+                <li key={c.id} className="rounded-xl border border-red-100 bg-red-50/60 p-3" data-testid="open-problem">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-[#0A0A0A]">{c.type_label}</span>
+                    {c.status === 'acknowledged' && <span className="text-xs px-1.5 py-0.5 rounded bg-gray-100 text-gray-700">Seen</span>}
+                  </div>
+                  <p className="text-sm text-gray-700 mt-0.5 break-words">{c.summary.split(' · Stuck at: ')[0]}</p>
+                  <div className="flex flex-wrap items-center gap-2 mt-2">
+                    <button type="button" className={btnDark} onClick={() => setDialog({ action: 'resolve', id: c.id, caseNo: c.case_no })} data-testid="detail-resolve">Mark as handled</button>
+                    {c.status === 'open' && <button type="button" className={cn(btn, 'text-gray-600 hover:text-black px-2')} onClick={() => setDialog({ action: 'acknowledge', id: c.id, caseNo: c.case_no })} data-testid="detail-ack">Seen</button>}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {/* Details: closed by default */}
+      <section aria-label="Details" className="bg-white rounded-xl shadow-sm">
+        <button type="button" aria-expanded={details} onClick={() => setDetails((v) => !v)} className="flex w-full items-center justify-between min-h-11! px-4 py-3 text-left font-semibold text-[#0A0A0A]" data-testid="details-toggle">
+          Details
+          <ChevronDown size={18} className={cn('text-gray-400 transition-transform', details && 'rotate-180')} />
+        </button>
+        {details && (
+          <div className="space-y-4 border-t border-gray-100 px-4 pb-4 pt-3" data-testid="details">
+            <div className="rounded-lg bg-gray-50 px-3 py-2">
+              <div className="text-[11px] uppercase tracking-wide text-gray-400">What the customer would be told</div>
+              <p className="text-sm text-gray-700" data-testid="customer-line">{s.customer_line}</p>
+            </div>
+            {s.late.length > 0 && (
+              <ul className="space-y-1" data-testid="late-list">
+                {s.late.map((l) => <li key={l.what} className="text-sm text-red-700"><strong>{l.what}</strong> was due {fmtDayTime(l.due_at)}: {l.late_text} late</li>)}
+              </ul>
+            )}
+            <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2">
+              <Fact label="Paid">{s.paid_at ? fmtDayTime(s.paid_at) : '–'}</Fact>
+              <Fact label="Ship to">{s.customer.ship_state ?? '–'}{s.region === 'east' ? ' (East)' : ''}</Fact>
+              <Fact label="Flexship status">{s.sent_by_hand ? `Not shipped by Flexship${s.flexship_status ? ` (${s.flexship_status})` : ''}` : s.flexship_status ?? '–'}</Fact>
+              <Fact label="Expected ship">{s.expected_ship_batch ? `${fmtDay(s.expected_ship_batch)}, ${fmtTime(s.expected_ship_batch)}` : '–'}</Fact>
+              <Fact label="Address change">{s.can_change_address ? 'Still possible' : 'Too late'}</Fact>
+              {data.checked_in_at && <Fact label="Checked in">{fmtDayTime(data.checked_in_at)}</Fact>}
+            </dl>
+
+            <div>
+              <h2 className="text-sm font-semibold text-gray-700 mb-1">Timeline</h2>
+              <ol className="space-y-2" data-testid="timeline">
+                {s.timeline.length === 0 && <li className="text-sm text-gray-500">No events yet.</li>}
+                {s.timeline.map((e, i) => (
+                  <li key={i} className="flex gap-3 text-sm">
+                    <span className="text-gray-400 whitespace-nowrap w-28 shrink-0">{fmtDayTime(e.at)}</span>
+                    <span className="min-w-0 break-words">
+                      {e.source === 'courier' && e.raw_label === COURIER_READ_MARKER ? (
+                        // Not a scan: the courier page was read and had none yet.
+                        <span className="text-gray-500" data-testid="courier-read-marker">{e.raw_label} · {s.courier === 'GDEX' ? 'GDEX' : 'J&T'}</span>
+                      ) : (<>
+                      <span className={cn('font-medium', e.kind === 'problem' || e.kind === 'refused' || e.kind === 'insufficient_stock' ? 'text-red-700' : 'text-gray-900')}>{KIND_LABELS[e.kind] ?? e.kind}</span>
+                      <span className="text-gray-500"> · {e.source === 'courier' && s.courier === 'GDEX' ? 'GDEX' : SOURCE_LABELS[e.source] ?? e.source}{e.place ? ` · ${e.place}` : ''}{e.raw_label && e.source !== 'courier' ? ` · ${e.raw_label}` : ''}</span>
+                      </>)}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+
+            <div className="space-y-2">
+              <h2 className="text-sm font-semibold text-gray-700">Open problems <span className="text-gray-400 font-normal">({open.length})</span></h2>
+              {open.length === 0 ? <p className="text-sm text-gray-500">None.</p> : <ul className="space-y-2" data-testid="open-cases">{open.map(caseCard)}</ul>}
+              {closed.length > 0 && (
+                <>
+                  <h2 className="text-sm font-semibold text-gray-700 pt-1">Closed problems <span className="text-gray-400 font-normal">({closed.length})</span></h2>
+                  <ul className="space-y-2" data-testid="closed-cases">{closed.map(caseCard)}</ul>
+                </>
+              )}
+            </div>
+          </div>
         )}
       </section>
 
