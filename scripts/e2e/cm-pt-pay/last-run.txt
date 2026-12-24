@@ -1,4 +1,4 @@
-CM PT pay E2E — 2026-12-24T10:11:26.224Z — 163/163 passed, 154 clicks
+CM PT pay E2E — 2026-12-24T11:04:17.987Z — 165/165 passed, 154 clicks
 PASS | access | signed-out: /api/admin/cm/pt-pay/roster is 401
 PASS | access | event PT: /api/admin/cm/pt-pay/roster is 401
 PASS | access | store owner: /api/admin/cm/pt-pay/roster is 403
@@ -160,6 +160,8 @@ PASS | phone 390 | history: no full account number or IC outside the payout list
 PASS | cron | cron without auth is 401
 PASS | cron | cron makes a DRAFT (never approves) and one admin notification with dates and total
 PASS | cron | cron skips an approved week (nothing changes, no new notification)
+PASS | shopify-60-days | a week over 60 days old is refused with read_orders only (no orders read, nothing saved)
+PASS | shopify-60-days | the same week calculates once the token has read_all_orders
 PASS | logs | app logs hold no account number, IC, phone or token | 2 PT pay log lines
 PASS | shopify | no call to Shopify wrote anything (no mutation), every call had the token
 

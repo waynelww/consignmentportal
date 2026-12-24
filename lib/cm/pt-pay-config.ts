@@ -57,6 +57,13 @@ export const SOURCE_LABEL: Record<PtSalesSource, string> = { shopify: 'Shopify P
 /** Roster suggestions from till sign-ins: at least this many minutes inside the shift's hours. */
 export const SUGGEST_MIN_MINUTES = 30
 
+/**
+ * Shopify's read_orders scope only returns orders from the last 60 days; older ones need
+ * read_all_orders. A Shopify day older than this (with a day's margin) is refused rather than
+ * silently paid as if it had no sales.
+ */
+export const SHOPIFY_ORDERS_WINDOW_DAYS = 60
+
 export const SHIFT_LABEL: Record<PtShift, string> = { morning: 'Morning', evening: 'Evening' }
 
 const fmtHour = (h: number) => {

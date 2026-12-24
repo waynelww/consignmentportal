@@ -95,6 +95,16 @@ export async function profileNames(db: SupabaseClient, ids: (string | null | und
 
 const PAGE = 1000
 
+/**
+ * PT pay's clock. CM_PT_TEST_NOW (an ISO time) is for tests only, like the other CM_PT_*
+ * overrides: it pins "now" for the 60-day Shopify window and the "day has ended" check.
+ */
+export function ptNow(): Date {
+  const t = process.env.CM_PT_TEST_NOW
+  const d = t ? new Date(t) : new Date()
+  return Number.isFinite(d.getTime()) ? d : new Date()
+}
+
 /** XCMS till sales (cm_sales) for the week's till days: not test, not voided → hourly. */
 export async function loadTillHourly(db: SupabaseClient, weekStart: string): Promise<HourlySale[]> {
   const end = addDays(weekStart, 6)
@@ -131,13 +141,13 @@ export async function loadTillSignIns(db: SupabaseClient, weekStart: string, now
 }
 
 /** "Suggested from till" for the roster page: never saved, never approved by itself. */
-export async function rosterSuggestions(db: SupabaseClient, weekStart: string, testStaffIds: Set<string>): Promise<Suggestion[]> {
-  const signins = (await loadTillSignIns(db, weekStart)).filter((s) => !testStaffIds.has(s.staff_id))
+export async function rosterSuggestions(db: SupabaseClient, weekStart: string, testStaffIds: Set<string>, now = ptNow()): Promise<Suggestion[]> {
+  const signins = (await loadTillSignIns(db, weekStart, now)).filter((s) => !testStaffIds.has(s.staff_id))
   return suggestRoster(weekStart, signins)
 }
 
 export type SalesSources = {
-  shopify: (weekStart: string) => Promise<ShopifyFetch>
+  shopify: (weekStart: string, now: Date) => Promise<ShopifyFetch>
   till: (db: SupabaseClient, weekStart: string) => Promise<HourlySale[]>
 }
 const DEFAULT_SOURCES: SalesSources = { shopify: fetchShopifySales, till: loadTillHourly }
@@ -147,14 +157,14 @@ const DEFAULT_SOURCES: SalesSources = { shopify: fetchShopifySales, till: loadTi
  * before CM_TILL_START, XCMS's till (cm_sales) from it. Builds the lines and saves them in one
  * transaction (cm_pay_save_week refuses an approved week).
  */
-export async function calculateWeek(db: SupabaseClient, weekStart: string, actor: string | null, kind: 'calculated' | 'cron_draft', sources: SalesSources = DEFAULT_SOURCES): Promise<{ week: PayWeekRow; result: WeekResult }> {
+export async function calculateWeek(db: SupabaseClient, weekStart: string, actor: string | null, kind: 'calculated' | 'cron_draft', sources: SalesSources = DEFAULT_SOURCES, now: Date = ptNow()): Promise<{ week: PayWeekRow; result: WeekResult }> {
   if (!isThursday(weekStart)) throw Object.assign(new Error('A pay week starts on a Thursday.'), { status: 400 })
   const existing = await loadWeek(db, weekStart)
   if (existing?.status === 'approved') throw Object.assign(new Error('This pay week is approved and locked. Reopen it (with a reason) to change it.'), { status: 409 })
-  const [shopify, till, roster, staff] = await Promise.all([sources.shopify(weekStart), sources.till(db, weekStart), loadRoster(db, weekStart), loadStaff(db)])
+  const [shopify, till, roster, staff] = await Promise.all([sources.shopify(weekStart, now), sources.till(db, weekStart), loadRoster(db, weekStart), loadStaff(db)])
   const hasShopifyDay = weekStart < CM_TILL_START
   if ('error' in shopify && hasShopifyDay) throw new PtSalesError(shopify.error)
-  const merged = mergeSources({ weekStart, shopify, till })
+  const merged = mergeSources({ weekStart, shopify, till, now })
   const result = computeWeek({ weekStart, hourly: merged.hourly, roster, staff, sourceFlags: merged.flags })
   const fetchedAt = new Date().toISOString()
   const totals: WeekTotals = {

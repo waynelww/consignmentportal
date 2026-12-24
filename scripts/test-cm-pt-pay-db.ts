@@ -41,6 +41,8 @@ async function main() {
   process.env.GOOGLE_SHEETS_API_BASE = g.url
   process.env.GOOGLE_OAUTH_TOKEN_URL = `${g.url}/token`
   process.env.CM_PT_SHEET_ID = SHEET_ID
+  // Pin PT pay's clock after every test week has ended (the "day has ended" check).
+  process.env.CM_PT_TEST_NOW = '2027-01-14T16:00:00Z'
 
   // Import after env so the modules see it.
   const P = await import('../lib/cm/pt-pay-db')
@@ -335,6 +337,10 @@ async function main() {
     const f = (week.totals.flags ?? []).map((x) => [x.kind, (x as { business_day?: string }).business_day, (x as { sales?: number }).sales ?? null])
     assert.deepEqual(f.map((x) => x[0]).sort(), ['shopify_after_till', 'till_no_sales', 'till_no_sales'])
     assert.deepEqual(f.find((x) => x[0] === 'shopify_after_till'), ['shopify_after_till', '2026-12-28', 80])
+    // Calculated mid-week (Tue 29 Dec 13:00 MYT): 29 and 30 have not ended, so no "no till sales" for them.
+    const mid = await P.calculateWeek(db, SPAN, ADMIN, 'calculated', fakeShopify, new Date('2026-12-29T05:00:00Z'))
+    assert.deepEqual((mid.week.totals.flags ?? []).map((x) => x.kind), ['shopify_after_till'])
+    await P.calculateWeek(db, SPAN, ADMIN, 'calculated', fakeShopify) // back to the pinned clock
   })
 
   await step('roster suggestions from till sign-ins (not test); nothing saved', async () => {

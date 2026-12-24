@@ -2842,12 +2842,19 @@ deploying the code** (the CM staff API selects the new bank columns).
   `read_reports`. The live custom app (297919840257) has **no** `read_reports`, so ShopifyQL
   fails there by design. Any other Shopify error stops the calculation with the exact error
   (nothing saved).
+  **60-day limit:** `read_orders` only sees the last 60 days of orders. A week that starts over
+  59 days ago (e.g. a reopened December week recalculated in March) is **refused** with a clear
+  message unless the token also has `read_all_orders` (checked via the app's access scopes),
+  instead of being paid as if it had no sales. Approved weeks keep their saved sales and are
+  not affected; only a recalculation is.
 - **Days from the cutover: XCMS's own till**, `cm_sales` with `is_test = false` and
   `voided_at IS NULL`, on its `business_day`, by the MYT hour of `created_at`. `created_at` is
   stamped by the server when the sale reaches it, so an offline sale counts in the hour it synced.
   Shopify is still read for these days, only to flag sales rung on Shopify after the switch;
   if Shopify can't be read, a till-only week still calculates, with a flag.
-- Extra flags: **"No XCMS till sales at all on this day"** (a till day with nothing) and
+- Extra flags: **"No XCMS till sales at all on this day"** (a till day that has ended, MYT
+  midnight passed, with nothing; days still running or to come are not flagged, so a mid-week
+  calculation stays clean) and
   **"Shopify POS sales at Central Market (Kiosk) after the till switch"** (not counted; someone
   may still be ringing sales on Shopify).
 - Every hour is cached on the week with its source (`cm_pay_weeks.hourly_sales` items
@@ -2879,7 +2886,7 @@ R `=SUM(J…)`. O–R must be empty there (or already hold this week's summary, 
 in place), else the next empty rows are used. Everything is read back and compared before the
 page says "Written to sheet at <time>"; any mismatch or error is shown exactly and nothing is
 stamped. Env overrides for tests only: `CM_PT_SHEET_ID`, `GOOGLE_SHEETS_API_BASE`,
-`GOOGLE_OAUTH_TOKEN_URL`.
+`GOOGLE_OAUTH_TOKEN_URL`, `CM_PT_TEST_NOW` (pins PT pay's clock; never set it on Vercel).
 
 **Tests.** Unit `npx tsx scripts/test-cm-pt-pay.ts`; DB (local stack only)
 `scripts/mobile/with-local-env.sh npx tsx scripts/test-cm-pt-pay-db.ts`; E2E

@@ -8,9 +8,9 @@
 // Days from CM_TILL_START on use XCMS's till instead (pt-pay-sources.ts / pt-pay-db.ts);
 // Shopify is then only read to flag sales still rung on Shopify.
 
-import { PT_POS_LOCATION, PT_TZ_OFFSET_HOURS } from './pt-pay-config'
+import { PT_POS_LOCATION, PT_TZ_OFFSET_HOURS, SHOPIFY_ORDERS_WINDOW_DAYS } from './pt-pay-config'
 import { addDays, parseHour, type HourlySale } from './pt-pay'
-import { ordersToHourly, type ShopifyFetch, type ShopifyOrderNode } from './pt-pay-sources'
+import { ordersOutOfWindow, ordersToHourly, type ShopifyFetch, type ShopifyOrderNode } from './pt-pay-sources'
 
 // shopifyqlQuery is not in 2024-10 (lib/shopify/gang-perk.ts); it is in 2025-10.
 export const PT_SHOPIFY_API_VERSION = '2025-10'
@@ -102,6 +102,8 @@ export async function fetchPtHourlySalesQl(weekStart: string): Promise<{ hourly:
   return { hourly: parseShopifyHourly(data.shopifyqlQuery).map((r) => ({ ...r, src: 'shopify' as const })), query }
 }
 
+const SCOPES_GQL = `query PtScopes { currentAppInstallation { accessScopes { handle } } }`
+
 export const ORDERS_GQL = `query PtPosOrders($q: String!, $after: String) {
   orders(first: 250, after: $after, query: $q, sortKey: PROCESSED_AT) {
     pageInfo { hasNextPage endCursor }
@@ -147,7 +149,21 @@ export async function fetchPtOrdersHourly(weekStart: string): Promise<{ hourly: 
  * orders. Never throws: returns { error } so the caller decides (a Shopify day needs it; a
  * till-only week just flags that the check could not run).
  */
-export async function fetchShopifySales(weekStart: string): Promise<ShopifyFetch> {
+export async function fetchShopifySales(weekStart: string, now: Date = new Date()): Promise<ShopifyFetch> {
+  // read_orders only sees the last 60 days: an older week would come back empty, not wrong-
+  // looking. Refuse it unless the token has read_all_orders.
+  if (ordersOutOfWindow(weekStart, now)) {
+    let scopes: string[]
+    try {
+      const d = await shopifyGql<{ currentAppInstallation?: { accessScopes?: { handle: string }[] } }>(SCOPES_GQL, {})
+      scopes = (d.currentAppInstallation?.accessScopes ?? []).map((s) => s.handle)
+    } catch (e) {
+      return { error: `Could not check the Shopify token's scopes for a week over ${SHOPIFY_ORDERS_WINDOW_DAYS} days old (${(e as Error).message.slice(0, 160)}).` }
+    }
+    if (!scopes.includes('read_all_orders')) {
+      return { error: `This week starts over ${SHOPIFY_ORDERS_WINDOW_DAYS} days ago. The Shopify token (read_orders) only sees the last ${SHOPIFY_ORDERS_WINDOW_DAYS} days of orders, so it would pay this week as if it had no sales. Add the read_all_orders scope to the Shopify app to recalculate it.` }
+    }
+  }
   try {
     const r = await fetchPtOrdersHourly(weekStart)
     return { hourly: r.hourly, method: 'orders', detail: r.detail }

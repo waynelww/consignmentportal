@@ -6,7 +6,7 @@
 // bucketByMytHour() in pt-pay.ts turns them back into MYT day + hour.
 
 import {
-  PT_SHIFTS, PT_TZ_OFFSET_HOURS, SOURCE_LABEL, SUGGEST_MIN_MINUTES, salesSourceFor,
+  PT_SHIFTS, PT_TZ_OFFSET_HOURS, SHOPIFY_ORDERS_WINDOW_DAYS, SOURCE_LABEL, SUGGEST_MIN_MINUTES, salesSourceFor,
   type PtSalesSource, type PtShift,
 } from './pt-pay-config'
 import { dayKind, mytDay, parseHour, weekDays, type HourlySale, type PayFlag } from './pt-pay'
@@ -76,6 +76,14 @@ export function ordersToHourly(orders: ShopifyOrderNode[], location: string): Or
   return { hourly: sumByHour(rows, 'shopify'), counted: rows.length, cancelled, test, other_location: other }
 }
 
+/**
+ * True when the week's first day starts before what read_orders can still see (the last
+ * SHOPIFY_ORDERS_WINDOW_DAYS days, less one day of margin). Such a week needs read_all_orders.
+ */
+export function ordersOutOfWindow(weekStart: string, now: Date): boolean {
+  return Date.parse(utcHourOf(weekStart, 0)) < now.getTime() - (SHOPIFY_ORDERS_WINDOW_DAYS - 1) * 86_400_000
+}
+
 // ── XCMS till (cm_sales) ────────────────────────────────────────────────────
 export type TillSaleRow = { business_day: string; created_at: string; total: number | string; is_test?: boolean | null; voided_at?: string | null }
 
@@ -101,13 +109,14 @@ export type ShopifyFetch = { hourly: HourlySale[]; method: 'orders' | 'shopifyql
 
 /**
  * Pick each day's hours from its source and add the source flags:
- *  - till_no_sales: a till day with no till sales at all;
+ *  - till_no_sales: a till day that has ended (MYT midnight passed at `now`) with no till
+ *    sales at all; a day still running or still to come is not flagged;
  *  - shopify_after_till: Shopify POS sales at the kiosk on a till day (still rung on Shopify?);
  *  - shopify_check_failed: Shopify could not be read, only till days in the week (so pay is
  *    still calculated, but the "still on Shopify" check could not run).
  * Throws when a Shopify day is in the week and Shopify could not be read.
  */
-export function mergeSources(input: { weekStart: string; shopify: ShopifyFetch | null; till: HourlySale[] }): { hourly: HourlySale[]; day_sources: DaySource[]; flags: PayFlag[] } {
+export function mergeSources(input: { weekStart: string; shopify: ShopifyFetch | null; till: HourlySale[]; now: Date }): { hourly: HourlySale[]; day_sources: DaySource[]; flags: PayFlag[] } {
   const days = weekDays(input.weekStart)
   const day_sources = days.map((d) => ({ business_day: d, source: salesSourceFor(d) }))
   const shopDays = new Set(day_sources.filter((d) => d.source === 'shopify').map((d) => d.business_day))
@@ -138,7 +147,8 @@ export function mergeSources(input: { weekStart: string; shopify: ShopifyFetch |
   }
   for (const d of days) {
     if (!tillDays.has(d)) continue
-    if (!tillSen.get(d)) flags.push({ kind: 'till_no_sales', business_day: d })
+    const ended = input.now.getTime() >= Date.parse(utcHourOf(d, 24))
+    if (ended && !tillSen.get(d)) flags.push({ kind: 'till_no_sales', business_day: d })
     const a = afterSen.get(d) ?? 0
     if (a > 0) flags.push({ kind: 'shopify_after_till', business_day: d, sales: a / 100 })
   }

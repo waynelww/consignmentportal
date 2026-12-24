@@ -42,7 +42,9 @@ const SHOP_CTL = 'http://127.0.0.1:8464'
 const SA_EMAIL = 'xcms-e2e@mock-project.iam.gserviceaccount.test'
 const WEEK = '2026-12-17'
 const CRON_WEEK = '2026-12-31' // fully after the till switch: paid from cm_sales
-const SPAN = '2026-12-24' // Thu 24 – Wed 30 Dec: Shopify 24–27, XCMS till 28–30
+const SPAN = '2026-12-24'
+const TEST_NOW = '2027-01-07T15:00:00Z'
+const OLD_WEEK = '2026-10-29' // starts > 60 days before TEST_NOW // Thu 24 – Wed 30 Dec: Shopify 24–27, XCMS till 28–30
 const POS_SECRET = 'local-test-pos-secret-0123456789abcdef'
 // Invented PTs typed through the UI.
 const PT = [
@@ -149,6 +151,9 @@ async function startApp(port, extra) {
     POS_SESSION_SECRET: POS_SECRET, CM_SESSION_SECRET: 'local-test-cm-secret-0123456789abcdef', HR_PORTAL_SECRET: 'local-test-hr-secret-0123456789abcdef',
     GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({ client_email: SA_EMAIL, private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }) }),
     GOOGLE_SHEETS_API_BASE: GOOGLE, GOOGLE_OAUTH_TOKEN_URL: `${GOOGLE}/token`, CM_PT_SHEET_ID: 'mock-cm-pt-sheet',
+    // PT pay's clock, pinned: Thu 7 Jan 2027 23:00 MYT. Every test week has ended; 17 Dec is
+    // inside Shopify's 60-day orders window, OLD_WEEK is outside it.
+    CM_PT_TEST_NOW: TEST_NOW,
     ...extra,
   }
   const app = spawn('npx', ['next', 'start', '-p', String(port)], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
@@ -706,6 +711,27 @@ async function cronChecks() {
   })
 }
 
+async function oldWeekChecks(cookies) {
+  const S = 'shopify-60-days'
+  const calc = (w) => api(cookies.admin, `/api/admin/cm/pt-pay/weeks/${w}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'calculate' }) })
+  await check(S, 'a week over 60 days old is refused with read_orders only (no orders read, nothing saved)', async () => {
+    await fetch(`${SHOP_CTL}/reset`, { method: 'POST' })
+    const r = await calc(OLD_WEEK)
+    ok(r.status === 502 && /over 60 days ago/.test(r.body?.error ?? '') && /read_all_orders/.test(r.body?.error ?? ''), `${r.status} ${r.text.slice(0, 300)}`)
+    const log = await shopLog()
+    ok(log.some((l) => l.kind === 'scopes') && !log.some((l) => l.kind === 'orders'), JSON.stringify(log.map((l) => l.kind)))
+    ok(!(await week(OLD_WEEK)), 'week saved')
+  })
+  await check(S, 'the same week calculates once the token has read_all_orders', async () => {
+    await shopMode('all_orders')
+    const r = await calc(OLD_WEEK)
+    ok(r.status === 200, `${r.status} ${r.text.slice(0, 300)}`)
+    ok((await shopLog()).some((l) => l.kind === 'orders'), 'no orders call')
+    ok((await week(OLD_WEEK))?.status === 'draft', 'not saved as draft')
+    await shopMode('ok')
+  })
+}
+
 // ── Main ────────────────────────────────────────────────────────────────────────────────────
 async function main() {
   const started = new Date()
@@ -723,6 +749,7 @@ async function main() {
     const sizes = [['desktop', { width: 1280, height: 900 }, false], ['phone', { width: 390, height: 844 }, true]].filter(([k]) => !process.env.E2E_ONLY || process.env.E2E_ONLY === k)
     for (const [, vp, phone] of sizes) await flow(browser, cookies, vp, phone)
     await cronChecks()
+    await oldWeekChecks(cookies)
     await check('logs', 'app logs hold no account number, IC, phone or token', async () => {
       const log = appLog()
       const hit = log.match(new RegExp([...FULL_ACCTS, IC_MARKER, 'mock-token-not-real', 'mock-access-token', '0100000201', 'PRIVATE KEY'].join('|')))

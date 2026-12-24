@@ -8,8 +8,8 @@ import {
 } from '../lib/cm/pt-pay'
 import { PT_SHIFTS, shiftHours, shiftTimeLabel } from '../lib/cm/pt-pay-config'
 import { parseShopifyHourly, ptOrdersQuery, ptSalesQuery, PtSalesError } from '../lib/cm/pt-pay-shopify'
-import { CM_TILL_START, salesSourceFor } from '../lib/cm/pt-pay-config'
-import { mergeSources, orderSaleSen, ordersToHourly, salesSourceText, suggestRoster, tillToHourly, type ShopifyOrderNode } from '../lib/cm/pt-pay-sources'
+import { CM_TILL_START, SHOPIFY_ORDERS_WINDOW_DAYS, salesSourceFor } from '../lib/cm/pt-pay-config'
+import { mergeSources, orderSaleSen, ordersOutOfWindow, ordersToHourly, salesSourceText, suggestRoster, tillToHourly, type ShopifyOrderNode } from '../lib/cm/pt-pay-sources'
 import { COL, findBlocks, locateWeek, mergeRanges, monthHeader, parseImport, planWrite, SheetLayoutError, verifyWrite, type Grid } from '../lib/cm/pt-pay-sheet'
 
 let passed = 0
@@ -200,6 +200,7 @@ test('ShopifyQL parse: object rows, array rows, JSON string, parseErrors', () =>
 })
 
 // ── Sales source by date ─────────────────────────────────────────────────────
+const LATER = new Date('2027-01-20T00:00:00Z') // every day of these weeks has ended
 const sh = (hourly: HourlySale[]) => ({ hourly, method: 'orders' as const, detail: 'test' })
 test('source per day: CM_TILL_START is 2026-12-28; before = Shopify, on/after = till', () => {
   assert.equal(CM_TILL_START, '2026-12-28')
@@ -207,12 +208,12 @@ test('source per day: CM_TILL_START is 2026-12-28; before = Shopify, on/after = 
 })
 
 test('week fully before the switch: all Shopify, till ignored, no source flags', () => {
-  const m = mergeSources({ weekStart: WEEK, shopify: sh([sale('2026-12-17', 11, 100)]), till: [sale('2026-12-17', 12, 999)] })
+  const m = mergeSources({ weekStart: WEEK, shopify: sh([sale('2026-12-17', 11, 100)]), till: [sale('2026-12-17', 12, 999)], now: LATER })
   assert.deepEqual(m.day_sources.map((d) => d.source), Array(7).fill('shopify'))
   assert.deepEqual(m.hourly, [{ h: utc('2026-12-17', 11), s: 100, src: 'shopify' }])
   assert.deepEqual(m.flags, [])
   assert.equal(salesSourceText(m.day_sources), 'Sales: Shopify POS 17–23 Dec')
-  assert.throws(() => mergeSources({ weekStart: WEEK, shopify: { error: 'down' }, till: [] }), /down/)
+  assert.throws(() => mergeSources({ weekStart: WEEK, shopify: { error: 'down' }, till: [], now: LATER }), /down/)
 })
 
 test('week spanning the switch (Thu 24 – Wed 30 Dec): Shopify 24–27, till 28–30, flags', () => {
@@ -220,6 +221,7 @@ test('week spanning the switch (Thu 24 – Wed 30 Dec): Shopify 24–27, till 28
     weekStart: '2026-12-24',
     shopify: sh([sale('2026-12-24', 11, 300), sale('2026-12-27', 21, 40), sale('2026-12-28', 12, 80), sale('2026-12-28', 13, 5.5)]),
     till: [sale('2026-12-26', 11, 777), sale('2026-12-28', 11, 450), sale('2026-12-30', 20, 60)],
+    now: LATER,
   })
   assert.deepEqual(m.day_sources.map((d) => `${d.business_day.slice(8)}:${d.source}`), ['24:shopify', '25:shopify', '26:shopify', '27:shopify', '28:till', '29:till', '30:till'])
   assert.deepEqual(m.hourly.map((x) => [x.h, x.s, x.src]), [
@@ -234,11 +236,32 @@ test('week spanning the switch (Thu 24 – Wed 30 Dec): Shopify 24–27, till 28
 })
 
 test('week fully after the switch: all till; Shopify failure only flags', () => {
-  const m = mergeSources({ weekStart: '2026-12-31', shopify: { error: 'Shopify refused the token (HTTP 403).' }, till: [sale('2026-12-31', 11, 600), sale('2027-01-02', 21, 1200)] })
+  const m = mergeSources({ weekStart: '2026-12-31', shopify: { error: 'Shopify refused the token (HTTP 403).' }, till: [sale('2026-12-31', 11, 600), sale('2027-01-02', 21, 1200)], now: LATER })
   assert.deepEqual(m.day_sources.map((d) => d.source), Array(7).fill('till'))
   assert.deepEqual(m.hourly.map((x) => x.src), ['till', 'till'])
   assert.deepEqual(m.flags.map((f) => f.kind), ['shopify_check_failed', 'till_no_sales', 'till_no_sales', 'till_no_sales', 'till_no_sales', 'till_no_sales'])
   assert.equal(salesSourceText(m.day_sources), 'Sales: XCMS till 31 Dec–6 Jan')
+})
+
+test('till days not yet ended are never flagged "no till sales"', () => {
+  // Tue 29 Dec 13:00 MYT: 28 has ended (no sales → flagged), 29 is running, 30 still to come.
+  const now = new Date('2026-12-29T05:00:00Z')
+  const m = mergeSources({ weekStart: '2026-12-24', shopify: sh([]), till: [], now })
+  assert.deepEqual(m.flags, [{ kind: 'till_no_sales', business_day: '2026-12-28' }])
+  // Exactly MYT midnight after 29 Dec: 29 has ended now.
+  const m2 = mergeSources({ weekStart: '2026-12-24', shopify: sh([]), till: [], now: new Date('2026-12-29T16:00:00Z') })
+  assert.deepEqual(m2.flags.map((f) => 'business_day' in f && f.business_day), ['2026-12-28', '2026-12-29'])
+  // A week fully in the future: no flags at all.
+  assert.deepEqual(mergeSources({ weekStart: '2027-01-07', shopify: sh([]), till: [], now }).flags, [])
+})
+
+test('Shopify 60-day orders window: a week starting over 59 days ago needs read_all_orders', () => {
+  assert.equal(SHOPIFY_ORDERS_WINDOW_DAYS, 60)
+  // Week 17 Dec starts 2026-12-16T16:00Z. 59 days later is 2027-02-13T16:00Z.
+  assert.equal(ordersOutOfWindow('2026-12-17', new Date('2027-02-13T15:59:00Z')), false)
+  assert.equal(ordersOutOfWindow('2026-12-17', new Date('2027-02-13T16:01:00Z')), true)
+  assert.equal(ordersOutOfWindow('2026-12-17', new Date('2026-12-24T00:00:00Z')), false)
+  assert.equal(ordersOutOfWindow('2026-10-29', new Date('2027-01-07T15:00:00Z')), true)
 })
 
 const ord = (o: Partial<ShopifyOrderNode> & { at: string; cur: string; orig?: string; ref?: string; loc?: string | null }): ShopifyOrderNode => ({

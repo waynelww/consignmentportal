@@ -2,10 +2,12 @@
 // HTTPS :8463 (self-signed cert from MOCK_CERT_DIR) answers:
 //   - `orders` (read_orders): invented POS orders, paged 4 at a time, incl. a refund, a returned item,
 //     and cancelled / test / other-location / no-location orders that PT pay must skip;
-//   - `shopifyqlQuery` (read_reports): by default REFUSED, like the live token (no read_reports).
+//   - `shopifyqlQuery` (read_reports): by default REFUSED, like the live token (no read_reports);
+//   - `currentAppInstallation.accessScopes`: read_orders (like live), + read_all_orders in mode all_orders.
 // Any mutation is refused and logged. HTTP :8464 is the control port: GET /log, POST /reset,
 // POST /mode {"mode": "ok" | "orders_error" | "orders_denied" | "orders_denied_reports_ok" | "parse_error"}:
 //   ok                        orders work, ShopifyQL refused (the live setup)
+//   all_orders                as ok, and the token also has read_all_orders (older than 60 days)
 //   orders_error              orders return a GraphQL error (not an access problem: no fallback)
 //   orders_denied             no read_orders and no read_reports
 //   orders_denied_reports_ok  no read_orders; ShopifyQL works (fallback path)
@@ -86,11 +88,16 @@ const server = https.createServer({ key: readFileSync(dir + 'mock-key.pem'), cer
     entry.query = q.variables?.q
     if (/^\s*mutation/i.test(q.query ?? '')) { entry.mutation = true; return send(200, { errors: [{ message: 'mock refuses mutations' }] }) }
     const mode = state.mode
+    if (/currentAppInstallation/.test(q.query ?? '')) {
+      entry.kind = 'scopes'
+      const handles = ['read_orders', 'read_products', ...(mode === 'all_orders' ? ['read_all_orders'] : [])]
+      return send(200, { data: { currentAppInstallation: { accessScopes: handles.map((handle) => ({ handle })) } } })
+    }
     if (/\borders\s*\(/.test(q.query ?? '')) {
       entry.kind = 'orders'
       entry.after = q.variables?.after ?? null
       if (mode === 'orders_error') return send(200, { errors: [{ message: 'Throttled (mock)', extensions: { code: 'THROTTLED' } }] })
-      if (mode !== 'ok') return send(200, denied('orders', 'read_orders'))
+      if (mode !== 'ok' && mode !== 'all_orders') return send(200, denied('orders', 'read_orders'))
       const m = /^processed_at:>='([^']+)' processed_at:<'([^']+)' test:false -status:cancelled$/.exec(entry.query ?? '')
       if (!m) return send(200, { errors: [{ message: `mock: unexpected orders search ${entry.query}` }] })
       const inRange = ORDERS.filter((o) => o.processedAt >= m[1] && o.processedAt < m[2])
@@ -101,7 +108,7 @@ const server = https.createServer({ key: readFileSync(dir + 'mock-key.pem'), cer
     }
     if (/shopifyqlQuery/.test(q.query ?? '')) {
       entry.kind = 'shopifyql'
-      if (mode === 'ok' || mode === 'orders_error' || mode === 'orders_denied') return send(200, denied('shopifyqlQuery', 'read_reports'))
+      if (mode === 'ok' || mode === 'all_orders' || mode === 'orders_error' || mode === 'orders_denied') return send(200, denied('shopifyqlQuery', 'read_reports'))
       if (mode === 'parse_error') return send(200, { data: { shopifyqlQuery: { parseErrors: ["Unexpected token 'SHOW' (mock)"], tableData: null } } })
       const m = /^FROM sales SHOW total_sales WHERE pos_location_name = 'Central Market \(Kiosk\)' TIMESERIES hour SINCE (\d{4}-\d{2}-\d{2}) UNTIL (\d{4}-\d{2}-\d{2})$/.exec(entry.query ?? '')
       if (!m) return send(200, { data: { shopifyqlQuery: { parseErrors: [`mock: unexpected query ${entry.query}`], tableData: null } } })
