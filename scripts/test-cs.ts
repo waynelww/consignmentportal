@@ -13,7 +13,7 @@ import { CS_GATE_MODEL, type RelevanceResult } from '../lib/cs/ai'
 import { ACK_SYSTEM, GATE_SYSTEM } from '../lib/cs/prompts'
 import { ACK_GATE_NOTE, ackByRule, isAcknowledgement, stripSignature } from '../lib/cs/ack'
 import { confirmationSubjectOrder, linkOrder, looksLikeNonPerson, namesMatch, normaliseName, orderNumbersIn, quotedConfirmationOrder, searchNames, type NamedOrder } from '../lib/cs/link'
-import { allowedFactsFor, customerOrdersIn, ensureOrderNamed } from '../lib/cs/process'
+import { allowedFactsFor, customerOrdersIn, ensureOrderNamed, fixOrderNumbers } from '../lib/cs/process'
 import { ALWAYS_HERE_LINE, CHECKER_SYSTEM, CLASSIFIER_SYSTEM, FIXED_RULES } from '../lib/cs/prompts'
 import { buildReplyRaw, decodeRaw, GMAIL_REACTION_MIME, parseGmailMessage, type GmailMessage, replySubject, stripQuoted, b64urlEncode } from '../lib/cs/mime'
 import { draftPrompt } from '../lib/cs/prompts'
@@ -1164,6 +1164,23 @@ test('stock: "in stock" / "available" / "on the spot" / "we have black" (EN/BM/Z
   // A real stock check in the facts lets it through.
   assert.ok(!codeCheck(ctx('Hi Amy,\n\nBlack is in stock for your order #27521.\n\n— Xocks Team', { stockChecked: true })).some((x) => /no stock check/.test(x)))
   assert.ok(/on the spot/.test(FIXED_RULES) && /in stock/.test(FIXED_RULES) && /on the spot/.test(CHECKER_SYSTEM))
+})
+test('greeting: "Hi Yen! 😊" keeps the emoji on the greeting line, no lone emoji paragraph', () => {
+  assert.equal(ensureGreeting('Hi Yen! 😊\n\nYour order is packed.', 'Ms Loh', 'en'), 'Hi Ms Loh, 😊\n\nYour order is packed.')
+  assert.equal(ensureGreeting('Hi there! 🙏😊\n\nWe are checking.', null, 'en'), 'Hi there, 🙏😊\n\nWe are checking.')
+  assert.equal(ensureGreeting('Hi Yen! Thanks 😊\n\nOk.', 'Ms Loh', 'en'), 'Hi Ms Loh,\n\nThanks 😊\n\nOk.')
+})
+test('order number: a number the customer did not give becomes the linked order; theirs stay; then named once', () => {
+  const r = fixOrderNumbers('Hi Ms Loh,\n\nYour order #28149 is being prepared.\n\n— Xocks Team', '#28148', [])
+  assert.deepEqual(r.replaced, ['#28149'])
+  assert.ok(r.body.includes('Your order #28148 is being prepared') && !r.body.includes('#28149'), r.body)
+  assert.equal(ensureOrderNamed(r.body, '#28148', 'en'), r.body, 'not inserted a second time')
+  const two = fixOrderNumbers('Hi Amy,\n\nOrder #27521 is packed and # 27600 too, and #99999.', '#27521', ['#27600'])
+  assert.deepEqual(two.replaced, ['#99999'])
+  assert.ok(two.body.includes('# 27600') && two.body.endsWith('#27521.'), two.body)
+  assert.deepEqual(fixOrderNumbers('Hi,\n\nYour order #28148 is packed.', '28148', []).replaced, [])
+  // Before the fix: the insert put the linked order next to the wrong one.
+  assert.ok(!ensureOrderNamed(fixOrderNumbers('Hi,\n\nYour order #28149 is on its way.', '#28148', []).body, '#28148', 'en').includes('#28148 #28149'))
 })
 test('reply wait: "We\'ll check your reply by <time>" is removed (EN/BM/ZH) and blocked by the checker', () => {
   const body = "Hi Ms Loh,\n\nSorry about the colour mix-up on your order #28148. Could you tell us the size you need? We'll check your reply by Thu 24 Dec, 1pm.\n\n— Xocks Team"
