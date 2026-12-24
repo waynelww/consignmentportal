@@ -120,6 +120,8 @@ export default function AdminNotificationsPage() {
                 <p className="text-xs text-gray-500 mt-0.5">{n.message}</p>
                 {n.type === 'order_case' && n.reference_type === 'cs_conversation' && n.reference_id ? (
                   <Link href={`/admin/cs/${n.reference_id}`} className="inline-block text-xs font-medium text-blue-700 hover:underline mt-1">Open conversation</Link>
+                ) : n.type === 'order_case' && n.reference_type === 'shopee_settings' ? (
+                  <Link href="/admin/shopee/settings" className="inline-block text-xs font-medium text-blue-700 hover:underline mt-1">Open Shopee settings</Link>
                 ) : n.type === 'order_case' && n.reference_type === 'cs_settings' ? (
                   <Link href="/admin/cs/settings" className="inline-block text-xs font-medium text-blue-700 hover:underline mt-1">Open Customer service settings</Link>
                 ) : n.type === 'order_case' && (

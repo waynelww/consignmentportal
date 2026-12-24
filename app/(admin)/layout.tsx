@@ -38,6 +38,7 @@ import {
   Palette,
   PackageSearch,
   Inbox,
+  ShoppingBag,
 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
@@ -54,6 +55,7 @@ const NAV_SECTIONS = [
     items: [
       { label: 'Dashboard', href: '/admin/dashboard', icon: LayoutDashboard },
       { label: 'Orders', href: '/admin/orders', icon: PackageSearch },
+      { label: 'Shopee orders', href: '/admin/shopee', icon: ShoppingBag },
       { label: 'Customer service', href: '/admin/cs', icon: Inbox },
     ],
   },
@@ -166,6 +168,8 @@ function getPageTitle(pathname: string): string {
     [/^\/admin\/central-market\/shifts\/[^/]+$/, 'Central Market · Shift'],
     [/^\/admin\/whatsapp\/onboard$/, 'WhatsApp · Onboard'],
     [/^\/admin\/orders\/[^/]+$/, 'Order'],
+    [/^\/admin\/shopee\/settings$/, 'Shopee orders · Settings'],
+    [/^\/admin\/shopee\/[^/]+$/, 'Shopee order'],
     [/^\/admin\/cs\/settings$/, 'Customer service · Settings'],
     [/^\/admin\/cs\/sops$/, 'Customer service · SOPs'],
     [/^\/admin\/cs\/[^/]+$/, 'Customer service · Conversation'],
@@ -177,6 +181,7 @@ function getPageTitle(pathname: string): string {
     '/admin/central-market/parked': 'Central Market · Parked sync',
     '/admin/notifications': 'Notifications',
     '/admin/orders': 'Orders',
+    '/admin/shopee': 'Shopee orders',
     '/admin/cs': 'Customer service',
     '/admin/dashboard': 'Dashboard',
     '/admin/stores': 'Stores',
