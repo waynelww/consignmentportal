@@ -241,7 +241,9 @@ export function codeCheck(c: CheckContext): string[] {
   // Bank details: only the settings account.
   const okNumbers = new Set([digits(c.settings.bank.accountNo), digits(c.trackingNo), ...[...okPhones]].filter(Boolean))
   const phonesInBody = new Set([...main.matchAll(PHONE_RE)].map((m) => digits(m[0])))
-  for (const m of main.matchAll(/\d[\d\s-]{8,22}\d/g)) {
+  // Spaces, tabs and dashes only, on one line: \s would cross a line break and join
+  // "Account no: 8605806682" with the "2." of the next list line (#28148 v2, 24 Dec 2026).
+  for (const m of main.matchAll(/\d[\d \t-]{8,22}\d/g)) {
     const d = digits(m[0])
     if (d.length < 10 || d.length > 16 || phonesInBody.has(d) || okNumbers.has(d) || okNumbers.has(d.replace(/^6/, ''))) continue
     reasons.push('Contains a long number that isn\'t the company bank account or the tracking number')

@@ -1325,7 +1325,7 @@ XCMS reads the customer service mailbox (`CS_MAILBOX` in `lib/cs/types.ts`), sor
   - The `cs_*` tables have RLS on, service role only, and no anon/authenticated grants.
   - Email bodies, names, phones and addresses never go to logs, run summaries or alert subjects.
 - **The Gmail refresh token** lives in `hr_secrets` (`google_gmail_refresh_token`), server-only like Drive. It is never sent to the browser and never logged.
-- **Bank details** come from the settings `company_bank_*` (`lib/pdf/bank-details.ts`). The AI writes a placeholder line; the system fills it in. The checker blocks any other account number or bank name.
+- **Bank details** come from the settings `company_bank_*` (`lib/pdf/bank-details.ts`). The AI writes a placeholder line; the system fills it in. The checker blocks any other account number or bank name. A "long number" (10–16 digits) may only contain spaces, tabs or dashes **on one line** (since 24 Dec 2026): before, a line break counted as a space, so "Account no: 8605806682" followed by a "2." list line read as 86058066822 and blocked the #28148 v2 draft. The account written as "8605 806 682" or "8605-806-682" passes; a stranger's 12-digit number still blocks.
 
 ### Setup (once, before the first real use)
 

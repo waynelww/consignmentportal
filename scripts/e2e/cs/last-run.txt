@@ -1,4 +1,4 @@
-Customer service E2E — 2026-12-24T03:36:35.733Z — 196/196 passed, 228 clicks
+Customer service E2E — 2026-12-24T05:03:52.246Z — 196/196 passed, 228 clicks
 PASS | access | signed-out: /admin/cs redirects to /login
 PASS | access | signed-out: /api/cs/conversations?tab=ready is 401
 PASS | access | store owner: /api/cs/conversations?tab=ready is 403
@@ -143,7 +143,7 @@ PASS | phone 390 | override dialog: no sideways scroll
 PASS | phone 390 | override dialog: taps ≥40px
 PASS | phone 390 | blocked: Approve anyway (override) makes the Gmail draft and logs the override
 PASS | phone 390 | holding: needs person, holding reply, checklist tick logged with the name
-PASS | phone 390 | escalation: in-app alert + email (subject has no address or phone) | [XCMS CS] no order · missing item | [XCMS CS] no order · sizes
+PASS | phone 390 | escalation: in-app alert + email (subject has no address or phone) | [XCMS CS] no order · sizes | [XCMS CS] no order · missing item
 PASS | phone 390 | AI error: shown with the reason; Retry while down keeps the error; Retry when up drafts
 PASS | phone 390 | AI error: Write it myself → empty reply with the sign-off, blocked until typed
 PASS | phone 390 | AI error: "Draft it now" (no draft yet) drafts
