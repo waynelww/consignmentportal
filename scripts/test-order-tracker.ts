@@ -22,6 +22,7 @@ import { fmtShipAddress, fmtShipPhone, notFoundSkus, parseShopifySkus, skuLine }
 import { decideShopifyOrder, fmtShopifySkus, shopifySkusFromLabel, SHOPIFY_SKUS_PREFIX, type ShopifyOrderNode } from '../lib/orders/shopify'
 import { applyFlexshipRow, applyScans, flexshipReserveMs, linkMissing } from '../lib/orders/sync'
 import { buildOrderStatus, normaliseOrderName } from '../lib/orders/status'
+import { orderProgress } from '../lib/orders/progress'
 import { customerMessage, firstName, msgDay, SIGN_OFF, waMeMessageLink, type MessageLang } from '../lib/orders/customer-message'
 import { INSTANT_ALERT_TYPES, STAGES, STUCK_AT, type OrderRow, type Stage } from '../lib/orders/types'
 import {
@@ -1629,6 +1630,128 @@ test('Message Flexship card: the grey chase line (Chase due / Already chased)', 
   // Another stuck point's history is not this one's (the card reads only its own stuck_at).
   const other = readHistory([ev('2026-12-21T02:00:00Z', `Flexship chase [Shopify → Flexship] draft · c5`)]).get(id)?.get(st)
   assert.equal(other, undefined)
+})
+
+// ── Order page progress line (Paid → Packed → Shipped → Delivered), 24 Dec 2026 ──
+// #28121: label made 21 Dec 9:16am (Shopify fulfilled, Flexship Complete Distribution), no J&T
+// scan. It used to tick Shipped at the label time and put "due 22 Dec, 9:16am" on Delivered while
+// the problem said "label was due 22 Dec, 7:45am".
+const prog = (o: OrderRow, events: Parameters<typeof buildOrderStatus>[1], now: string) => {
+  const st = buildOrderStatus(o, events, [], tOff, new Date(now))
+  const p = orderProgress(st)
+  const state = Object.fromEntries(p.steps.map((x) => [x.key, x.done ? 'done' : x.key === p.current ? (x.due_at ? 'late' : 'current') : 'todo']))
+  return { st, p, state, step: (k: string) => p.steps.find((x) => x.key === k)! }
+}
+const pev = (at: string, source: 'shopify' | 'flexship' | 'courier', kind: string, raw: string | null = null) =>
+  ({ id: `e-${at}-${kind}`, order_tracking_id: 'o1', at, source, kind, place: null, raw_label: raw }) as unknown as Parameters<typeof buildOrderStatus>[1][number]
+const PAID = '2026-12-20T23:45:45Z' // Mon 21 Dec 7:45am MYT
+const LABEL = '2026-12-21T01:16:44Z' // Mon 21 Dec 9:16am MYT
+const NOW28121 = '2026-12-24T04:00:00Z'
+const o28121 = order({
+  order_name: '#28121', paid_at: PAID, placed_at: PAID, stage: 'label', label_at: LABEL, shopify_fulfilled_at: LABEL,
+  tracking_no: '632238012612', shopify_tracking_no: '632238012612', courier: 'J&T Express', flexship_status: 'Complete Distribution', flexship_read_at: LABEL,
+})
+const ev28121 = [pev('2026-12-20T16:00:00Z', 'flexship', 'imported'), pev(PAID, 'shopify', 'paid'), pev(LABEL, 'shopify', 'fulfilled_in_shopify'), pev(LABEL, 'shopify', 'label'), pev('2026-12-21T01:37:02Z', 'courier', 'label', 'Courier page read (no scans yet)')]
+
+test('progress: paid only → Packed is the current step; past label due → red, same time as the "No label yet" problem', () => {
+  const o = order({ paid_at: PAID, placed_at: PAID })
+  const before = prog(o, [pev(PAID, 'shopify', 'paid')], '2026-12-21T05:00:00Z')
+  assert.deepEqual(before.state, { paid: 'done', packed: 'current', shipped: 'todo', delivered: 'todo' })
+  assert.equal(before.step('paid').at, PAID)
+  const after = prog(o, [pev(PAID, 'shopify', 'paid')], NOW28121)
+  assert.deepEqual(after.state, { paid: 'done', packed: 'late', shipped: 'todo', delivered: 'todo' })
+  assert.equal(after.step('packed').due_at, labelDue(o, tOff)!.toISOString())
+  assert.equal(after.step('packed').due_at, '2026-12-21T23:45:45.000Z') // 22 Dec, 7:45am MYT
+  const nsCase = expectedCases(o, new Date(NOW28121), tOff).find((c) => c.type === 'not_shipped')!
+  assert.match(nsCase.summary, /due 22 Dec, 7:45am/)
+  assert.ok(!after.step('delivered').due_at, 'Delivery due never shown on a step that is not current')
+})
+
+test('progress: label made, no courier scan (#28121) → Packed ticked at the label time, Shipped current and red with the label due of the problem', () => {
+  const { st, state, step, p } = prog(o28121, ev28121, NOW28121)
+  assert.equal(st.stage, 'label')
+  assert.deepEqual(state, { paid: 'done', packed: 'done', shipped: 'late', delivered: 'todo' })
+  assert.equal(p.current, 'shipped')
+  assert.equal(step('packed').at, LABEL)
+  assert.equal(step('shipped').at, null)
+  assert.equal(step('delivered').due_at, null, 'no due on Delivered')
+  // Same time as the problem box: "Fulfilled in Shopify but not shipped; label was due 22 Dec, 7:45am".
+  const fns = expectedCases({ ...o28121, courier_read: true }, new Date(NOW28121), tOff).find((c) => c.type === 'fulfilled_not_shipped')!
+  assert.match(fns.summary, /label was due 22 Dec, 7:45am/)
+  assert.equal(step('shipped').due_at, labelDue(o28121, tOff)!.toISOString())
+  // The late list: each item says its step; the J&T pickup item is also on Shipped (later, so not shown).
+  assert.deepEqual(st.late.map((l) => [l.what, l.step]), [['Label', 'shipped'], ['J&T pickup', 'shipped']])
+  assert.equal(st.late[1].due_at, pickupDue(o28121, tOff)!.toISOString()) // 22 Dec 9:16am
+  // Before the label due: Shipped is current, not red.
+  const early = prog(o28121, ev28121, '2026-12-21T05:00:00Z')
+  assert.deepEqual(early.state, { paid: 'done', packed: 'done', shipped: 'current', delivered: 'todo' })
+  // A Flexship label with no Shopify fulfillment: only the pickup due applies, same as "Label made, no J&T pickup".
+  const fx = order({ paid_at: PAID, placed_at: PAID, label_at: LABEL, tracking_no: '632238012612', flexship_status: 'Complete Distribution' })
+  const fxp = prog(fx, [], NOW28121)
+  assert.deepEqual(fxp.st.late.map((l) => [l.what, l.step]), [['J&T pickup', 'shipped']])
+  assert.equal(fxp.step('shipped').due_at, pickupDue(fx, tOff)!.toISOString())
+  assert.match(expectedCases({ ...fx, courier_read: true }, new Date(NOW28121), tOff).find((c) => c.type === 'not_picked_up')!.summary, /due 22 Dec, 9:16am/)
+})
+
+test('progress: courier picked up → Shipped ticked at the first pickup; Delivered current', () => {
+  const PICK = '2026-12-21T09:00:00Z'
+  const o = { ...o28121, picked_up_at: PICK, last_scan_at: PICK }
+  const { state, step } = prog(o, [...ev28121, pev(PICK, 'courier', 'picked_up')], '2026-12-21T10:00:00Z')
+  assert.deepEqual(state, { paid: 'done', packed: 'done', shipped: 'done', delivered: 'current' })
+  assert.equal(step('shipped').at, PICK)
+  // Picked-up time from the first courier scan when the column is empty (a departed scan first).
+  const o2 = { ...o28121, picked_up_at: null }
+  const p2 = prog(o2, [...ev28121, pev('2026-12-21T11:00:00Z', 'courier', 'departed')], '2026-12-21T12:00:00Z')
+  assert.equal(p2.step('shipped').done, true)
+  assert.equal(p2.step('shipped').at, '2026-12-21T11:00:00Z')
+})
+
+test('progress: in transit (scan or Flexship Stock Out) → Shipped done; Delivered red with the delivery due only when late', () => {
+  const PICK = '2026-12-21T09:00:00Z'
+  const o = { ...o28121, picked_up_at: PICK, last_scan_at: '2026-12-22T09:00:00Z', stage: 'in_transit' as Stage }
+  const ok = prog(o, [...ev28121, pev(PICK, 'courier', 'picked_up'), pev('2026-12-22T09:00:00Z', 'courier', 'arrived')], '2026-12-23T01:00:00Z')
+  assert.equal(ok.st.stage, 'in_transit')
+  assert.deepEqual(ok.state, { paid: 'done', packed: 'done', shipped: 'done', delivered: 'current' })
+  const late = prog(o, [...ev28121, pev(PICK, 'courier', 'picked_up')], '2026-12-26T01:00:00Z')
+  assert.equal(late.state.delivered, 'late')
+  const dItems = late.st.late.filter((l) => l.step === 'delivered').map((l) => l.due_at).sort()
+  assert.equal(late.step('delivered').due_at, dItems[0])
+  assert.ok(late.st.late.some((l) => l.what === 'Delivery' && l.due_at === deliveryDue(o, tOff)!.toISOString()))
+  // Flexship Stock Out with no courier scan yet: the courier has it → Shipped ticked (time unknown).
+  const so = prog({ ...o28121, flexship_status: 'Stock Out' }, ev28121, NOW28121)
+  assert.deepEqual(so.state.shipped, 'done')
+  assert.equal(so.step('shipped').at, null)
+  assert.ok(!so.st.late.some((l) => l.what === 'Label'), 'no "fulfilled but not shipped" once Flexship says Stock Out')
+})
+
+test('progress: delivered → all four ticked, no red due', () => {
+  const PICK = '2026-12-21T09:00:00Z', DEL = '2026-12-22T06:00:00Z'
+  const o = { ...o28121, picked_up_at: PICK, last_scan_at: DEL, delivered_at: DEL }
+  const { st, state, step, p } = prog(o, [...ev28121, pev(PICK, 'courier', 'picked_up'), pev(DEL, 'courier', 'delivered')], NOW28121)
+  assert.equal(st.stage, 'done')
+  assert.deepEqual(state, { paid: 'done', packed: 'done', shipped: 'done', delivered: 'done' })
+  assert.equal(p.current, null)
+  assert.equal(step('delivered').at, DEL)
+  assert.ok(p.steps.every((x) => !x.due_at))
+})
+
+test('progress: sent by hand → no tracking: Packed and Shipped at the Shopify fulfilled time; with a GDEX number: Shipped waits for the GDEX scan', () => {
+  const SENT = '2026-12-21T04:00:00Z'
+  const noTrack = order({ paid_at: PAID, placed_at: PAID, shopify_fulfilled_at: SENT, flexship_status: 'Insufficient Stock', flexship_read_at: SENT })
+  const a = prog(noTrack, [pev(PAID, 'shopify', 'paid'), pev(SENT, 'shopify', 'fulfilled_in_shopify')], NOW28121)
+  assert.equal(a.st.sent_by_hand, true)
+  assert.equal(a.st.stage, 'done')
+  assert.deepEqual(a.state, { paid: 'done', packed: 'done', shipped: 'done', delivered: 'todo' })
+  assert.equal(a.step('packed').at, SENT)
+  assert.equal(a.step('shipped').at, SENT)
+  assert.equal(a.p.current, null)
+  const gdex = order({ paid_at: PAID, placed_at: PAID, shopify_fulfilled_at: SENT, shopify_tracking_no: 'MY37388709509', tracking_no: 'MY37388709509', label_at: SENT, flexship_status: 'Insufficient Stock', flexship_read_at: SENT })
+  const b = prog(gdex, [pev(SENT, 'shopify', 'label')], '2026-12-21T06:00:00Z')
+  assert.equal(b.st.hand_label, 'Sent by hand (Office)')
+  assert.deepEqual(b.state, { paid: 'done', packed: 'done', shipped: 'current', delivered: 'todo' })
+  assert.ok(!b.st.late.some((l) => l.what === 'Label'), 'a hand order is never "fulfilled but not shipped"')
+  const c = prog({ ...gdex, picked_up_at: '2026-12-21T08:00:00Z' }, [pev(SENT, 'shopify', 'label'), pev('2026-12-21T08:00:00Z', 'courier', 'picked_up')], '2026-12-21T09:00:00Z')
+  assert.deepEqual(c.state, { paid: 'done', packed: 'done', shipped: 'done', delivered: 'current' })
 })
 
 clientTests().then(() => console.log(`order tracker rules: ${passed} groups passed`), (e) => { console.error('FAIL Flexship client against the mock portal'); console.error(e); process.exit(1) })

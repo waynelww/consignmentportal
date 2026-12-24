@@ -6,7 +6,7 @@ import { normalizePhone } from '@/lib/gang/phone'
 import { flexshipTrackingUrl, jtTrackingUrl } from '@/lib/flexship/config'
 import { customerLine, customerPlace, teamLine } from './lines'
 import {
-  checkinDue, computeStage, courierFor, deliveryDue, dueForStage, flexshipStartedPicking, HAND_LABELS, handKind, labelDue, pickupDue, scanDue, sentByHand,
+  checkinDue, computeStage, courierFor, deliveryDue, dueForStage, flexshipStartedPicking, fulfilledNotShipped, HAND_LABELS, handKind, labelDue, pickupDue, scanDue, sentByHand,
 } from './stages'
 import { loadTargets } from './targets'
 import { fmtDuration, nextBatch } from './time'
@@ -17,8 +17,12 @@ import {
 
 export type OrderStatusQuery = { orderName: string } | { phone: string } | { email: string }
 
+/** The order page's progress step a late item belongs to (null: none, e.g. a check-in). */
+export type LateStep = 'packed' | 'shipped' | 'delivered'
+
 export interface LateItem {
   what: string
+  step: LateStep | null
   due_at: string
   late_ms: number
   late_text: string
@@ -56,6 +60,10 @@ export interface OrderStatus {
   delivered_at: string | null
   /** When Shopify marked it fulfilled (the "sent on" day for hand orders with no tracking). */
   sent_at: string | null
+  /** Label made (Flexship label / Delivery Order, or the Shopify fulfillment with a tracking number). */
+  label_at: string | null
+  /** First courier pickup / scan: the courier has the parcel. */
+  picked_up_at: string | null
   /** The last scan place made safe for customers (a town name), or null. */
   customer_place: string | null
   /** Past the expected delivery day and not delivered. */
@@ -69,16 +77,20 @@ export function buildOrderStatus(o: OrderRow, events: EventRow[], cases: CaseRow
   const stage = computeStage(o, now, t)
   const n = now.getTime()
   const late: LateItem[] = []
-  const push = (what: string, due: Date | null) => {
-    if (due && n > due.getTime()) late.push({ what, due_at: due.toISOString(), late_ms: n - due.getTime(), late_text: fmtDuration(n - due.getTime()) })
+  const push = (what: string, step: LateStep | null, due: Date | null) => {
+    if (due && n > due.getTime()) late.push({ what, step, due_at: due.toISOString(), late_ms: n - due.getTime(), late_text: fmtDuration(n - due.getTime()) })
   }
   const hasLabel = !!(o.label_at || o.tracking_no)
   if (stage !== 'cancelled' && stage !== 'done') {
-    if (!hasLabel && !o.delivered_at) push('Label', labelDue(o, t))
-    if (hasLabel && !o.picked_up_at && !o.delivered_at) push('J&T pickup', pickupDue(o, t))
-    if (o.picked_up_at && !o.delivered_at) push('Next J&T scan', scanDue(o, t))
-    if (!o.delivered_at) push('Delivery', deliveryDue(o, t))
-    if (stage === 'check_in_due') push('Check-in', checkinDue(o, t))
+    // Each item names its progress step, so the page's red "due" and this list (and the open
+    // problems, which use the same due times) always agree.
+    if (!hasLabel && !o.delivered_at) push('Label', 'packed', labelDue(o, t))
+    // Same rule and time as the "Fulfilled in Shopify but not shipped; label was due …" problem.
+    if (hasLabel && fulfilledNotShipped(o)) push('Label', 'shipped', labelDue(o, t))
+    if (hasLabel && !o.picked_up_at && !o.delivered_at) push('J&T pickup', 'shipped', pickupDue(o, t))
+    if (o.picked_up_at && !o.delivered_at) push('Next J&T scan', 'delivered', scanDue(o, t))
+    if (!o.delivered_at) push('Delivery', 'delivered', deliveryDue(o, t))
+    if (stage === 'check_in_due') push('Check-in', null, checkinDue(o, t))
   }
 
   const shipBatch = !o.picked_up_at && !o.delivered_at && stage !== 'cancelled'
@@ -126,6 +138,8 @@ export function buildOrderStatus(o: OrderRow, events: EventRow[], cases: CaseRow
     customer_line: customerLine(o, stage, now, t),
     delivered_at: o.delivered_at,
     sent_at: o.shopify_fulfilled_at,
+    label_at: o.label_at,
+    picked_up_at: o.picked_up_at,
     customer_place: customerPlace(o.last_scan_place),
     delivery_late: !['cancelled', 'delivered', 'check_in_due', 'done'].includes(stage) && !o.delivered_at && !!dDue && n > dDue.getTime(),
     next_update_at: nextBatch(n + 60_000, t.dispatchBatches)?.toISOString() ?? null, // strictly later than now

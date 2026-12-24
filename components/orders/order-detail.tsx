@@ -14,6 +14,7 @@ import { toast } from 'sonner'
 import { ArrowLeft, Check, ChevronDown, Copy, ExternalLink, Loader2, MessageCircle } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { fmtDay, fmtDayTime, fmtTime } from '@/lib/orders/time'
+import { orderProgress, STEP_LABELS } from '@/lib/orders/progress'
 import { customerMessage, waMeMessageLink, type MessageFacts, type MessageLang } from '@/lib/orders/customer-message'
 import { flexshipOrderMessage, waMeLink, type ChaseItem } from '@/lib/orders/flexship-message'
 import { CaseActionDialog, StagePill } from './orders-dashboard'
@@ -28,7 +29,7 @@ interface Status {
   is_test: boolean
   customer: { name: string | null; email: string | null; phone: string | null; ship_state: string | null }
   timeline: { at: string; source: string; kind: string; place: string | null; raw_label: string | null }[]
-  late: { what: string; due_at: string; late_text: string }[]
+  late: { what: string; step: 'packed' | 'shipped' | 'delivered' | null; due_at: string; late_text: string }[]
   tracking_no: string | null
   courier: string | null
   sent_by_hand: boolean
@@ -44,6 +45,8 @@ interface Status {
   customer_line: string
   delivered_at: string | null
   sent_at: string | null
+  label_at: string | null
+  picked_up_at: string | null
   customer_place: string | null
   delivery_late: boolean
   next_update_at: string | null
@@ -222,35 +225,13 @@ function MessageFlexship({ card }: { card: NonNullable<Detail['flexship']> }) {
   )
 }
 
-type StepKey = 'paid' | 'packed' | 'shipped' | 'delivered'
-const STEP_LABELS: Record<StepKey, string> = { paid: 'Paid', packed: 'Packed', shipped: 'Shipped', delivered: 'Delivered' }
-const PACKED_OR_LATER = ['label', 'picked_up', 'in_transit', 'out_for_delivery', 'delivered', 'check_in_due', 'done']
-const SHIPPED_OR_LATER = ['picked_up', 'in_transit', 'out_for_delivery', 'delivered', 'check_in_due', 'done']
-const DELIVERED_OR_LATER = ['delivered', 'check_in_due']
-
-/** The stored stages on four plain steps: each done (with its time when known), and the current one. */
-function progress(s: Status): { steps: { key: StepKey; done: boolean; at: string | null }[]; current: StepKey | null } {
-  const first = (...kinds: string[]) => s.timeline.find((e) => kinds.includes(e.kind))?.at ?? null
-  const packedAt = first('label') ?? s.sent_at
-  const shippedAt = first('picked_up') ?? s.sent_at
-  const steps: { key: StepKey; done: boolean; at: string | null }[] = [
-    { key: 'paid', done: !!s.paid_at, at: s.paid_at },
-    { key: 'packed', done: PACKED_OR_LATER.includes(s.stage) || !!packedAt, at: packedAt },
-    { key: 'shipped', done: SHIPPED_OR_LATER.includes(s.stage) || !!s.sent_at, at: shippedAt },
-    { key: 'delivered', done: DELIVERED_OR_LATER.includes(s.stage) || !!s.delivered_at, at: s.delivered_at },
-  ]
-  if (s.stage === 'cancelled' || s.stage === 'done') return { steps, current: null }
-  return { steps, current: steps.find((x) => !x.done)?.key ?? null }
-}
-
 function Progress({ s }: { s: Status }) {
-  const { steps, current } = progress(s)
-  const late = s.late[0]
+  const { steps, current } = orderProgress(s)
   return (
     <ol className="grid grid-cols-4 gap-1" aria-label="Progress" data-testid="progress">
       {steps.map((st, i) => {
         const isNow = st.key === current
-        const red = isNow && !!late
+        const red = isNow && !!st.due_at
         return (
           <li key={st.key} className="min-w-0" data-testid={`step-${st.key}`} data-state={st.done ? 'done' : isNow ? (red ? 'late' : 'current') : 'todo'}>
             <div className="flex items-center">
@@ -262,7 +243,7 @@ function Progress({ s }: { s: Status }) {
             </div>
             <div className={cn('mt-1 text-xs font-semibold', red ? 'text-red-700' : st.done || isNow ? 'text-[#0A0A0A]' : 'text-gray-400')}>{STEP_LABELS[st.key]}</div>
             {st.done && st.at && <div className="text-[11px] leading-tight text-gray-500">{fmtDayTime(st.at)}</div>}
-            {red && <div className="text-[11px] leading-tight text-red-700" data-testid="step-due">due {fmtDayTime(late.due_at)}</div>}
+            {red && <div className="text-[11px] leading-tight text-red-700" data-testid="step-due">due {fmtDayTime(st.due_at!)}</div>}
           </li>
         )
       })}
@@ -429,7 +410,7 @@ export function OrderDetail({ orderName }: { orderName: string }) {
             </div>
             {s.late.length > 0 && (
               <ul className="space-y-1" data-testid="late-list">
-                {s.late.map((l) => <li key={l.what} className="text-sm text-red-700"><strong>{l.what}</strong> was due {fmtDayTime(l.due_at)}: {l.late_text} late</li>)}
+                {s.late.map((l) => <li key={`${l.what}-${l.step}`} className="text-sm text-red-700"><strong>{l.what}</strong> was due {fmtDayTime(l.due_at)}: {l.late_text} late</li>)}
               </ul>
             )}
             <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2">
