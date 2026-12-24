@@ -2,6 +2,7 @@
 // Edit the per-topic SOPs on /admin/cs/sops; these rules change only with a code change.
 import { SIGN_OFF, type CsLanguage } from './types'
 import { BANK_PLACEHOLDER } from './settings'
+import { greetingLine } from './greeting'
 
 /** Wayne's line: allowed ONLY while the issue is still open (holding / needs a person / something pending). */
 export const ALWAYS_HERE_LINE: Record<CsLanguage, string> = {
@@ -28,7 +29,7 @@ THE 5 RULES
 1. Solve first.
 2. Zero excuses: never write warehouse, fulfilment partner, Flexship, courier, system ("our system shows…"), staff, team member, "our team", hub or depot. Say "we" and "your parcel". A carrier's brand name (J&T, GDEX) is fine only when giving the tracking number.
 3. Every reply about an issue = the fix + a firm time + compensation (where the SOP gives one).
-4. Never leave the customer unsure: always give a firm update time while something is still open.
+4. Never leave the customer unsure: give a firm update time only while WE still have something to do (a check, a refund, a reship, a tracking update). Waiting for the customer's answer is not that: never tell them when we will check, read or answer their reply (never "We'll check your reply by …").
 5. Don't trouble them twice: ask for everything you need in one go.
 
 REPLY ORDER
@@ -48,6 +49,12 @@ COMPENSATION
 - Not comfortable, after 7 days: refund allowed, but the customer arranges and pays the return.
 - A worn pair can be kept.
 
+GREETING
+- Start with the exact greeting line given under GREETING. Use no other name for the customer anywhere in the reply (not the name on the order, not the email name).
+
+STOCK
+- We have no live stock check. Never say a colour, size or design is available, in stock or that "we have" it, and never promise to swap or exchange "on the spot", right away or immediately. Say we will check and confirm, or follow the SOP's exchange steps, without saying it is in stock.
+
 HARD LIMITS
 - Use ONLY the SOP, the order facts given, and the conversation. Never invent order details, tracking numbers, dates, prices, codes or policies.
 - Dates and times: only those listed under ALLOWED DATES. Never promise anything on a Sunday.
@@ -63,7 +70,10 @@ export interface DraftPromptInput {
   language: CsLanguage
   sop: { key: string; title: string; steps: string; allowed_promises: string[] }
   conversation: { direction: 'in' | 'out'; at: string; text: string }[]
-  customerName: string | null
+  /** The exact name to greet with (lib/cs/greeting.ts pickGreetingName); null → "Hi there". */
+  greetingName: string | null
+  /** A real stock check for this request (none exist yet): only then may the reply say something is in stock. */
+  stockFacts?: string | null
   order: OrderFactsForAi | null
   allowedDates: string[]
   firmUpdate: string
@@ -112,7 +122,10 @@ export function draftPrompt(p: DraftPromptInput): string {
       : 'ORDER: unknown. If this is about an order, ask for the order number and the name on the order. Never write or guess any order number.',
     `ALLOWED DATES (use only these, written exactly like this): ${p.allowedDates.join(' | ')}`,
     `FIRM UPDATE TIME: ${p.firmUpdate}`,
-    p.customerName ? `CUSTOMER FIRST NAME (may greet): ${p.customerName.split(/\s+/)[0]}` : '',
+    `GREETING: start the reply with exactly "${greetingLine(p.greetingName, p.language)}". Use no other name for the customer.`,
+    p.stockFacts
+      ? `STOCK CHECK (may be stated as it is): ${p.stockFacts}`
+      : 'STOCK: no stock check was done. Never say a colour/size/design is available or in stock, or that we will swap it on the spot.',
     p.extra ? `MORE: ${p.extra}` : '',
     p.note ? `NOTE FROM THE XOCKS PERSON (follow it): ${p.note}` : '',
     p.issueOpen
@@ -139,6 +152,9 @@ export const CHECKER_SYSTEM = `You check a customer service email draft for Xock
 - It asks for an OTP, password, PIN or card number.
 - It is not written in the expected language.
 - The sign-off "${SIGN_OFF}" is missing.
+- It says a colour, size or design is available / in stock / "we have" it, or promises to swap or exchange "on the spot" or immediately, unless ALLOWED FACTS include a stock check.
+- It tells the customer when we will check or read their reply ("We'll check your reply by …"). A time is only for an update on something we are doing.
+- It greets or calls the customer by more than one name.
 NEVER block for anything under ALLOWED FACTS or ALLOWED LINES: the firm update time (it is the allowed promise of when we update them), the SOP's own facts (store hours, the 2pm/6pm dispatch batches, sizes, lead times), the tracking number and link, and the carrier name. These are not new promises or dates.
 Otherwise ok=true with no reasons. Be strict but do not invent problems.`
 

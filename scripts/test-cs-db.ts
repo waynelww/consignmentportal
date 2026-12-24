@@ -18,7 +18,7 @@ import { loadConversation, type CsDeps } from '../lib/cs/core'
 import { ALWAYS_HERE_LINE } from '../lib/cs/prompts'
 import { connectGmail, getBackfill, gmailStatus, GmailError, GmailRateLimited, GmailScopeMissing, GmailWrongAccount, GMAIL_SECRET_KEYS, HistoryExpired, httpGmail, type GmailApi, type GmailHistory } from '../lib/cs/gmail'
 import { b64urlEncode, decodeRaw, type GmailMessage } from '../lib/cs/mime'
-import { BACKFILL_QUERY, importThread, MAX_FETCH_PER_RUN, pollInbox, RATE_LIMIT_STOP } from '../lib/cs/poll'
+import { BACKFILL_QUERY, importThread, MAX_FETCH_PER_RUN, pollInbox, RATE_LIMIT_STOP, SUPERSEDE_BACKFILL_KEY, SUPERSEDED_EVENT, supersedeBackfillOnce } from '../lib/cs/poll'
 import { csSettingsFromRows } from '../lib/cs/settings'
 import { CS_LABELS, CS_MAILBOX, SIGN_OFF, type CsConversation, type CsSettings, type NewAddress } from '../lib/cs/types'
 import type { FlexshipEditClient } from '../lib/flexship/edit'
@@ -192,7 +192,7 @@ async function reset() {
   await db.from('cs_drafts').delete().neq('kind', '__none__')
   await db.from('cs_messages').delete().neq('direction', '__none__')
   await db.from('cs_conversations').delete().neq('status', '__none__')
-  await db.from('hr_secrets').delete().in('key', Object.values(GMAIL_SECRET_KEYS))
+  await db.from('hr_secrets').delete().in('key', [...Object.values(GMAIL_SECRET_KEYS), SUPERSEDE_BACKFILL_KEY])
   await db.from('notifications').delete().in('reference_type', ['cs_conversation', 'cs_settings'])
   await db.from('order_tracking').delete().like('order_name', '#913%')
   await db.from('cs_sops').update({ auto_send: false }).neq('key', '__none__')
@@ -599,7 +599,7 @@ async function main() {
     const rw = ai.prompts.find((p) => p.includes('YOUR PREVIOUS DRAFT WAS BLOCKED'))
     assert.ok(rw && rw.includes("doesn't ask for the order number") && rw.includes(NO_ASK_BODY.split('\n')[2]), 'the rewrite gets the reasons and the old draft')
     const L = (await loadConversation(db, c.id))!
-    assert.equal(L.drafts.at(-1)!.body, ASK_ORDER_BODY)
+    assert.equal(L.drafts.at(-1)!.body, ASK_ORDER_BODY.replace('Hi there! ', 'Hi Rae,\n\n'), 'greeted by the From name (no sign-off)')
     assert.equal(L.drafts.at(-1)!.checker_ok, true)
     assert.ok((await events(c.id, 'drafted')).some((e) => /after one rewrite/.test(e.body ?? '')))
   })
@@ -623,11 +623,104 @@ async function main() {
     const c = await convByThread('t-rewrite3')
     const d = (await loadConversation(db, c.id))!.drafts.at(-1)!
     assert.equal(d.status, 'blocked')
-    assert.equal(d.body, NO_ASK_BODY)
+    assert.equal(d.body, NO_ASK_BODY.replace('Hi there! ', 'Hi Tia,\n\n'))
     assert.ok((await events(c.id, 'drafted')).some((e) => /rewrite failed/.test(e.body ?? '')))
     ai.rewriteFail = false
     ai.cls = {}
     ai.body = SIZES_BODY
+  })
+
+  // ── #28148 replay (23 Dec 2026): greeting name, no stock promise, no reply-wait line, hand reply supersedes ──
+  await step('#28148 replay: signed "Regards, Ms Loh" on an order for "Yen Loh" → "Hi Ms Loh,", stock promise blocked then rewritten, no reply-wait line', async () => {
+    await db.from('order_tracking').insert({ shopify_order_id: 'gid://shopify/Order/913048', order_name: '#91348', customer_name: 'Yen Loh', email: 'loh@example.test', paid_at: at(1500), placed_at: at(1500) })
+    ai.cls = { topic: 'change_design', summary: 'Ordered the wrong colour, wants black' }
+    // What the AI wrote on 23 Dec (mocked): the order's first name, a stock promise, a reply-wait line.
+    ai.body = `Hi Yen! Thanks for letting us know 😊\n\nNo problem, we'll swap them for black on the spot for order #91348.\n\nWe'll check your reply by Thu 24 Dec, 1pm.\n\n${SIGN_OFF}`
+    ai.rewriteBody = `Hi Yen! Thanks for letting us know 😊\n\nWe've noted that you'd like black instead for order #91348. A teammate will check if we can change it and get back to you.\n\n${SIGN_OFF}`
+    ai.prompts.length = 0
+    g.deliver({ from: 'Loh <loh@example.test>', threadId: 't-28148', subject: 'Re: Order #91348 confirmed', body: 'Hi, wrongly ordered colour, need black. Can change?\n\nRegards,\nMs Loh', at: at(2) })
+    await pollInbox(await deps(g, ai))
+    const c = await convByThread('t-28148')
+    assert.equal(c.shopify_order_name, '#91348')
+    const first = ai.prompts[0]
+    assert.ok(first.includes('GREETING: start the reply with exactly "Hi Ms Loh,"'), 'the drafter is told the greeting')
+    assert.ok(/no stock check/i.test(first), 'the drafter is told there is no stock check')
+    const rw = ai.prompts.find((p) => p.includes('YOUR PREVIOUS DRAFT WAS BLOCKED'))
+    assert.ok(rw && /on the spot/i.test(rw), 'the first draft was blocked for the stock promise')
+    assert.ok(!/check your reply/i.test(rw), 'the reply-wait line was removed before the check, so it is not a reason')
+    const L = (await loadConversation(db, c.id))!
+    const d = L.drafts.at(-1)!
+    assert.equal(d.status, 'ready', d.checker_reasons.join(' | '))
+    assert.ok(d.body.startsWith('Hi Ms Loh,\n\n'), d.body)
+    assert.ok(!/\bYen\b/.test(d.body), 'one name only')
+    assert.ok(!/on the spot|in stock|we have black/i.test(d.body))
+    assert.ok(!/check your reply/i.test(d.body))
+    assert.ok((await events(c.id, 'drafted')).some((e) => /greeting from their sign-off/.test(e.body ?? '')))
+    console.log(`  #28148 replay draft v${d.version} (${d.status}):\n${d.body.split('\n').map((l) => `    | ${l}`).join('\n')}`)
+  })
+  await step('#28148 replay: the team replies by hand in Gmail → the open draft is superseded, one draft_superseded event', async () => {
+    g.deliver({ from: `Xocks <${CS_MAILBOX}>`, threadId: 't-28148', subject: 'Re: Order #91348 confirmed', body: 'Hi Ms Loh, sure, we have changed your order to black.', at: at(1), labels: ['SENT'] })
+    const s = await pollInbox(await deps(g, ai))
+    assert.equal(s.superseded, 1)
+    const c = await convByThread('t-28148')
+    assert.equal(c.status, 'replied')
+    const L = (await loadConversation(db, c.id))!
+    assert.deepEqual(L.drafts.map((x) => x.status), ['superseded'])
+    const ev = await events(c.id, SUPERSEDED_EVENT)
+    assert.equal(ev.length, 1)
+    assert.match(ev[0].body ?? '', /^Replied by hand in Gmail: open draft superseded \(v\d+\)$/)
+    const log = (await db.from('cs_events').select('body').eq('kind', 'poll').order('at', { ascending: false }).limit(1)).data![0].body as string
+    assert.ok(log.includes('1 draft(s) superseded by a hand reply'), log)
+    console.log(`  #28148 replay after the hand reply: draft ${L.drafts[0].status}, event "${ev[0].body}"`)
+    ai.cls = {}
+    ai.body = SIZES_BODY
+    ai.rewriteBody = null
+  })
+  await step('supersede: a reply sent from an approved XCMS draft does NOT supersede the newer open draft', async () => {
+    g.deliver({ from: 'Ann <ann@example.test>', threadId: 't-appr', subject: 'Sizes', body: 'Which size for kids?', at: at(3) })
+    const d = await deps(g, ai)
+    await pollInbox(d)
+    const c = await convByThread('t-appr')
+    assert.equal((await runAction(d, c.id, { action: 'approve' }, 'tester')).ok, true)
+    const v1 = (await loadConversation(db, c.id))!.drafts.at(-1)!
+    assert.equal(v1.status, 'approved')
+    await db.from('cs_drafts').insert({ conversation_id: c.id, version: v1.version + 1, kind: 'reply', body: 'Hi Ann,\n\nAnother try.', status: 'ready', checker_ok: true, checker_reasons: [], facts: [], actions: [] })
+    g.deliver({ from: `Xocks <${CS_MAILBOX}>`, threadId: 't-appr', subject: 'Re: Sizes', body: `${v1.body}\n\nOn Tue, Ann wrote:\n> Which size for kids?`, at: at(2), labels: ['SENT'] })
+    const s = await pollInbox(await deps(g, ai))
+    assert.ok(!s.superseded, 'not superseded')
+    const L = (await loadConversation(db, c.id))!
+    assert.deepEqual(L.drafts.map((x) => x.status), ['approved', 'ready'])
+    assert.equal((await events(c.id, SUPERSEDED_EVENT)).length, 0)
+  })
+  await step('supersede: a customer message newer than the hand reply keeps its draft (read out of order)', async () => {
+    g.deliver({ from: 'Bo <bo@example.test>', threadId: 't-order', subject: 'Sizes', body: 'Which size for a UK 9?', at: at(1) })
+    await pollInbox(await deps(g, ai))
+    const c = await convByThread('t-order')
+    g.deliver({ from: `Xocks <${CS_MAILBOX}>`, threadId: 't-order', subject: 'Re: Sizes', body: 'Earlier answer typed by hand.', at: at(5), labels: ['SENT'] })
+    const s = await pollInbox(await deps(g, ai))
+    assert.ok(!s.superseded)
+    assert.deepEqual((await loadConversation(db, c.id))!.drafts.map((x) => x.status), ['ready'])
+  })
+  await step('supersede backfill: existing open drafts whose newest message is ours and newer → superseded once (marker in hr_secrets)', async () => {
+    g.deliver({ from: 'Cy <cy@example.test>', threadId: 't-old1', subject: 'Sizes', body: 'Size for UK 10?', at: at(3) })
+    g.deliver({ from: 'Di <di@example.test>', threadId: 't-old2', subject: 'Sizes', body: 'Size for UK 4?', at: at(3) })
+    await pollInbox(await deps(g, ai))
+    const c1 = await convByThread('t-old1')
+    const c2 = await convByThread('t-old2')
+    // Before the rule: a hand reply stored on t-old1 (newer than its draft); t-old2 has no reply.
+    const later = new Date(Date.now() + 60_000).toISOString()
+    await db.from('cs_messages').insert({ conversation_id: c1.id, gmail_message_id: 'bf-out-1', direction: 'out', from_email: CS_MAILBOX, sent_at: later, subject: 'Re: Sizes', body_text: 'Answered by hand.' })
+    await db.from('hr_secrets').delete().eq('key', SUPERSEDE_BACKFILL_KEY)
+    const n = await supersedeBackfillOnce(await deps(g, ai))
+    assert.equal(n, 1)
+    assert.deepEqual((await loadConversation(db, c1.id))!.drafts.map((x) => x.status), ['superseded'])
+    assert.deepEqual((await loadConversation(db, c2.id))!.drafts.map((x) => x.status), ['ready'])
+    assert.equal((await events(c1.id, SUPERSEDED_EVENT)).length, 1)
+    assert.ok((await db.from('hr_secrets').select('value').eq('key', SUPERSEDE_BACKFILL_KEY).single()).data?.value, 'marker saved')
+    // Runs once: a second stale draft is left alone without force.
+    await db.from('cs_messages').insert({ conversation_id: c2.id, gmail_message_id: 'bf-out-2', direction: 'out', from_email: CS_MAILBOX, sent_at: later, subject: 'Re: Sizes', body_text: 'Answered by hand.' })
+    assert.equal(await supersedeBackfillOnce(await deps(g, ai)), 0)
+    assert.deepEqual((await loadConversation(db, c2.id))!.drafts.map((x) => x.status), ['ready'])
   })
 
   // ── A7: automated / non-customer senders ──
