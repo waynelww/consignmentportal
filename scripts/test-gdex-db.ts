@@ -398,8 +398,24 @@ async function main() {
     assert.ok(s.cancelled && s.pickupCancelled)
     const call = st.calls.find((c: { op: string }) => c.op === 'CancelPickup')
     assert.deepEqual([call.method, call.query], ['PUT', { pickupNumber: data!.pickup_reference_no }])
-    const { data: logged } = await db.from('gdex_calls').select('operation, ok').eq('pickup_id', data!.id).eq('operation', 'CancelPickUp')
-    assert.deepEqual(logged, [{ operation: 'CancelPickUp', ok: true }], 'logged under the name the CHECK allows')
+    // Live sandbox 28 Dec 2026: CancelConsignment takes the pickup with it; CancelPickup then says 400 "already cancelled".
+    const { data: logged } = await db.from('gdex_calls').select('operation, ok, error_text').eq('pickup_id', data!.id).eq('operation', 'CancelPickUp')
+    assert.deepEqual(logged, [{ operation: 'CancelPickUp', ok: false, error_text: '400 (GDEX): Pick-up already cancelled.' }], 'GDEX\'s answer is logged as given, under the name the CHECK allows')
+    const p = await loadPickup(db, data!.id)
+    assert.equal(p!.last_status_text, 'Cancelled (consignment and pickup)')
+    const { data: ev } = await db.from('gdex_pickup_events').select('detail').eq('pickup_id', data!.id).eq('kind', 'error').like('detail', 'CancelPickup%')
+    assert.equal(ev!.length, 0, '"already cancelled" is not an error')
+  })
+  await step('CancelPickup itself cancels (GDEX did not take it with the CN): 200 → "Pickup cancelled.", both cancelled', async () => {
+    await ctl('/ctl/set', { cascade: false })
+    const r0 = await savePickup(real(), { ...input, order_no: '#91398', reason: 'return_refund', payment_rule: 'free', pickup_date: DATE }, 'Ops', { conversationId: conv.id })
+    assert.ok((await bookPickup(real(), r0.pickup!.id, 'Ops', 'test')).ok)
+    const r = await cancelPickup(real(), r0.pickup!.id, 'Ops', 'customer will drop it off')
+    assert.ok(r.ok && r.message === 'Pickup cancelled.', JSON.stringify(r))
+    assert.equal((await loadPickup(db, r0.pickup!.id))!.last_status_text, 'Cancelled (consignment and pickup)')
+    const { data: logged } = await db.from('gdex_calls').select('ok').eq('pickup_id', r0.pickup!.id).eq('operation', 'CancelPickUp')
+    assert.deepEqual(logged, [{ ok: true }])
+    await ctl('/ctl/set', { cascade: true })
   })
   await step('cancel on the pickup day: GDEX refuses CancelPickup → its words shown, "call GDEX", pickup left at GDEX', async () => {
     const SAME_DAY = 'Only pick-ups scheduled for tomorrow onward can be cancelled. Please contact GDEX customer service.'

@@ -1,4 +1,4 @@
-GDEX pickups E2E — 2026-12-28T07:42:47.753Z — 162/162 passed, 110 clicks
+GDEX pickups E2E — 2026-12-28T08:04:05.365Z — 162/162 passed, 110 clicks
 PASS | desktop 1280 | card (sizes topic): collapsed "GDEX return pickup" button only
 PASS | desktop 1280 | Open card → form, "No linked order" prefill, test banner
 PASS | desktop 1280 | card (opened): no sideways scroll
@@ -151,10 +151,10 @@ PASS | access | signed-out: /api/gdex is 401
 PASS | access | store owner: /api/gdex is 403
 PASS | access | signed-out: /api/gdex/test-report is 401
 PASS | access | store owner: /api/gdex/test-report is 403
-PASS | access | signed-out: /api/cs/conversations/9c023116-6928-4ba7-9e00-5c10860e51fb/gdex is 401
-PASS | access | store owner: /api/cs/conversations/9c023116-6928-4ba7-9e00-5c10860e51fb/gdex is 403
-PASS | access | signed-out: /api/gdex/8ff59766-181e-4021-8be0-d029b9f22009/pdf is 401
-PASS | access | store owner: /api/gdex/8ff59766-181e-4021-8be0-d029b9f22009/pdf is 403
+PASS | access | signed-out: /api/cs/conversations/802925dd-8aba-43bb-a2ee-ffdf8adfd831/gdex is 401
+PASS | access | store owner: /api/cs/conversations/802925dd-8aba-43bb-a2ee-ffdf8adfd831/gdex is 403
+PASS | access | signed-out: /api/gdex/e11d1b8d-5df4-4f33-acb0-a97e3f4cf1ee/pdf is 401
+PASS | access | store owner: /api/gdex/e11d1b8d-5df4-4f33-acb0-a97e3f4cf1ee/pdf is 403
 PASS | access | POST book/cancel/refresh: signed-out 401, store owner 403, nothing reaches GDEX
 PASS | access | anon key reads no GDEX table
 PASS | sync | order-tracker sync slice: Delivered → status delivered + one "Return arrived" alert | 2 notification(s)

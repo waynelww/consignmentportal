@@ -334,6 +334,13 @@ export class GdexClient {
 }
 
 /**
+ * CancelPickup's "Pick-up already cancelled." (live sandbox 28 Dec 2026, a 400 from GDEX after
+ * CancelConsignment: cancelling the CN also cancels the pickup). The pickup IS cancelled, so this
+ * counts as success. Case-insensitive, any spacing, "canceled" too.
+ */
+export const alreadyCancelled = (r: GdexResult<unknown>): boolean => !r.ok && /already\s*cancell?ed/i.test(r.error)
+
+/**
  * Did GDEX itself answer (success, or its own s:"fail" on a 2xx)? A 404 "Resource not found" from
  * APIM, a 401, a timeout etc. is NOT an answer: the postcode is then "not checked", and a booking
  * look-up must not read it as "GDEX has no shipment".

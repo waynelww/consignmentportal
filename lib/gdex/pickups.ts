@@ -13,7 +13,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { notifyTeamInApp } from '@/lib/notify'
 import { myState } from '@/lib/cs/address'
-import { GdexClient, gdexAnswered, isUnclear, type CreateRcBody, type GdexResult } from './client'
+import { GdexClient, alreadyCancelled, gdexAnswered, isUnclear, type CreateRcBody, type GdexResult } from './client'
 import { gdexConfig, type GdexEnv } from './env'
 
 export const GDEX_BUCKET = 'gdex-cn'
@@ -534,15 +534,16 @@ export async function cancelPickup(deps: GdexDeps, id: string, actor: string, re
   let pickupLeft = !p.pickup_reference_no
   if (p.pickup_reference_no) {
     // GDEX cancels only pickups dated tomorrow or later; a same-day refusal is shown in GDEX's words.
+    // "Pick-up already cancelled." = CancelConsignment already took the pickup with it: success.
     const pk = await client.cancelPickup(p.pickup_reference_no, p.consignment_no)
-    if (!pk.ok) {
+    if (!pk.ok && !alreadyCancelled(pk)) {
       pickupLeft = true
       note = ` The consignment is cancelled, but GDEX did not cancel the pickup: "${pk.error}". Call GDEX to cancel the rider (pickup ${p.pickup_reference_no}).`
       await addEvent(deps.db, id, 'error', `CancelPickup ${isUnclear(pk) ? 'unclear' : 'refused'}: ${pk.error}`, actor)
     }
   }
   const saved = await patchPickup(deps.db, id, { status: 'cancelled', cancelled_by: actor, cancelled_at: deps.now.toISOString(), cancel_reason: why,
-    last_status_text: pickupLeft ? 'Cancelled in XCMS; pickup NOT cancelled at GDEX: call GDEX' : 'Cancelled in XCMS' })
+    last_status_text: pickupLeft ? 'Cancelled in XCMS; pickup NOT cancelled at GDEX: call GDEX' : 'Cancelled (consignment and pickup)' })
   await addEvent(deps.db, id, 'cancelled', `Cancelled at GDEX (CN ${p.consignment_no}): ${why}`, actor)
   return { ok: true, message: `Pickup cancelled.${note}`, pickup: saved }
 }

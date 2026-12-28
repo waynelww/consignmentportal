@@ -1874,6 +1874,12 @@ the conversation and to `https://gdexpress.com/tracking/?consignmentno=<CN>`); `
   scheduled for tomorrow onward can be cancelled…". Then the consignment is still cancelled, the pickup
   shows "Cancelled in XCMS; pickup NOT cancelled at GDEX: call GDEX", and the person gets GDEX's text
   plus "Call GDEX to cancel the rider (pickup …)" in an amber message that stays 20 s.
+- **Cancelling the consignment also cancels the pickup** (live sandbox, 28 Dec 2026): CancelConsignment
+  then CancelPickup answered `400 (GDEX): Pick-up already cancelled.`. Any CancelPickup answer saying
+  "already cancelled" (any case or spacing, `alreadyCancelled` in `lib/gdex/client.ts`) is **success**:
+  green "Pickup cancelled.", status text "Cancelled (consignment and pickup)", no error event (the call
+  log still records GDEX's answer as given). Amber "call GDEX" is only for the same-day refusal or another
+  failure. Test pickup TEST-GDEX-1 (cancelled before this fix) keeps its old status text; it is test data.
 - GET calls: 20 s timeout, one retry. CreateRCShipment: 20 s, no retry. A 2xx `s:"fail"` shows GDEX's
   `e` text. **Any non-2xx keeps the answer's own message, labelled by who gave it** (on the card, in
   events and in `gdex_calls.error_text`; secrets removed, max 300 chars): `401 (APIM): Access denied due

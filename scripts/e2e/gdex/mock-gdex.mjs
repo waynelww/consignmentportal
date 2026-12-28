@@ -28,7 +28,7 @@ const POSTCODES = { '50450': ['Kuala Lumpur', 'Kuala Lumpur'], '47301': ['Petali
 export function startMockGdex(port = 0, opts = {}) {
   const token = opts.token ?? MOCK_TOKEN
   const key = opts.key ?? MOCK_KEY
-  const fresh = () => ({ createMode: 'ok', pdfMode: 'binary', status: {}, today: opts.today ?? null, deny: {}, missing: [] })
+  const fresh = () => ({ createMode: 'ok', pdfMode: 'binary', status: {}, today: opts.today ?? null, deny: {}, missing: [], cascade: true })
   let seq = 0 // never reset: a CN is never handed out twice (as at GDEX)
   let cfg = fresh()
   let calls = []
@@ -36,6 +36,7 @@ export function startMockGdex(port = 0, opts = {}) {
 
   const send = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)) }
   const ok = (res, r) => send(res, 200, { s: 'success', r, e: '' })
+  const mytToday = () => cfg.today ?? new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)
   const fail = (res, e) => send(res, 200, { s: 'fail', r: null, e })
   const days = () => {
     const base = cfg.today ? new Date(`${cfg.today}T00:00:00Z`) : new Date(Date.now() + 8 * 3600_000)
@@ -58,7 +59,9 @@ export function startMockGdex(port = 0, opts = {}) {
     const op = m?.[2]
     const seg = m?.[3] ? decodeURIComponent(m[3]) : null
     const headerOk = req.headers.apitoken === token && req.headers['subscription-key'] === key
-    calls.push({ op: op ?? url.pathname, seg, method: req.method, query: Object.fromEntries(url.searchParams), headersOk: headerOk, at: new Date().toISOString() })
+    const rec = { op: op ?? url.pathname, seg, method: req.method, query: Object.fromEntries(url.searchParams), headersOk: headerOk, at: new Date().toISOString(), status: null }
+    calls.push(rec)
+    res.on('finish', () => { rec.status = res.statusCode })
     if (!headerOk) return send(res, 401, { statusCode: 401, message: 'Access denied due to invalid subscription key. Make sure to provide a valid key for an active subscription.' })
     if (!op || !OPS.has(op) || cfg.missing.includes(op)) return send(res, 404, { statusCode: 404, message: 'Resource not found' })
     if (cfg.deny[op] === 'apim') return send(res, 401, { statusCode: 401, message: 'Access denied due to invalid subscription key. Make sure to provide a valid key for an active subscription.' })
@@ -105,14 +108,17 @@ export function startMockGdex(port = 0, opts = {}) {
         if (!s) return fail(res, 'Consignment not found')
         if ((cfg.status[s.cn] ?? 'Pending') !== 'Pending') return fail(res, 'Only Pending consignments can be cancelled')
         s.cancelled = true
+        // As at GDEX (live sandbox 28 Dec 2026): cancelling the CN also cancels a pickup dated tomorrow
+        // onward, and a CancelPickup after it answers 400 "Pick-up already cancelled.". cascade:false = old way.
+        if (cfg.cascade && s.pickupDate && s.pickupDate > mytToday()) s.pickupCancelled = true
         return ok(res, 'Cancelled')
       }
       case 'CancelPickup': {
         if (req.method !== 'PUT') return send(res, 405, { message: 'PUT only' })
         const s = shipments.find((x) => x.pickupReferenceNo === q.pickupNumber)
         if (!s) return fail(res, 'Pickup not found')
-        const today = cfg.today ?? new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)
-        if (!s.pickupDate || s.pickupDate <= today) return fail(res, 'Only pick-ups scheduled for tomorrow onward can be cancelled. Please contact GDEX customer service.')
+        if (s.pickupCancelled) return send(res, 400, { s: 'fail', r: null, e: 'Pick-up already cancelled.' })
+        if (!s.pickupDate || s.pickupDate <= mytToday()) return fail(res, 'Only pick-ups scheduled for tomorrow onward can be cancelled. Please contact GDEX customer service.')
         s.pickupCancelled = true
         return ok(res, 'Pickup cancelled')
       }
