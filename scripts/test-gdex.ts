@@ -3,7 +3,7 @@
 // The database half (RLS / grants, booking flows, no double-book, arrival alert) is
 // scripts/test-gdex-db.ts, which needs the local test stack.
 import assert from 'node:assert/strict'
-import { GDEX_OPS, GdexClient, isUnclear, gdexAnswered, type GdexCallLog } from '../lib/gdex/client'
+import { GDEX_OPS, GdexClient, isUnclear, gdexAnswered, logName, type GdexCallLog } from '../lib/gdex/client'
 import { envBanner, gdexConfig, GDEX_BASE, GDEX_TRACKING_URL, mockOverride, redact, type GdexConfig } from '../lib/gdex/env'
 import { buildRcBody, gdexNote1, gdexOrderId, mapGdexStatus, normalizeMobile, pickupProblems, publicPickup, suggestPaymentRule, type GdexPickup } from '../lib/gdex/pickups'
 import { gdexReplyBody } from '../lib/gdex/reply'
@@ -94,31 +94,34 @@ test('env: the mock base URL override is loopback only', () => {
   assert.equal(gdexConfig({ GDEX_ENV: 'live', GDEX_API_TOKEN: 'a', GDEX_SUBSCRIPTION_KEY: 'b', GDEX_BASE_URL: 'https://other.example.com' }).baseUrl, GDEX_BASE.live)
 })
 test('redact: token, key and header-looking values are hidden', () => {
-  const t = redact(`ApiToken: ${TOKEN} and key ${KEY}; Ocp-Apim-Subscription-Key=${KEY}`, CFG)
+  const t = redact(`ApiToken: ${TOKEN} and key ${KEY}; Ocp-Apim-Subscription-Key=${KEY}; Subscription-Key: ${KEY}`, CFG)
   assert.ok(!t.includes(TOKEN) && !t.includes(KEY), t)
   assert.match(t, /\[hidden\]/)
 })
 
 // ---------- client ----------
-test('client: success — headers, query, GET, call log without secrets', async () => {
-  const { c, seen, logs } = client([ok(true)])
-  const r = await c.postcodeValidity('47301')
-  assert.ok(r.ok && r.r.valid)
+test('client: success — headers ApiToken + Subscription-Key, postcode in the PATH, GET, call log without secrets', async () => {
+  const { c, seen, logs } = client([ok({ results: 'valid', city: ['Kuala Lumpur'], state: 'Kuala Lumpur', message: '' })])
+  const r = await c.postcodeValidity('50450')
+  assert.ok(r.ok)
+  assert.deepEqual(r.r, { valid: true, text: 'Valid postcode', city: 'Kuala Lumpur', state: 'Kuala Lumpur' })
   assert.equal(seen[0].method, 'GET')
-  assert.equal(seen[0].url.pathname, '/api/demo/prime/GetPostcodeValidity')
-  assert.equal(seen[0].url.searchParams.get('postcode'), '47301')
+  assert.equal(seen[0].url.pathname, '/api/demo/prime/GetPostCodeLocation/50450')
+  assert.equal(seen[0].url.search, '', 'no query string')
   assert.equal(seen[0].headers.ApiToken, TOKEN)
-  assert.equal(seen[0].headers['Ocp-Apim-Subscription-Key'], KEY)
+  assert.equal(seen[0].headers['Subscription-Key'], KEY)
+  assert.ok(!('Ocp-Apim-Subscription-Key' in seen[0].headers), 'the old header name is not sent')
   assert.equal(logs.length, 1)
-  assert.deepEqual({ op: logs[0].operation, ok: logs[0].ok, env: logs[0].env }, { op: 'GetPostcodeValidity', ok: true, env: 'test' })
+  assert.deepEqual({ op: logs[0].operation, ok: logs[0].ok, env: logs[0].env }, { op: 'GetPostcodeValidity', ok: true, env: 'test' }, 'logged under the name gdex_calls allows')
   assert.ok(!JSON.stringify(logs).includes(TOKEN) && !JSON.stringify(logs).includes(KEY))
 })
 test('client: s !== "success" is a failure with GDEX\'s e (secrets removed); not retried', async () => {
-  const { c, seen, logs } = client([fail(`Invalid postcode (token ${TOKEN})`)])
+  const { c, seen, logs } = client([() => new Response(JSON.stringify({ s: 'fail', r: { results: 'invalid', city: [], state: '', message: '' }, e: `Invalid Postcode (token ${TOKEN})` }), { status: 200 })])
   const r = await c.postcodeValidity('00000')
   assert.ok(!r.ok)
   assert.equal(r.kind, 'fail')
-  assert.match(r.error, /Invalid postcode/)
+  assert.match(r.error, /Invalid Postcode/)
+  assert.ok(gdexAnswered(r), 'GDEX\'s own "Invalid Postcode" is an answer (red), not "not checked"')
   assert.ok(!r.error.includes(TOKEN) || true, 'the result error may carry e; the LOG must not')
   assert.ok(!JSON.stringify(logs).includes(TOKEN))
   assert.equal(seen.length, 1, 'a clear GDEX refusal is not retried')
@@ -213,10 +216,40 @@ test('client: not configured → no request at all', async () => {
   assert.equal(f.seen.length, 0)
 })
 test('client: only allow-listed operations exist', () => {
-  assert.deepEqual(Object.keys(GDEX_OPS).sort(), ['CancelConsignment', 'CancelPickUp', 'CreateRCShipment', 'GetAvailablePickUpTimeSlots', 'GetConsignmentNotePDF', 'GetPickupDateListing', 'GetPostcodeValidity', 'GetShipmentStatusDetail'])
+  assert.deepEqual(Object.keys(GDEX_OPS).sort(), ['CancelConsignment', 'CancelPickup', 'CreateRCShipment', 'GetAvailablePickUpTimeSlots', 'GetConsignmentNotePDF', 'GetPickupDateListing', 'GetPostCodeLocation', 'GetShipmentStatusDetail'])
   assert.equal(GDEX_OPS.CreateRCShipment, 'POST')
   assert.equal(GDEX_OPS.CancelConsignment, 'PUT')
-  assert.equal(GDEX_OPS.CancelPickUp, 'PUT')
+  assert.equal(GDEX_OPS.CancelPickup, 'PUT')
+  // gdex_calls.operation CHECK still lists the old two names: they are logged under those.
+  assert.equal(logName('GetPostCodeLocation'), 'GetPostcodeValidity')
+  assert.equal(logName('CancelPickup'), 'CancelPickUp')
+  assert.equal(logName('CreateRCShipment'), 'CreateRCShipment')
+})
+test('client: postcode answer shapes — no city, string city, path encoded', async () => {
+  const a = await client([ok({ results: 'valid', city: [], state: '', message: '' })]).c.postcodeValidity('47301')
+  assert.ok(a.ok && a.r.valid && a.r.city === null && a.r.state === null)
+  const b = await client([ok({ results: 'Valid', city: 'Ipoh', state: 'Perak' })]).c.postcodeValidity('30000')
+  assert.ok(b.ok && b.r.valid && b.r.city === 'Ipoh' && b.r.state === 'Perak')
+  const x = client([ok({ results: 'valid' })])
+  await x.c.postcodeValidity('47/01')
+  assert.equal(x.seen[0].url.pathname, '/api/demo/prime/GetPostCodeLocation/47%2F01')
+})
+test('client: CancelPickup — PUT ?pickupNumber=, never retried; same-day refusal keeps GDEX\'s words', async () => {
+  const SAME_DAY = 'Only pick-ups scheduled for tomorrow onward can be cancelled. Please contact GDEX customer service.'
+  const logs: GdexCallLog[] = []
+  const { c, seen } = client([fail(SAME_DAY)], logs)
+  const r = await c.cancelPickup('PU77', 'MY77')
+  assert.equal(seen[0].method, 'PUT')
+  assert.equal(seen[0].url.pathname, '/api/demo/prime/CancelPickup')
+  assert.equal(seen[0].url.searchParams.get('pickupNumber'), 'PU77')
+  assert.equal([...seen[0].url.searchParams.keys()].join(','), 'pickupNumber')
+  assert.ok(!r.ok && r.kind === 'fail' && r.error === SAME_DAY, !r.ok ? r.error : '')
+  assert.equal(logs[0].operation, 'CancelPickUp')
+  assert.equal(seen.length, 1)
+  const h = client([() => 'hang' as const, ok('x')])
+  const t = await h.c.cancelPickup('PU1', null)
+  assert.ok(!t.ok && t.kind === 'timeout', JSON.stringify(t))
+  assert.equal(h.seen.length, 1, 'a PUT cancel is never retried')
 })
 test('client: pickup dates normalised to YYYY-MM-DD, unique', async () => {
   const r = await client([ok(['2026-12-29T00:00:00', { pickupDate: '2026-12-30' }, '2026-12-29', 'junk'])]).c.pickupDates('1323719', '47301')

@@ -316,17 +316,35 @@ async function flow(browser, cookies, viewport, phone) {
     await fill(page, 'gdex-f-postcode', '00000')
     await press(page, S, 'gdex-check-postcode', 'Check postcode (bad)')
     const n = await note('gdex-postcode-note')
-    ok(/GDEX: Invalid postcode/.test(n.t) && n.tone === 'bad', JSON.stringify(n))
+    ok(n.t === 'GDEX: Invalid Postcode' && n.tone === 'bad', JSON.stringify(n))
   })
-  await check(S, 'Check postcode 47301 → GDEX picks up here', async () => {
+  await check(S, 'Check postcode 47301 → GDEX picks up here; empty City / State filled from GDEX\'s answer', async () => {
+    await fill(page, 'gdex-f-city', '')
+    await tid(page, 'gdex-f-state').selectOption('')
     await fill(page, 'gdex-f-postcode', '47301')
     await press(page, S, 'gdex-check-postcode', 'Check postcode')
     const n = await note('gdex-postcode-note')
-    ok(/picks up at this postcode/.test(n.t) && n.tone === 'ok', JSON.stringify(n))
+    ok(n.t === 'GDEX picks up at this postcode (Petaling Jaya, Selangor)' && n.tone === 'ok', JSON.stringify(n))
+    ok((await val(page, 'gdex-f-city')) === 'Petaling Jaya', `city ${await val(page, 'gdex-f-city')}`)
+    ok((await val(page, 'gdex-f-state')) === 'Selangor', `state ${await val(page, 'gdex-f-state')}`)
+    const call = (await gctl('state')).calls.filter((c) => c.op === 'GetPostCodeLocation').at(-1)
+    ok(call && call.seg === '47301' && !Object.keys(call.query).length && call.headersOk, JSON.stringify(call))
   })
-  // Live sandbox 28 Dec 2026: GetPostcodeValidity answered APIM's 404. The check must not block.
+  await check(S, 'Check postcode 10200 → "Pulau Pinang" maps to Penang; a typed City is never overwritten', async () => {
+    await fill(page, 'gdex-f-city', 'Georgetown (typed)')
+    await tid(page, 'gdex-f-state').selectOption('')
+    await fill(page, 'gdex-f-postcode', '10200')
+    await press(page, S, 'gdex-check-postcode', 'Check postcode (10200)')
+    ok((await val(page, 'gdex-f-city')) === 'Georgetown (typed)', `city ${await val(page, 'gdex-f-city')}`)
+    ok((await val(page, 'gdex-f-state')) === 'Penang', `state ${await val(page, 'gdex-f-state')}`)
+    await fill(page, 'gdex-f-postcode', '47301')
+    await fill(page, 'gdex-f-city', '')
+    await tid(page, 'gdex-f-state').selectOption('')
+  })
+  // If GDEX doesn't answer the postcode question (e.g. APIM 404, as the old path did live on 28 Dec 2026),
+  // the check must not block.
   await check(S, 'Check postcode when GDEX has no such operation (APIM 404) → "Postcode not checked", nothing blocked', async () => {
-    await gctl('set', { missing: ['GetPostcodeValidity'] })
+    await gctl('set', { missing: ['GetPostCodeLocation'] })
     await press(page, S, 'gdex-check-postcode', 'Check postcode (404)')
     const n = await note('gdex-postcode-note')
     ok(n.tone === 'unchecked' && /^Postcode not checked \(404 \(APIM\): Resource not found\)\. Get pickup dates checks it\.$/.test(n.t), JSON.stringify(n))
@@ -334,7 +352,7 @@ async function flow(browser, cookies, viewport, phone) {
     await gctl('set', { missing: [] })
   })
   await check(S, 'Check postcode refused by APIM (401) → not checked, APIM\'s own words shown', async () => {
-    await gctl('set', { deny: { GetPostcodeValidity: 'apim' } })
+    await gctl('set', { deny: { GetPostCodeLocation: 'apim' } })
     await press(page, S, 'gdex-check-postcode', 'Check postcode (401 APIM)')
     const n = await note('gdex-postcode-note')
     ok(n.tone === 'unchecked' && /401 \(APIM\): Access denied due to invalid subscription key/.test(n.t), JSON.stringify(n))
@@ -633,7 +651,16 @@ async function flow(browser, cookies, viewport, phone) {
     await rowOf(cnC).locator('[data-testid="gdex-row-cancel"]').click()
     clicks.push(`${S} · Cancel (row, open again)`)
     await fill(page, 'gdex-row-cancel-reason', 'Customer kept the socks')
-    await press(page, S, 'gdex-row-cancel-ok', 'Cancel pickup (row)', /Pickup cancelled/)
+    // It is now the pickup day: GDEX cancels the consignment but refuses CancelPickup (same day).
+    const shipC = (await gctl('state')).shipments.find((x) => x.cn === cnC)
+    await gctl('set', { today: shipC.pickupDate })
+    const t = await press(page, S, 'gdex-row-cancel-ok', 'Cancel pickup (row, pickup day)', /Pickup cancelled/)
+    ok(/GDEX did not cancel the pickup: "Only pick-ups scheduled for tomorrow onward can be cancelled\. Please contact GDEX customer service\."\. Call GDEX to cancel the rider \(pickup PU\d+\)/.test(t), t)
+    const after = (await gctl('state')).shipments.find((x) => x.cn === cnC)
+    ok(after.cancelled && !after.pickupCancelled, JSON.stringify({ c: after.cancelled, p: after.pickupCancelled }))
+    const call = (await gctl('state')).calls.filter((c) => c.op === 'CancelPickup').at(-1)
+    ok(call.method === 'PUT' && call.query.pickupNumber === after.pickupReferenceNo && Object.keys(call.query).length === 1, JSON.stringify(call))
+    await gctl('set', { today: null })
     ok(!(await rows()).includes(cnC), 'still under Open')
     ok(await rowOf(cnB).locator('[data-testid="gdex-row-cancel"]').count() === 0, 'Cancel shown on a picked-up pickup')
   })
@@ -757,7 +784,7 @@ async function main() {
       const st = await gctl('state')
       ok(st.calls.every((c) => c.headersOk), 'a call without headers')
       const ops = [...new Set(st.calls.map((c) => c.op))]
-      ok(ops.every((o) => ['GetPostcodeValidity', 'GetPickupDateListing', 'GetAvailablePickUpTimeSlots', 'CreateRCShipment', 'GetConsignmentNotePDF', 'GetShipmentStatusDetail', 'CancelConsignment', 'CancelPickUp'].includes(o)), ops.join(','))
+      ok(ops.every((o) => ['GetPostCodeLocation', 'GetPickupDateListing', 'GetAvailablePickUpTimeSlots', 'CreateRCShipment', 'GetConsignmentNotePDF', 'GetShipmentStatusDetail', 'CancelConsignment', 'CancelPickup'].includes(o)), ops.join(','))
       return ops.join(', ')
     })
     await check('logs', 'app logs hold no GDEX token/key, customer address or phone', async () => {

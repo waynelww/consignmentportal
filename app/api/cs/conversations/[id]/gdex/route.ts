@@ -57,7 +57,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       const client = deps.client(null)
       if (body.op === 'postcode') {
         const r = await client.postcodeValidity(postcode)
-        if (r.ok) return json({ ok: true, checked: true, valid: r.r.valid, text: r.r.text })
+        if (r.ok) return json({ ok: true, checked: true, valid: r.r.valid, text: r.r.text, city: r.r.city, state: r.r.state })
         // GDEX said "not served": a real answer. Anything else (404 no such path, 401, timeout, not set
         // up) never blocks: the postcode is "not checked" and Get pickup dates checks it instead.
         if (gdexAnswered(r)) return json({ ok: true, checked: true, valid: false, text: r.error })
