@@ -199,6 +199,13 @@ export interface TillWorld {
   calls: string[]
   /** True while the phone has no connection: every API request is aborted, as on a real dropped link. */
   netDown: boolean
+  /** Go-live opening count (blind): null = already live. Lines hold only what PTs typed. */
+  opening: OpeningMock | null
+}
+
+interface OpeningMock {
+  lines: Map<string, { display: number | null; back: number | null; by: string; at: string }>
+  confirmed: { at: string; by_name: string } | null
 }
 
 /** Per browser context: who is signed in on this phone. */
@@ -206,7 +213,7 @@ export interface TillDevice {
   me: string | null
 }
 
-export function newWorld(opts: { testMode?: boolean; firstOfDay?: boolean; openShiftOwner?: string | null } = {}): TillWorld {
+export function newWorld(opts: { testMode?: boolean; firstOfDay?: boolean; openShiftOwner?: string | null; openingNeeded?: boolean } = {}): TillWorld {
   const owner = opts.openShiftOwner === undefined ? null : opts.openShiftOwner
   return {
     testMode: Boolean(opts.testMode),
@@ -219,7 +226,28 @@ export function newWorld(opts: { testMode?: boolean; firstOfDay?: boolean; openS
     salesRefusals: [],
     calls: [],
     netDown: false,
+    opening: opts.openingNeeded ? { lines: new Map(), confirmed: null } : null,
   }
+}
+
+const OPENING_GROUP: Record<string, string> = { ankle: 'Ankle', half: 'Half', crew: 'Crew', kids: 'Kids', no_show: 'No Show' }
+
+/** The till's blind view: SKU, name parts and what PTs typed. Never a stock figure. */
+function openingView(world: TillWorld) {
+  const o = world.opening!
+  const lines = PRODUCTS.map((p) => {
+    const l = o.lines.get(productId(p.n))
+    return {
+      product_id: productId(p.n), sku: p.sku, name: p.name,
+      detail: p.name.split(' - ').slice(2).join(' · ') || p.name,
+      group: OPENING_GROUP[p.category] ?? 'Other',
+      typed_display: l?.display ?? null, typed_back: l?.back ?? null,
+      counted_by_name: l ? nameOf(l.by) : null, counted_at: l?.at ?? null,
+    }
+  })
+  const counted = lines.filter((l) => l.typed_display != null && l.typed_back != null).length
+  const savedAt = [...o.lines.values()].reduce<string | null>((m, l) => (!m || l.at > m ? l.at : m), null)
+  return { mode: world.testMode ? 'test' : 'real', confirmed: o.confirmed, lines, total_skus: lines.length, counted_skus: counted, saved_at: savedAt }
 }
 
 function staffById(id: string | null) {
@@ -236,7 +264,10 @@ function stateBody(world: TillWorld, device: TillDevice) {
   return {
     staff: me,
     test_mode: world.testMode,
-    live: true,
+    live: !(world.opening && !world.opening.confirmed),
+    opening: world.opening && !world.opening.confirmed
+      ? { needed: true, practice_done: false, counted_skus: openingView(world).counted_skus, total_skus: PRODUCTS.length }
+      : { needed: false, practice_done: true, counted_skus: 0, total_skus: 0 },
     default_float: 200,
     first_of_day: world.firstOfDay,
     device_pts: me ? [me] : [],
@@ -367,6 +398,27 @@ export async function installTillMocks(context: ContextLike, world: TillWorld, d
     if (method === 'GET' && path === '/api/cm/state') {
       if (!device.me) return json(route, { error: 'Sign in with your PIN.' }, 401)
       return json(route, stateBody(world, device))
+    }
+    if (path === '/api/cm/opening' && world.opening) {
+      if (!device.me) return json(route, { error: 'Sign in with your PIN.' }, 401)
+      const o = world.opening
+      if (method === 'GET') return json(route, openingView(world))
+      const body = (req.postDataJSON() ?? {}) as { lines: { product_id: string; display: number | null; back: number | null }[] }
+      if (o.confirmed) return json(route, { error: `Already done by ${o.confirmed.by_name} at 9:00 AM.`, already_done: true, confirmed: o.confirmed }, 409)
+      if (method === 'PUT') {
+        const at = new Date(Date.now()).toISOString()
+        for (const l of body.lines) {
+          if (l.display == null && l.back == null) o.lines.delete(l.product_id)
+          else o.lines.set(l.product_id, { display: l.display, back: l.back, by: device.me, at })
+        }
+        return json(route, { ok: true, saved: body.lines.length, saved_at: at })
+      }
+      if (method === 'POST') {
+        const v = openingView(world)
+        if (v.counted_skus < v.total_skus) return json(route, { error: `${v.total_skus - v.counted_skus} SKUs still need both boxes filled (type 0 if there are none).` }, 400)
+        o.confirmed = { at: new Date(Date.now()).toISOString(), by_name: nameOf(device.me) }
+        return json(route, { ok: true, test: world.testMode, skus: v.total_skus, confirmed_at: o.confirmed.at, by_name: o.confirmed.by_name })
+      }
     }
     if (method === 'GET' && path === '/api/cm/catalog') {
       if (!device.me) return json(route, { error: 'Sign in with your PIN.' }, 401)

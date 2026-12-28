@@ -30,7 +30,7 @@ const SALES = {
   '2026-12-21': { 12: 77.7 }, // Mon morning: nobody rostered
   '2026-12-24': { 11: 200 }, // spanning week, Shopify day
   '2026-12-27': { 20: 90 }, // Sun evening: nobody rostered
-  '2026-12-28': { 12: 45 }, // AFTER the till switch: must be flagged, not paid
+  '2026-12-29': { 12: 45 }, // AFTER the till switch (29 Dec): must be flagged, not paid
 }
 const money = (v) => ({ shopMoney: { amount: v.toFixed(2), currencyCode: 'MYR' } })
 let seq = 0

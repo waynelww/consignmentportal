@@ -1,4 +1,4 @@
-CM PT pay E2E — 2026-12-24T11:04:17.987Z — 165/165 passed, 154 clicks
+CM PT pay E2E — 2026-12-28T08:53:50.734Z — 165/165 passed, 154 clicks
 PASS | access | signed-out: /api/admin/cm/pt-pay/roster is 401
 PASS | access | event PT: /api/admin/cm/pt-pay/roster is 401
 PASS | access | store owner: /api/admin/cm/pt-pay/roster is 403
@@ -69,10 +69,10 @@ PASS | desktop 1280 | week: no sideways scroll
 PASS | desktop 1280 | week: no console errors
 PASS | desktop 1280 | week: no unexpected 4xx/5xx
 PASS | desktop 1280 | week: no full account number or IC outside the payout list
-PASS | desktop 1280 | roster from 28 Dec: "Suggested from till" from sign-ins; nothing saved until Use
+PASS | desktop 1280 | roster from 29 Dec: "Suggested from till" from sign-ins; nothing saved until Use
 PASS | desktop 1280 | roster: Use a suggestion saves that slot only; it then shows Matches
 PASS | desktop 1280 | roster (till suggestions): no sideways scroll
-PASS | desktop 1280 | spanning week: sources line, till pays 28–30, Shopify 24–27, flags
+PASS | desktop 1280 | spanning week: sources line, till pays 29–30, Shopify 24–28, flags
 PASS | desktop 1280 | spanning week: token without read_orders falls back to ShopifyQL (same pay)
 PASS | desktop 1280 | week (spanning): no sideways scroll
 PASS | desktop 1280 | spanning week: no console errors
@@ -138,11 +138,11 @@ PASS | phone 390 | week: PT pay taps ≥40px
 PASS | phone 390 | week: no console errors
 PASS | phone 390 | week: no unexpected 4xx/5xx
 PASS | phone 390 | week: no full account number or IC outside the payout list
-PASS | phone 390 | roster from 28 Dec: "Suggested from till" from sign-ins; nothing saved until Use
+PASS | phone 390 | roster from 29 Dec: "Suggested from till" from sign-ins; nothing saved until Use
 PASS | phone 390 | roster: Use a suggestion saves that slot only; it then shows Matches
 PASS | phone 390 | roster (till suggestions): no sideways scroll
 PASS | phone 390 | roster (till suggestions): PT pay taps ≥40px
-PASS | phone 390 | spanning week: sources line, till pays 28–30, Shopify 24–27, flags
+PASS | phone 390 | spanning week: sources line, till pays 29–30, Shopify 24–28, flags
 PASS | phone 390 | spanning week: token without read_orders falls back to ShopifyQL (same pay)
 PASS | phone 390 | week (spanning): no sideways scroll
 PASS | phone 390 | week (spanning): PT pay taps ≥40px
@@ -230,8 +230,8 @@ desktop 1280 · tab Week
 desktop 1280 · Recalculate (after reopen)
 desktop 1280 · Approve (again)
 desktop 1280 · Yes, approve (again)
-desktop 1280 · Use suggestion 28 Dec morning
-desktop 1280 · Use suggestion 29 Dec evening
+desktop 1280 · Use suggestion 29 Dec morning
+desktop 1280 · Use suggestion 30 Dec evening
 desktop 1280 · roster 2026-12-24 morning → Badrul (Shopify day)
 desktop 1280 · tab Week (spanning)
 desktop 1280 · Calculate (spanning)
@@ -307,8 +307,8 @@ phone 390 · tab Week
 phone 390 · Recalculate (after reopen)
 phone 390 · Approve (again)
 phone 390 · Yes, approve (again)
-phone 390 · Use suggestion 28 Dec morning
-phone 390 · Use suggestion 29 Dec evening
+phone 390 · Use suggestion 29 Dec morning
+phone 390 · Use suggestion 30 Dec evening
 phone 390 · roster 2026-12-24 morning → Badrul (Shopify day)
 phone 390 · tab Week (spanning)
 phone 390 · Calculate (spanning)

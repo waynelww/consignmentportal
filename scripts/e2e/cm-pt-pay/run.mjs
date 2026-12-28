@@ -2,7 +2,7 @@
 //   - local Postgres + PostgREST + gateway (scripts/e2e/order-tracker/local-stack.sh), invented users
 //   - mock Shopify (mock-shopify-ql.mjs, HTTPS :8463, control :8464): invented POS orders (read_orders);
 //     ShopifyQL refused like the live token (no read_reports), or answering for the fallback check
-//   - invented XCMS till shifts, sign-ins and sales (cm_shifts / cm_shift_staff / cm_sales) from 28 Dec
+//   - invented XCMS till shifts, sign-ins and sales (cm_shifts / cm_shift_staff / cm_sales) from 29 Dec
 //   - mock Google OAuth + Sheets (mock-google.mjs, :8465) holding a fake "CM PT" tab (invented people)
 // Every button on the PT pay pages is pressed at desktop (1280) and phone (390): PTs (add, edit, cancel,
 // remove account, active), import preview (read, untick/tick, save, cancel, confirm, read again, back),
@@ -570,47 +570,49 @@ async function flow(browser, cookies, viewport, phone) {
   await layoutChecks(page, S, 'week', phone)
   await w.assertClean('week')
 
-  // ── A week spanning the till switch (24–27 Shopify, 28–30 XCMS till) ──
-  await tillDay('2026-12-28', aina.id, [{ staff: aina.id, role: 'owner', from: [9, 55], to: [16, 5] }, { staff: badrul.id, role: 'helper', from: [15, 30], to: [22, 0] }],
+  // ── A week spanning the till switch (24–28 Shopify, 29–30 XCMS till) ──
+  await tillDay('2026-12-29', aina.id, [{ staff: aina.id, role: 'owner', from: [9, 55], to: [16, 5] }, { staff: badrul.id, role: 'helper', from: [15, 30], to: [22, 0] }],
     [{ h: 11, total: 420 }, { h: 11, total: 500, voided: true }, { h: 12, total: 300, test: true }])
-  await tillDay('2026-12-28', chong.id, [{ staff: chong.id, role: 'owner', from: [10, 0], to: [22, 0] }], [{ h: 13, total: 50, test: true }], true) // test shift
-  await tillDay('2026-12-29', badrul.id, [{ staff: badrul.id, role: 'owner', from: [15, 50], to: [22, 0] }], [{ h: 18, total: 150 }])
+  await tillDay('2026-12-29', chong.id, [{ staff: chong.id, role: 'owner', from: [10, 0], to: [22, 0] }], [{ h: 13, total: 50, test: true }], true) // test shift
+  await tillDay('2026-12-28', aina.id, [{ staff: aina.id, role: 'owner', from: [10, 0], to: [16, 0] }], [{ h: 11, total: 777 }]) // Shopify day: ignored
+  await tillDay('2026-12-30', badrul.id, [{ staff: badrul.id, role: 'owner', from: [15, 50], to: [22, 0] }], [{ h: 18, total: 150 }])
   await go(page, `/admin/central-market/pt-pay?w=${SPAN}`)
-  await check(S, 'roster from 28 Dec: "Suggested from till" from sign-ins; nothing saved until Use', async () => {
-    const m = await text(page, 'ptpay-suggest-2026-12-28-morning')
+  await check(S, 'roster from 29 Dec: "Suggested from till" from sign-ins; nothing saved until Use', async () => {
+    const m = await text(page, 'ptpay-suggest-2026-12-29-morning')
     ok(/Suggested from till: Test PT Aina/.test(m) && /also Test PT Badrul/.test(m), m)
-    ok(/Test PT Badrul/.test(await text(page, 'ptpay-suggest-2026-12-28-evening')), 'evening suggestion')
-    ok(/Test PT Badrul/.test(await text(page, 'ptpay-suggest-2026-12-29-evening')), '29 evening suggestion')
-    ok(!(await tid(page, 'ptpay-suggest-2026-12-27-morning').count()) && !(await tid(page, 'ptpay-suggest-2026-12-24-morning').count()), 'suggestion on a Shopify day')
+    ok(/Test PT Badrul/.test(await text(page, 'ptpay-suggest-2026-12-29-evening')), 'evening suggestion')
+    ok(/Test PT Badrul/.test(await text(page, 'ptpay-suggest-2026-12-30-evening')), '30 evening suggestion')
+    ok(!(await tid(page, 'ptpay-suggest-2026-12-28-morning').count()) && !(await tid(page, 'ptpay-suggest-2026-12-24-morning').count()), 'suggestion on a Shopify day')
     ok(!/Chong/.test(await page.locator('[data-testid^="ptpay-suggest-"]:visible').allTextContents().then((x) => x.join(' '))), 'test shift suggested')
     ok((await rest(`cm_pt_roster?business_day=gte.${SPAN}&select=id`)).length === 0, 'suggestion auto-saved')
   })
   await check(S, 'roster: Use a suggestion saves that slot only; it then shows Matches', async () => {
-    await press(page, S, 'ptpay-suggest-use-2026-12-28-morning', 'Use suggestion 28 Dec morning', /Mon 28 Dec morning saved/)
-    await press(page, S, 'ptpay-suggest-use-2026-12-29-evening', 'Use suggestion 29 Dec evening', /Tue 29 Dec evening saved/)
+    await press(page, S, 'ptpay-suggest-use-2026-12-29-morning', 'Use suggestion 29 Dec morning', /Tue 29 Dec morning saved/)
+    await press(page, S, 'ptpay-suggest-use-2026-12-30-evening', 'Use suggestion 30 Dec evening', /Wed 30 Dec evening saved/)
     await set('2026-12-24', 'morning', badrul.id, 'Badrul (Shopify day)')
     const r = await rest(`cm_pt_roster?business_day=gte.${SPAN}&select=business_day,shift,staff_id&order=business_day`)
-    ok(r.length === 3 && r.find((x) => x.business_day === '2026-12-28').staff_id === aina.id && r.find((x) => x.business_day === '2026-12-29').staff_id === badrul.id, JSON.stringify(r))
-    ok(await tid(page, 'ptpay-suggest-ok-2026-12-28-morning').count(), 'no Matches')
-    ok(await tid(page, 'ptpay-suggest-use-2026-12-28-evening').count(), 'unconfirmed evening suggestion gone')
+    ok(r.length === 3 && r.find((x) => x.business_day === '2026-12-29').staff_id === aina.id && r.find((x) => x.business_day === '2026-12-30').staff_id === badrul.id, JSON.stringify(r))
+    ok(await tid(page, 'ptpay-suggest-ok-2026-12-29-morning').count(), 'no Matches')
+    ok(await tid(page, 'ptpay-suggest-use-2026-12-29-evening').count(), 'unconfirmed evening suggestion gone')
   })
   await layoutChecks(page, S, 'roster (till suggestions)', phone)
   await press(page, S, 'ptpay-tab-week', 'tab Week (spanning)')
-  await check(S, 'spanning week: sources line, till pays 28–30, Shopify 24–27, flags', async () => {
-    ok((await text(page, 'ptpay-sources')) === 'Sales: Shopify POS 24–27 Dec · XCMS till 28–30 Dec', await text(page, 'ptpay-sources'))
+  await check(S, 'spanning week: sources line, till pays 29–30, Shopify 24–28, flags', async () => {
+    ok((await text(page, 'ptpay-sources')) === 'Sales: Shopify POS 24–28 Dec · XCMS till 29–30 Dec', await text(page, 'ptpay-sources'))
     await press(page, S, 'ptpay-calculate', 'Calculate (spanning)', /Calculated/)
-    ok((await text(page, 'ptpay-sources')) === 'Sales: Shopify POS 24–27 Dec · XCMS till 28–30 Dec', 'after calc')
-    // Thu 24 AM Badrul Shopify 200 → 60; Mon 28 AM Aina till 420 (voided + test skipped) → 80; Tue 29 PM Badrul till 150 → 60.
+    ok((await text(page, 'ptpay-sources')) === 'Sales: Shopify POS 24–28 Dec · XCMS till 29–30 Dec', 'after calc')
+    // Thu 24 AM Badrul Shopify 200 → 60; Tue 29 AM Aina till 420 (voided + test skipped) → 80; Wed 30 PM Badrul till 150 → 60.
+    // Mon 28 is still a Shopify day: its till sale (777) is not counted.
     ok(/RM\s?200\.00/.test(await text(page, 'ptpay-total-pay')), await text(page, 'ptpay-total-pay'))
-    ok(/420\.00/.test(await text(page, 'ptpay-line-2026-12-28-morning')), await text(page, 'ptpay-line-2026-12-28-morning'))
+    ok(/420\.00/.test(await text(page, 'ptpay-line-2026-12-29-morning')), await text(page, 'ptpay-line-2026-12-29-morning'))
     const after = await text(page, 'ptpay-flag-shopify_after_till')
-    ok(/after the till switch/.test(after) && /Mon 28 Dec/.test(after) && /45\.00/.test(after), after)
+    ok(/after the till switch/.test(after) && /Tue 29 Dec/.test(after) && /45\.00/.test(after), after)
     const none = await page.locator('[data-testid="ptpay-flag-till_no_sales"]:visible').allTextContents()
-    ok(none.length === 1 && /Wed 30 Dec/.test(none[0]), JSON.stringify(none))
+    ok(none.length === 0, JSON.stringify(none)) // 29 and 30 both have till sales
     const wk = await week(SPAN)
-    ok(wk.totals.day_sources.map((d) => d.source).join(',') === 'shopify,shopify,shopify,shopify,till,till,till', JSON.stringify(wk.totals.day_sources))
-    ok(wk.hourly_sales.every((h) => (h.h < '2026-12-27T16:00:00Z' ? h.src === 'shopify' : h.src === 'till')), JSON.stringify(wk.hourly_sales))
-    ok(!wk.hourly_sales.some((h) => h.s === 45 || h.s === 500 || h.s === 300), 'after-switch Shopify / voided / test counted')
+    ok(wk.totals.day_sources.map((d) => d.source).join(',') === 'shopify,shopify,shopify,shopify,shopify,till,till', JSON.stringify(wk.totals.day_sources))
+    ok(wk.hourly_sales.every((h) => (h.h < '2026-12-28T16:00:00Z' ? h.src === 'shopify' : h.src === 'till')), JSON.stringify(wk.hourly_sales))
+    ok(!wk.hourly_sales.some((h) => h.s === 45 || h.s === 500 || h.s === 300 || h.s === 777), 'after-switch Shopify / voided / test / 28 Dec till counted')
   })
   await check(S, 'spanning week: token without read_orders falls back to ShopifyQL (same pay)', async () => {
     await shopMode('orders_denied_reports_ok')

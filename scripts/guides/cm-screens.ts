@@ -670,6 +670,46 @@ async function topic13(browser: any, errors: string[], run: Run): Promise<void> 
   await context.close()
 }
 
+/** Topic 14: the go-live opening count on the till (blind; the boxes start empty). */
+async function topic14(browser: any, errors: string[], run: Run): Promise<void> {
+  const world = newWorld({ openingNeeded: true, firstOfDay: true })
+  const { context, page } = await newTill(browser, world, { me: null })
+  collectErrors(page, errors, 'topic 14')
+  run.page = page
+  await openLogin(page)
+  await signIn(page, AMIRA)
+  await run.shot('14-1', () => homeBtn(page, 'Opening count'))
+  await homeBtn(page, 'Opening count').click()
+  const search = page.getByPlaceholder('Search SKU or name')
+  await search.waitFor()
+  await run.shot('14-2', () => search)
+  const box = (zone: 'Display' | 'Back', sku: string) => page.getByRole('textbox', { name: `${zone} ${sku}`, exact: true })
+  await box('Display', 'A27').fill('4')
+  await box('Back', 'A27').fill('10')
+  await run.shot('14-3', () => box('Display', 'A27'))
+  const counts: [string, string, string][] = [['A28', '3', '0'], ['C9', '5', '8'], ['H12', '2', '6'], ['K3', '6', '12']]
+  for (const [sku, d, b] of counts) { await box('Display', sku).fill(d); await box('Back', sku).fill(b) }
+  await page.getByTestId('opening-save-state').filter({ hasText: /^Saved / }).waitFor()
+  await run.shot('14-4', () => page.getByTestId('opening-progress'))
+  await named(page, 'Not counted yet').click()
+  await page.getByTestId('opening-line-H14').waitFor()
+  await run.shot('14-5', () => named(page, 'Not counted yet'))
+  for (const [sku, d, b] of [['H14', '4', '0'], ['V31', '0', '9']] as const) { await box('Display', sku).fill(d); await box('Back', sku).fill(b) }
+  await named(page, 'Not counted yet').click()
+  await page.getByTestId('opening-save-state').filter({ hasText: /^Saved / }).waitFor()
+  await run.shot('14-6', () => exactRe(page, /^Review count/))
+  await exactRe(page, /^Review count/).click()
+  await named(page, 'Confirm opening count').waitFor()
+  await run.shot('14-7', () => named(page, 'Confirm opening count'))
+  await named(page, 'Confirm opening count').click()
+  await page.getByText('Enter your PIN to confirm the opening count').waitFor()
+  await run.shot('14-8', () => named(page, '1'))
+  for (let i = 0; i < 4; i++) await named(page, '0').click()
+  await page.getByText('The till is live').waitFor()
+  await run.shot('14-9', () => named(page, 'Start shift'))
+  await context.close()
+}
+
 // ── Main ──────────────────────────────────────────────────────────────────────────────────────
 
 const TOPICS: { key: string; name: string; run: (b: any, e: string[], r: Run) => Promise<void> }[] = [
@@ -685,6 +725,7 @@ const TOPICS: { key: string; name: string; run: (b: any, e: string[], r: Run) =>
   { key: '11', name: 'not-on-shift', run: topic11 },
   { key: '12', name: 'end-of-day', run: topic12 },
   { key: '13', name: 'restock-count', run: topic13 },
+  { key: '14', name: 'opening-count', run: topic14 },
   { key: 'walk', name: 'walkthrough', run: walkthrough },
 ]
 

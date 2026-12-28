@@ -3,6 +3,8 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { cmDevicePts } from '@/lib/cm/session'
 import { cmBusinessDay } from '@/lib/cm/day'
 import { sumRm } from '@/lib/cm/money'
+import { loadOpeningDraft, loadOpeningList } from '@/lib/cm/opening-db'
+import { countedOf } from '@/lib/cm/opening'
 
 export const dynamic = 'force-dynamic'
 
@@ -19,7 +21,7 @@ export async function GET(req: NextRequest) {
 
   const today = cmBusinessDay()
   const [{ data: settings }, { data: openRows }, { data: lastClosed }, { data: todayShifts }, { data: todaySales }] = await Promise.all([
-    db.from('cm_settings').select('baseline_at, default_float').eq('id', 1).single(),
+    db.from('cm_settings').select('baseline_at, test_baseline_at, default_float').eq('id', 1).single(),
     db.from('cm_shifts').select('id, staff_id, opening_float, started_at, business_day, cm_staff!staff_id(name)').eq('status', 'open').eq('is_test', testMode),
     db.from('cm_shifts').select('id, ended_at, cash_counted').eq('status', 'closed').eq('is_test', testMode).order('ended_at', { ascending: false }).limit(1),
     db.from('cm_shifts').select('id').eq('business_day', today).eq('is_test', testMode).limit(1),
@@ -44,6 +46,15 @@ export async function GET(req: NextRequest) {
       .map((m) => ({ staff_id: m.staff_id, staff_name: m.cm_staff?.name ?? 'Unknown' }))
   }
 
+  // Opening count progress (counts of SKUs only, no stock figures). Only while it is not done.
+  const baselineAt = testMode ? (settings as { test_baseline_at?: string | null } | null)?.test_baseline_at : settings?.baseline_at
+  let opening = { needed: !testMode && !settings?.baseline_at, practice_done: testMode && Boolean(baselineAt), counted_skus: 0, total_skus: 0 }
+  if (!baselineAt) {
+    const [list, draft] = await Promise.all([loadOpeningList(db, testMode), loadOpeningDraft(db, testMode)])
+    const onList = new Set(list.map((p) => p.product_id))
+    opening = { ...opening, total_skus: list.length, counted_skus: countedOf(draft.filter((d) => onList.has(d.product_id))) }
+  }
+
   const sales = todaySales ?? []
   const live = sales.filter((s) => s.voided_at === null)
   const sumBy = (m: string) => sumRm(live.filter((s) => s.payment_method === m).map((s) => s.total))
@@ -55,6 +66,7 @@ export async function GET(req: NextRequest) {
     test_mode: testMode,
     // Test mode needs no go-live baseline (the SQL does not check it for is_test shifts).
     live: testMode || Boolean(settings?.baseline_at),
+    opening,
     default_float: Number(settings?.default_float ?? 200),
     first_of_day: (todayShifts ?? []).length === 0,
     open_shift: open

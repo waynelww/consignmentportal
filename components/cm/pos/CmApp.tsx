@@ -18,6 +18,7 @@ import { Void } from './Void'
 import { Writeoff } from './Writeoff'
 import { Exchange } from './Exchange'
 import { Restock } from './Restock'
+import { Opening } from './Opening'
 import { Result } from './Result'
 import { QueueSheet } from './QueueSheet'
 import { Banner, Centered, PhotoContext, TestBanner, TestModeContext } from './ui'
@@ -62,6 +63,21 @@ export function CmApp({ handoverToken }: { handoverToken?: string } = {}) {
   const home = () => setScreen('home')
   const catalog = s.catalog
   const shift = s.openShift
+
+  function renderOpening() {
+    if (!s.me || !s.state) return <NeedsShift onBack={home} message="Connect once to load the shift." />
+    return (
+      <Opening
+        staffId={s.me.id}
+        staffName={s.me.name}
+        test={Boolean(s.state.test_mode)}
+        online={s.online}
+        onBack={() => { void s.refreshState(); home() }}
+        onConfirmed={s.refreshState}
+        onStartShift={async () => { await s.refreshState(); setScreen('start') }}
+      />
+    )
+  }
 
   function renderScreen() {
     if (!s.me) return null
@@ -169,8 +185,13 @@ export function CmApp({ handoverToken }: { handoverToken?: string } = {}) {
           />
         )
 
+      case 'opening':
+        return renderOpening()
+
       case 'start':
         if (!s.state) return <NeedsShift onBack={home} message="Connect once to load the shift." />
+        // Not live yet (real PTs): the opening count comes first; a shift cannot open before it.
+        if (s.state.opening?.needed && !s.state.open_shift) return renderOpening()
         return (
           <StartShift
             state={s.state}

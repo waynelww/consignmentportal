@@ -11,6 +11,8 @@ import { ResponsiveTable } from '@/components/shared/mobile'
 interface Overview {
   live: boolean
   baseline_at: string | null
+  /** While not live: the PT opening count on the till (SKUs counted / on the list). */
+  opening?: { counted: number; total: number } | null
   business_day: string
   on_shift: { id: string; staff_name: string; opening_float: number; started_at: string } | null
   today: { business_day: string; sales_count: number; total: number; cash: number; card: number; qr: number; voided_count: number; card_voucher_count: number; card_voucher_total: number }
@@ -49,8 +51,10 @@ export default function CentralMarketOverviewPage() {
         <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           <AlertTriangle size={18} className="mt-0.5 shrink-0" />
           <div>
-            <p className="font-medium">Central Market is not live yet.</p>
-            <p className="mt-1">PTs cannot sell until the go-live opening count is confirmed.{' '}
+            <p className="font-medium" data-testid="overview-not-live">
+              Till not live — opening count in progress{data.opening ? ` (${data.opening.counted}/${data.opening.total})` : ''}
+            </p>
+            <p className="mt-1">PTs cannot sell until the opening count is confirmed on the till (or here).{' '}
               <Link href="/admin/central-market/settings?tab=opening" className="underline font-medium">Go to Settings → Opening count</Link>
             </p>
           </div>

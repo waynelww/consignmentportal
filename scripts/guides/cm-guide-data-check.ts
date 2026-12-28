@@ -38,10 +38,10 @@ for (const t of data.topics) {
   if (!t.title_en || !t.title_bm) fail(`topic ${t.topic}: title missing a language`)
   if (!existsSync(join(guideDir, 'screens', t.folder))) fail(`topic ${t.topic}: folder screens/${t.folder} missing`)
 }
-// Part-timer guide: topics 1 to 13 (13 = Restock count). Handover is split: 9 = Hand over (you are leaving), 10 = Take over
+// Part-timer guide: topics 1 to 14 (13 = Restock count, 14 = Opening count on the first day). Handover is split: 9 = Hand over (you are leaving), 10 = Take over
 // (you are starting). Test mode is for the internal team and must not be in the guide.
-for (let n = 1; n <= 13; n++) if (!topicNos.has(n)) fail(`topic ${n} missing from topics`)
-if (data.topics.length !== 13) fail(`expected 13 topics, found ${data.topics.length}`)
+for (let n = 1; n <= 14; n++) if (!topicNos.has(n)) fail(`topic ${n} missing from topics`)
+if (data.topics.length !== 14) fail(`expected 14 topics, found ${data.topics.length}`)
 for (const t of data.topics) {
   if (/test mode|mod ujian|test-mode/i.test(`${t.title_en} ${t.title_bm} ${t.folder}`)) fail(`topic ${t.topic}: test mode must not be in the part-timer guide`)
 }
