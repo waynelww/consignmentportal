@@ -5,6 +5,9 @@
 //   - 20 s timeout. GET: one retry on a timeout / network error / 5xx. Never a retry for
 //     CreateRCShipment (POST) or the PUT cancels: a timeout there is "unclear" and the caller must
 //     look the booking up before another try (lib/gdex/pickups.ts), so we never book twice.
+//   - Any non-2xx keeps the answer's own message, labelled by who gave it: "401 (APIM): Access denied
+//     due to invalid subscription key" (Azure API Management, JSON {statusCode, message}) vs
+//     "401 (GDEX): 401 Access Denied" (GDEX itself). Secrets removed, max 300 chars.
 //   - Each call is reported to onCall (operation, ok, GDEX's e, CN) for the test report.
 import { gdexConfig, redact, type GdexConfig, type GdexEnv } from './env'
 
@@ -23,7 +26,8 @@ export type GdexOp = keyof typeof GDEX_OPS
 export const GDEX_TIMEOUT_MS = 20_000
 
 /**
- * 'not_configured' env missing · 'auth' 401 Access Denied · 'fail' GDEX said s:"fail" (definite)
+ * 'not_configured' env missing · 'auth' 401 (APIM key or GDEX token) · 'fail' GDEX said s:"fail" or a
+ * definite 4xx such as 404 (no such operation path)
  * 'timeout' / 'network' / 'http' (5xx or unreadable answer): for a POST/PUT the outcome is UNCLEAR.
  */
 export type GdexFailKind = 'not_configured' | 'auth' | 'fail' | 'timeout' | 'network' | 'http'
@@ -117,6 +121,23 @@ export class GdexClient {
     return redact(text, this.config).replace(/\s+/g, ' ').trim().slice(0, 300)
   }
 
+  /**
+   * "<status> (APIM|GDEX): <their message>" for a non-2xx answer. Azure API Management answers
+   * {"statusCode":n,"message":"..."}; anything else (GDEX's {s,r,e}, plain text) is GDEX's own.
+   */
+  httpMessage(status: number, text: string): string {
+    let j: Record<string, unknown> | null = null
+    try { const v = JSON.parse(text); j = v && typeof v === 'object' && !Array.isArray(v) ? v : null } catch { j = null }
+    let source = 'GDEX'
+    let msg: string | null = null
+    if (j && 'statusCode' in j && typeof j.message === 'string') { source = 'APIM'; msg = j.message }
+    else if (j && 's' in j) msg = str(j.e) ?? (typeof j.r === 'string' ? j.r : null)
+    else if (j) msg = str(j.message) ?? str(j.Message) ?? str(j.error) ?? str(j.title)
+    else msg = text.replace(/<[^>]*>/g, ' ')
+    msg = msg && msg.trim() ? msg : 'no message'
+    return this.clean(`${status} (${source}): ${msg}`)
+  }
+
   private async log(op: GdexOp, res: GdexResult<unknown>, cn: string | null, started: number) {
     if (!this.onCall || !this.config.env) return
     try {
@@ -157,8 +178,8 @@ export class GdexClient {
     }
     try {
       if (res.status === 401) {
-        await res.text().catch(() => '')
-        return { ok: false, kind: 'auth', error: 'GDEX refused the token (401 Access Denied): check GDEX_API_TOKEN and GDEX_SUBSCRIPTION_KEY for this GDEX_ENV', status: 401 }
+        const text = await res.text().catch(() => '')
+        return { ok: false, kind: 'auth', error: this.httpMessage(401, text), status: 401 }
       }
       const type = (res.headers.get('content-type') ?? '').toLowerCase()
       if (binary && res.ok && (type.includes('application/pdf') || type.includes('octet-stream'))) {
@@ -171,10 +192,10 @@ export class GdexClient {
       if (j && typeof j === 'object' && 's' in j) {
         if (String(j.s).toLowerCase() === 'success') return { ok: true, r: j.r, status: res.status }
         const e = str(j.e) ?? (typeof j.r === 'string' ? j.r : null) ?? `GDEX answered "${String(j.s)}" without a reason`
-        return { ok: false, kind: 'fail', error: this.clean(e), status: res.status }
+        return { ok: false, kind: 'fail', error: res.ok ? this.clean(e) : this.httpMessage(res.status, text), status: res.status }
       }
-      if (res.status >= 500) return { ok: false, kind: 'http', error: `GDEX error ${res.status}`, status: res.status }
-      if (!res.ok) return { ok: false, kind: 'fail', error: this.clean(`GDEX error ${res.status}${text ? `: ${text.slice(0, 160)}` : ''}`), status: res.status }
+      if (res.status >= 500) return { ok: false, kind: 'http', error: this.httpMessage(res.status, text), status: res.status }
+      if (!res.ok) return { ok: false, kind: 'fail', error: this.httpMessage(res.status, text), status: res.status }
       return { ok: false, kind: 'http', error: 'GDEX gave an answer XCMS cannot read', status: res.status }
     } finally {
       clearTimeout(timer)
@@ -198,7 +219,12 @@ export class GdexClient {
 
   // ── The allow-list, one method each ───────────────────────────────────────────────────────
 
-  /** Is this postcode served? r is GDEX's own answer (true/false or an object). */
+  /**
+   * Is this postcode served? r is GDEX's own answer (true/false or an object).
+   * The demo path GetPostcodeValidity answered 404 "Resource not found" on 28 Dec 2026, so callers
+   * treat anything but GDEX's own answer as "postcode not checked" (see postcodeAnswered) and rely on
+   * GetPickupDateListing, which takes the postcode, as the check.
+   */
   async postcodeValidity(postcode: string): Promise<GdexResult<{ valid: boolean; text: string }>> {
     const res = await this.call('GetPostcodeValidity', { postcode })
     if (!res.ok) return res
@@ -289,5 +315,12 @@ export class GdexClient {
     return this.call('CancelPickUp', { pickupReferenceNo, accountNo }, undefined, { cn })
   }
 }
+
+/**
+ * Did GDEX itself answer (success, or its own s:"fail" on a 2xx)? A 404 "Resource not found" from
+ * APIM, a 401, a timeout etc. is NOT an answer: the postcode is then "not checked", and a booking
+ * look-up must not read it as "GDEX has no shipment".
+ */
+export const gdexAnswered = (res: GdexResult<unknown>) => res.ok || (res.kind === 'fail' && res.status !== null && res.status >= 200 && res.status < 300)
 
 export const isPdf = (b: Buffer) => b.length > 4 && b.subarray(0, 5).toString('latin1') === '%PDF-'

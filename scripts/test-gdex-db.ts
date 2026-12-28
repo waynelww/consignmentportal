@@ -388,7 +388,6 @@ async function main() {
     assert.equal(p!.booking_unclear_at, null)
     await ctl('/ctl/set', { createMode: 'ok' })
   })
-
   await step('cancel a normally booked pickup: CancelConsignment + CancelPickUp (with the pickup reference)', async () => {
     const { data } = await db.from('gdex_pickups').select('id, pickup_reference_no').eq('order_no', '#91393').eq('status', 'booked').single()
     assert.ok(data!.pickup_reference_no)
@@ -398,6 +397,45 @@ async function main() {
     const s = st.shipments.find((x: { pickupReferenceNo: string }) => x.pickupReferenceNo === data!.pickup_reference_no)
     assert.ok(s.cancelled && s.pickupCancelled)
   })
+
+  await step('look-up answered 404 (APIM, no such path) is NOT "no shipment": Book stays blocked', async () => {
+    await ctl('/ctl/reset')
+    const r = await savePickup(real(), { ...input, order_no: '#91395', reason: 'return_refund', payment_rule: 'free' }, 'Ops', { conversationId: conv.id })
+    const pid = r.pickup!.id
+    await ctl('/ctl/set', { createMode: 'timeout' })
+    assert.ok(!(await bookPickup(fast(), pid, 'Ops', 'test')).ok)
+    await ctl('/ctl/set', { createMode: 'ok', missing: ['GetShipmentStatusDetail'] })
+    const l = await lookupBooking(real(), pid, 'Ops')
+    assert.ok(!l.ok && /404 \(APIM\): Resource not found/.test(l.error), JSON.stringify(l))
+    assert.ok((await loadPickup(db, pid))!.booking_unclear_at, 'still locked')
+    const again = await bookPickup(real(), pid, 'Ops', 'test')
+    assert.ok(!again.ok, 'Book still blocked after a 404 look-up')
+    await ctl('/ctl/set', { missing: [] })
+    const l2 = await lookupBooking(real(), pid, 'Ops')
+    assert.ok(l2.ok && /book again/.test(l2.message), JSON.stringify(l2))
+    assert.equal((await ctl('/ctl/state')).calls.filter((c: { op: string }) => c.op === 'CreateRCShipment').length, 1, 'never booked twice')
+  })
+  await step('401 from APIM vs GDEX: each keeps its own words on the pickup, its event and gdex_calls.error_text', async () => {
+    const { data: row } = await db.from('gdex_pickups').select('id').eq('order_no', '#91395').single()
+    for (const [who, want] of [['apim', /^GDEX refused the booking: 401 \(APIM\): Access denied due to invalid subscription key/], ['gdex', /^GDEX refused the booking: 401 \(GDEX\): 401 Access Denied$/]] as const) {
+      await ctl('/ctl/set', { deny: { CreateRCShipment: who } })
+      const b = await bookPickup(real(), row!.id, 'Ops', 'test')
+      assert.ok(!b.ok && want.test(b.error), !b.ok ? b.error : 'booked?')
+      const p = await loadPickup(db, row!.id)
+      assert.equal(p!.status, 'failed')
+      assert.equal(p!.booking_unclear_at, null, 'a 401 is a definite no, not unclear')
+    }
+    await ctl('/ctl/set', { deny: {} })
+    const { data: calls } = await db.from('gdex_calls').select('operation, http_status, error_text').eq('operation', 'CreateRCShipment').eq('http_status', 401).order('at')
+    assert.deepEqual(calls!.map((c) => c.error_text!.slice(0, 20)), ['401 (APIM): Access d', '401 (GDEX): 401 Acce'])
+    const { data: lk } = await db.from('gdex_calls').select('error_text').eq('operation', 'GetShipmentStatusDetail').eq('http_status', 404)
+    assert.ok(lk!.some((c) => c.error_text === '404 (APIM): Resource not found'))
+    const { data: ev } = await db.from('gdex_pickup_events').select('detail').eq('pickup_id', row!.id).eq('kind', 'error')
+    assert.ok(ev!.some((e) => /401 \(APIM\)/.test(e.detail ?? '')) && ev!.some((e) => /401 \(GDEX\)/.test(e.detail ?? '')))
+    const b = await bookPickup(real(), row!.id, 'Ops', 'test')
+    assert.ok(b.ok, !b.ok ? b.error : '')
+  })
+
 
   // ── Append-only + call log ────────────────────────────────────────────────────────────────
   await step('events are append-only (update and delete refused)', async () => {

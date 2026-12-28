@@ -8,7 +8,10 @@
 // otherwise 401 (so a test proves they are sent). /ctl/* steers it:
 //   GET  /ctl/state                → { calls, shipments, cfg }
 //   POST /ctl/set  { createMode: 'ok'|'timeout'|'fail'|'ok_after_timeout', pdfMode: 'binary'|'base64'|'fail',
-//                    status: { <CN>: 'Pending'|'Picked Up'|'In Transit'|'Delivered' }, today: 'YYYY-MM-DD' }
+//                    status: { <CN>: 'Pending'|'Picked Up'|'In Transit'|'Delivered' }, today: 'YYYY-MM-DD',
+//                    deny: { <op>: 'apim'|'gdex' }  → that op answers 401 the APIM way or the GDEX way,
+//                    missing: [<op>] → that op answers APIM's 404 "Resource not found" (as the demo
+//                    GetPostcodeValidity did live on 28 Dec 2026) }
 //   POST /ctl/reset
 import { createServer } from 'node:http'
 
@@ -21,7 +24,7 @@ const OPS = new Set(['GetPostcodeValidity', 'GetPickupDateListing', 'GetAvailabl
 export function startMockGdex(port = 0, opts = {}) {
   const token = opts.token ?? MOCK_TOKEN
   const key = opts.key ?? MOCK_KEY
-  const fresh = () => ({ createMode: 'ok', pdfMode: 'binary', status: {}, today: null })
+  const fresh = () => ({ createMode: 'ok', pdfMode: 'binary', status: {}, today: null, deny: {}, missing: [] })
   let seq = 0 // never reset: a CN is never handed out twice (as at GDEX)
   let cfg = fresh()
   let calls = []
@@ -45,14 +48,16 @@ export function startMockGdex(port = 0, opts = {}) {
 
     if (url.pathname === '/ctl/state') return send(res, 200, { calls, shipments, cfg })
     if (url.pathname === '/ctl/reset') { cfg = fresh(); calls = []; shipments = []; return send(res, 200, { ok: true }) }
-    if (url.pathname === '/ctl/set') { cfg = { ...cfg, ...body, status: { ...cfg.status, ...(body?.status ?? {}) } }; return send(res, 200, { ok: true, cfg }) }
+    if (url.pathname === '/ctl/set') { cfg = { ...cfg, ...body, status: { ...cfg.status, ...(body?.status ?? {}) }, deny: body?.deny ?? cfg.deny, missing: body?.missing ?? cfg.missing }; return send(res, 200, { ok: true, cfg }) }
 
     const m = url.pathname.match(/^\/api\/(demo\/)?prime\/(\w+)$/)
     const op = m?.[2]
     const headerOk = req.headers.apitoken === token && req.headers['ocp-apim-subscription-key'] === key
     calls.push({ op: op ?? url.pathname, method: req.method, query: Object.fromEntries(url.searchParams), headersOk: headerOk, at: new Date().toISOString() })
-    if (!headerOk) return send(res, 401, { statusCode: 401, message: 'Access denied due to invalid subscription key.' })
-    if (!op || !OPS.has(op)) return send(res, 404, { message: 'Resource not found' })
+    if (!headerOk) return send(res, 401, { statusCode: 401, message: 'Access denied due to invalid subscription key. Make sure to provide a valid key for an active subscription.' })
+    if (!op || !OPS.has(op) || cfg.missing.includes(op)) return send(res, 404, { statusCode: 404, message: 'Resource not found' })
+    if (cfg.deny[op] === 'apim') return send(res, 401, { statusCode: 401, message: 'Access denied due to invalid subscription key. Make sure to provide a valid key for an active subscription.' })
+    if (cfg.deny[op] === 'gdex') return send(res, 401, { s: 'fail', r: null, e: '401 Access Denied' })
     const q = Object.fromEntries(url.searchParams)
 
     switch (op) {

@@ -311,15 +311,54 @@ async function flow(browser, cookies, viewport, phone) {
     ok((await val(page, 'gdex-f-weight')) === '0.3', 'weight 0.3')
   })
   w.allow(422, 422, 422)
-  await check(S, 'Check postcode 00000 → GDEX says invalid (shown in words)', async () => {
+  const note = async (id) => ({ t: await text(tid(page, id)), tone: await tid(page, id).getAttribute('data-tone') })
+  await check(S, 'Check postcode 00000 → GDEX says invalid (shown in words, red)', async () => {
     await fill(page, 'gdex-f-postcode', '00000')
-    await press(page, S, 'gdex-check-postcode', 'Check postcode (bad)', /Invalid postcode/)
-    ok(/Invalid postcode/.test(await text(tid(page, 'gdex-postcode-note'))), await text(tid(page, 'gdex-postcode-note')))
+    await press(page, S, 'gdex-check-postcode', 'Check postcode (bad)')
+    const n = await note('gdex-postcode-note')
+    ok(/GDEX: Invalid postcode/.test(n.t) && n.tone === 'bad', JSON.stringify(n))
   })
   await check(S, 'Check postcode 47301 → GDEX picks up here', async () => {
     await fill(page, 'gdex-f-postcode', '47301')
     await press(page, S, 'gdex-check-postcode', 'Check postcode')
-    ok(/picks up at this postcode/.test(await text(tid(page, 'gdex-postcode-note'))), await text(tid(page, 'gdex-postcode-note')))
+    const n = await note('gdex-postcode-note')
+    ok(/picks up at this postcode/.test(n.t) && n.tone === 'ok', JSON.stringify(n))
+  })
+  // Live sandbox 28 Dec 2026: GetPostcodeValidity answered APIM's 404. The check must not block.
+  await check(S, 'Check postcode when GDEX has no such operation (APIM 404) → "Postcode not checked", nothing blocked', async () => {
+    await gctl('set', { missing: ['GetPostcodeValidity'] })
+    await press(page, S, 'gdex-check-postcode', 'Check postcode (404)')
+    const n = await note('gdex-postcode-note')
+    ok(n.tone === 'unchecked' && /^Postcode not checked \(404 \(APIM\): Resource not found\)\. Get pickup dates checks it\.$/.test(n.t), JSON.stringify(n))
+    ok(await tid(page, 'gdex-load-dates').isEnabled(), 'Get pickup dates still usable')
+    await gctl('set', { missing: [] })
+  })
+  await check(S, 'Check postcode refused by APIM (401) → not checked, APIM\'s own words shown', async () => {
+    await gctl('set', { deny: { GetPostcodeValidity: 'apim' } })
+    await press(page, S, 'gdex-check-postcode', 'Check postcode (401 APIM)')
+    const n = await note('gdex-postcode-note')
+    ok(n.tone === 'unchecked' && /401 \(APIM\): Access denied due to invalid subscription key/.test(n.t), JSON.stringify(n))
+    await gctl('set', { deny: {} })
+  })
+  await check(S, 'Get pickup dates refused by APIM (401) → the card shows "401 (APIM): Access denied…"', async () => {
+    await gctl('set', { deny: { GetPickupDateListing: 'apim' } })
+    await press(page, S, 'gdex-load-dates', 'Get pickup dates (401 APIM)', /401 \(APIM\): Access denied/)
+    const t = await text(tid(page, 'gdex-dates-error'))
+    ok(/^GDEX: 401 \(APIM\): Access denied due to invalid subscription key/.test(t), t)
+    ok(!t.includes('mock-gdex-token') && !t.includes('mock-gdex-subkey'), 'secret shown')
+  })
+  await check(S, 'Get pickup dates refused by GDEX (401) → the card shows "401 (GDEX): 401 Access Denied"', async () => {
+    await gctl('set', { deny: { GetPickupDateListing: 'gdex' } })
+    await press(page, S, 'gdex-load-dates', 'Get pickup dates (401 GDEX)', /401 \(GDEX\): 401 Access Denied/)
+    ok((await text(tid(page, 'gdex-dates-error'))) === 'GDEX: 401 (GDEX): 401 Access Denied', await text(tid(page, 'gdex-dates-error')))
+    await gctl('set', { deny: {} })
+  })
+  await check(S, 'the call log keeps the same words (gdex_calls.error_text)', async () => {
+    const rows = (await rest(`gdex_calls?select=operation,http_status,error_text&http_status=in.(401,404)&order=at.desc&limit=4`)) ?? []
+    const texts = rows.map((r) => `${r.operation} ${r.http_status} ${r.error_text}`)
+    ok(texts.some((t) => /^GetPickupDateListing 401 401 \(GDEX\): 401 Access Denied$/.test(t)), texts.join(' | '))
+    ok(texts.some((t) => /^GetPickupDateListing 401 401 \(APIM\): Access denied/.test(t)), texts.join(' | '))
+    ok(texts.some((t) => /^GetPostcodeValidity 404 404 \(APIM\): Resource not found$/.test(t)), texts.join(' | '))
   })
   let pickDate = ''
   await check(S, 'Get pickup dates → max 5 dates, pick the 2nd', async () => {
