@@ -82,6 +82,15 @@ export function errorLogSearchPath(marketplaceOrderId: string): string {
   return `${u.pathname}${u.search}`
 }
 
+/** The Delivery Order page filtered by a marketplace's own order number (TikTok / Shopee orders). */
+export function marketplaceOrderSearchPath(marketplaceOrderId: string): string {
+  const u = new URL(FLEXSHIP_PATHS.orderList(), 'http://x')
+  u.searchParams.set('transaction_type', '0')
+  u.searchParams.set('filter_marketplace_order_id', marketplaceOrderId.trim())
+  u.searchParams.set('limit', '10')
+  return `${u.pathname}${u.search}`
+}
+
 /** "7092302577972" from "gid://shopify/Order/7092302577972" (or a bare number); null otherwise. */
 export function shopifyNumericId(id: string | null | undefined): string | null {
   const m = (id ?? '').match(/(\d{6,})\s*$/)

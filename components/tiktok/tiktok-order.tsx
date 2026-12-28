@@ -3,6 +3,7 @@
 // /admin/tiktok/[orderId] — one TikTok Shop order, read live (read-only). Only three buttons: Copy
 // order id, Copy tracking no, Open in TikTok Seller Center (a link).
 import { useCallback, useEffect, useState } from 'react'
+import { TrackerLink } from '@/components/orders/tracker-link'
 import Link from 'next/link'
 import { ArrowLeft, Copy, ExternalLink, Loader2 } from 'lucide-react'
 import { MASKED_NOTE, fmtMyt, fmtRm, statusLabel } from '@/lib/tiktok/status'
@@ -45,6 +46,7 @@ export function TikTokOrder({ orderId }: { orderId: string }) {
         <Link href="/admin/tiktok" className={btnLight} data-testid="tiktok-back"><ArrowLeft className="h-4 w-4" /> TikTok orders</Link>
         <h1 className="text-lg font-bold font-mono break-all">{id}</h1>
         {order && <StatusChip status={order.status} />}
+        <TrackerLink channel="tiktok" id={id} />
       </div>
 
       {err ? <ErrorBox err={err} onRetry={() => void load()} /> : loading || !order ? (

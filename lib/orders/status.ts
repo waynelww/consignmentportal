@@ -9,6 +9,7 @@ import {
   checkinDue, computeStage, courierFor, deliveryDue, dueForStage, flexshipStartedPicking, fulfilledNotShipped, HAND_LABELS, handKind, labelDue, pickupDue, scanDue, sentByHand,
 } from './stages'
 import { loadTargets } from './targets'
+import { isMarketplace } from './types'
 import { fmtDuration, nextBatch } from './time'
 import {
   CASE_TYPE_LABELS, OPEN_CASE_STATUSES, STAGE_LABELS,
@@ -31,6 +32,10 @@ export interface LateItem {
 export interface OrderStatus {
   order_name: string
   channel: string
+  /** TikTok / Shopee order number (null for web orders). */
+  marketplace_order_id: string | null
+  /** The platform's ship-by time (TikTok / Shopee), or null. */
+  ship_by_at: string | null
   stage: Stage
   stage_label: string
   placed_at: string | null
@@ -87,8 +92,9 @@ export function buildOrderStatus(o: OrderRow, events: EventRow[], cases: CaseRow
     if (!hasLabel && !o.delivered_at) push('Label', 'packed', labelDue(o, t))
     // Same rule and time as the "Fulfilled in Shopify but not shipped; label was due …" problem.
     if (hasLabel && fulfilledNotShipped(o)) push('Label', 'shipped', labelDue(o, t))
-    if (hasLabel && !o.picked_up_at && !o.delivered_at) push('J&T pickup', 'shipped', pickupDue(o, t))
-    if (o.picked_up_at && !o.delivered_at) push('Next J&T scan', 'delivered', scanDue(o, t))
+    const who = isMarketplace(o.channel) ? 'Courier' : 'J&T'
+    if (hasLabel && !o.picked_up_at && !o.delivered_at) push(`${who} pickup`, 'shipped', pickupDue(o, t))
+    if (o.picked_up_at && !o.delivered_at) push(`Next ${who} scan`, 'delivered', scanDue(o, t))
     if (!o.delivered_at) push('Delivery', 'delivered', deliveryDue(o, t))
     if (stage === 'check_in_due') push('Check-in', null, checkinDue(o, t))
   }
@@ -105,6 +111,8 @@ export function buildOrderStatus(o: OrderRow, events: EventRow[], cases: CaseRow
   return {
     order_name: o.order_name,
     channel: o.channel,
+    marketplace_order_id: o.marketplace_order_id ?? null,
+    ship_by_at: o.ship_by_at ?? null,
     stage,
     stage_label: STAGE_LABELS[stage],
     placed_at: o.placed_at,
@@ -127,7 +135,8 @@ export function buildOrderStatus(o: OrderRow, events: EventRow[], cases: CaseRow
     sent_by_hand: sentByHand(o),
     hand_label: handKind(o) ? HAND_LABELS[handKind(o)!] : null,
     // The J&T site only knows J&T numbers; the Flexship parcel page shows GDEX parcels too.
-    tracking_link: trackingNo && courierFor(trackingNo) !== 'GDEX' ? jtTrackingUrl(trackingNo) : null,
+    // TikTok / Shopee parcels can go by other couriers (SPX…): the J&T link only for J&T-looking numbers.
+    tracking_link: trackingNo && courierFor(trackingNo) !== 'GDEX' && (!isMarketplace(o.channel) || /^(\d{10,}|JT)/i.test(trackingNo)) ? jtTrackingUrl(trackingNo) : null,
     flexship_link: trackingNo ? flexshipTrackingUrl(trackingNo) : null,
     flexship_status: o.flexship_status,
     expected_ship_batch: shipBatch ? shipBatch.toISOString() : null,
@@ -146,11 +155,34 @@ export function buildOrderStatus(o: OrderRow, events: EventRow[], cases: CaseRow
   }
 }
 
-/** Order number as stored ("#27804") from what a person types ("27804", "#27804", " 27804 "). */
+/**
+ * Order name as stored from what a person types: "#27804" from "27804" / "#27804" / " 27804 ";
+ * "TikTok 5764…" / "Shopee 2512…" from "tiktok 5764…" / "Shopee 2512…" (TikTok / Shopee orders).
+ */
 export function normaliseOrderName(input: string): string | null {
-  const digits = String(input ?? '').trim().replace(/^#/, '')
+  const raw = String(input ?? '').trim()
+  const m = raw.match(/^(tiktok|shopee)\s*[:#-]?\s*([A-Za-z0-9]{6,30})$/i)
+  if (m) return `${m[1].toLowerCase() === 'tiktok' ? 'TikTok' : 'Shopee'} ${m[2].toUpperCase()}`
+  const digits = raw.replace(/^#/, '')
   if (!/^[A-Za-z0-9-]{1,20}$/.test(digits)) return null
   return `#${digits}`
+}
+
+/** A bare TikTok / Shopee order number (10+ characters, never a Shopify "#" number). */
+export const looksLikeMarketplaceId = (input: string) => /^[A-Za-z0-9]{10,30}$/.test(String(input ?? '').trim())
+
+/** The stored order name for what a person typed (a bare TikTok / Shopee number is looked up). */
+export async function resolveOrderName(db: SupabaseClient, input: string): Promise<string | null> {
+  const raw = String(input ?? '').trim()
+  if (looksLikeMarketplaceId(raw)) {
+    const { data } = await db.from('order_tracking').select('order_name').eq('marketplace_order_id', raw.toUpperCase()).limit(1)
+    const hit = ((data ?? []) as { order_name: string }[])[0]
+    if (hit) return hit.order_name
+    const { data: exact } = await db.from('order_tracking').select('order_name').eq('marketplace_order_id', raw).limit(1)
+    const hit2 = ((exact ?? []) as { order_name: string }[])[0]
+    if (hit2) return hit2.order_name
+  }
+  return normaliseOrderName(raw)
 }
 
 /**
@@ -165,7 +197,7 @@ export async function getOrderStatus(
   const now = opts.now ?? new Date()
   let q = db.from('order_tracking').select('*').order('paid_at', { ascending: false, nullsFirst: false }).limit(20)
   if ('orderName' in query) {
-    const name = normaliseOrderName(query.orderName)
+    const name = await resolveOrderName(db, query.orderName)
     if (!name) return { orders: [], error: 'Order number not recognised' }
     q = q.eq('order_name', name)
   } else if ('phone' in query) {

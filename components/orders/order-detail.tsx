@@ -17,10 +17,13 @@ import { fmtDay, fmtDayTime, fmtTime } from '@/lib/orders/time'
 import { orderProgress, STEP_LABELS } from '@/lib/orders/progress'
 import { customerMessage, waMeMessageLink, type MessageFacts, type MessageLang } from '@/lib/orders/customer-message'
 import { flexshipOrderMessage, waMeLink, type ChaseItem } from '@/lib/orders/flexship-message'
-import { CaseActionDialog, StagePill } from './orders-dashboard'
+import { CaseActionDialog, ChannelTag, StagePill } from './orders-dashboard'
 
 interface Status {
   order_name: string
+  channel: string
+  marketplace_order_id: string | null
+  ship_by_at: string | null
   stage: string
   stage_label: string
   placed_at: string | null
@@ -68,6 +71,8 @@ interface CaseItem {
 interface Detail {
   status: Status
   shopify_link: string | null
+  /** "Open in TikTok Seller Center" / "Open in Shopee Seller Centre" (TikTok / Shopee orders). */
+  seller_link: { label: string; url: string } | null
   checked_in_at: string | null
   cases: CaseItem[]
   /** Set when the order is stuck at Flexship (lib/orders/chase.ts loadFlexshipCard). */
@@ -82,7 +87,13 @@ const KIND_LABELS: Record<string, string> = {
 }
 /** Same text as lib/orders/facts.ts COURIER_READ_MARKER (kept here: a client file). */
 const COURIER_READ_MARKER = 'Courier page read (no scans yet)'
-const SOURCE_LABELS: Record<string, string> = { shopify: 'Shopify', flexship: 'Flexship', courier: 'J&T' }
+const SOURCE_LABELS: Record<string, string> = { shopify: 'Shopify', flexship: 'Flexship', courier: 'J&T', tiktok: 'TikTok', shopee: 'Shopee' }
+
+/** TikTok / Shopee buyers are only ever contacted in the platform chat (handbook). */
+export function marketplaceChatNote(channel: string): string {
+  const where = channel === 'shopee' ? 'Shopee' : 'TikTok'
+  return `Reply in the ${where} chat — never type a phone number there; send the CS number picture (or the OEM number picture for custom/bulk/corporate).`
+}
 const btn = 'inline-flex items-center justify-center gap-2 min-h-11! px-3 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50'
 const btnDark = `${btn} bg-[#0A0A0A] text-[#FFD700] hover:bg-black`
 const btnLight = `${btn} border border-gray-200 bg-white text-gray-700 hover:bg-gray-50`
@@ -291,7 +302,8 @@ export function OrderDetail({ orderName }: { orderName: string }) {
   const s = data.status
   const open = data.cases.filter((c) => c.status === 'open' || c.status === 'acknowledged')
   const closed = data.cases.filter((c) => c.status === 'resolved' || c.status === 'auto_resolved')
-  const canMessage = s.stage !== 'cancelled'
+  const market = s.channel === 'tiktok' || s.channel === 'shopee'
+  const canMessage = s.stage !== 'cancelled' && !market
 
   const caseCard = (c: CaseItem) => (
     <li key={c.id} className="rounded-lg border border-gray-200 p-3" data-testid="case-card">
@@ -325,7 +337,8 @@ export function OrderDetail({ orderName }: { orderName: string }) {
       {/* Top card: order no, status, one plain line, progress */}
       <div className="bg-white rounded-xl shadow-sm p-4 space-y-3">
         <div className="flex flex-wrap items-center gap-2" data-testid="order-head">
-          <h1 className="text-3xl font-bold text-[#0A0A0A]">{s.order_name}</h1>
+          <h1 className="text-3xl font-bold text-[#0A0A0A] break-all">{s.order_name}</h1>
+          <ChannelTag channel={s.channel} />
           <StagePill stage={s.stage} label={s.stage_label} />
           {s.is_test && <span className="text-xs text-gray-400">(Shopify test order)</span>}
           {s.sent_by_hand && <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800" data-testid="sent-by-hand">{s.hand_label ?? 'Sent by hand (Office)'}</span>}
@@ -357,18 +370,25 @@ export function OrderDetail({ orderName }: { orderName: string }) {
             ) : '–'}
           </Fact>
           <Fact label="Expected delivery">{s.expected_delivery_day ? `by ${fmtDay(s.expected_delivery_day)}` : '–'}</Fact>
+          {market && <Fact label={`${s.channel === 'shopee' ? 'Shopee' : 'TikTok'} ship-by`}><span data-testid="ship-by">{s.ship_by_at ? fmtDayTime(s.ship_by_at) : '–'}</span></Fact>}
         </dl>
-        {(data.shopify_link || s.flexship_link) && (
+        {(data.shopify_link || data.seller_link || s.flexship_link) && (
           <div className="flex flex-wrap gap-x-4 border-t border-gray-50 pt-1">
-            {data.shopify_link && <ExtLink href={data.shopify_link} testId="link-shopify">Shopify order</ExtLink>}
+            {data.shopify_link && !market && <ExtLink href={data.shopify_link} testId="link-shopify">Shopify order</ExtLink>}
+            {data.seller_link && <ExtLink href={data.seller_link.url} testId="link-seller">{data.seller_link.label}</ExtLink>}
             {s.flexship_link && <ExtLink href={s.flexship_link} testId="link-flexship">Flexship parcel</ExtLink>}
           </div>
         )}
       </div>
 
       {/* Actions */}
-      {(canMessage || open.length > 0) && (
+      {(canMessage || market || open.length > 0) && (
         <div className="space-y-3" data-testid="actions">
+          {market && (
+            <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="marketplace-chat-note">
+              <MessageCircle size={14} className="inline -mt-0.5 mr-1" />{marketplaceChatNote(s.channel)}
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             {canMessage && <Toggle open={msg === 'customer'} onClick={() => setMsg(msg === 'customer' ? null : 'customer')} testId="open-message-customer">Message customer</Toggle>}
             {data.flexship && <Toggle open={msg === 'flexship'} onClick={() => setMsg(msg === 'flexship' ? null : 'flexship')} testId="open-message-flexship">Message Flexship</Toggle>}
@@ -432,9 +452,9 @@ export function OrderDetail({ orderName }: { orderName: string }) {
                     <span className="min-w-0 break-words">
                       {e.source === 'courier' && e.raw_label === COURIER_READ_MARKER ? (
                         // Not a scan: the courier page was read and had none yet.
-                        <span className="text-gray-500" data-testid="courier-read-marker">{e.raw_label} · {s.courier === 'GDEX' ? 'GDEX' : 'J&T'}</span>
+                        <span className="text-gray-500" data-testid="courier-read-marker">{e.raw_label} · {market ? (s.courier ?? 'Courier') : s.courier === 'GDEX' ? 'GDEX' : 'J&T'}</span>
                       ) : (<>
-                      <span className={cn('font-medium', e.kind === 'problem' || e.kind === 'refused' || e.kind === 'insufficient_stock' ? 'text-red-700' : 'text-gray-900')}>{KIND_LABELS[e.kind] ?? e.kind}</span>
+                      <span className={cn('font-medium', e.kind === 'problem' || e.kind === 'refused' || e.kind === 'insufficient_stock' ? 'text-red-700' : 'text-gray-900')}>{market && e.kind === 'picked_up' ? 'Picked up by courier' : KIND_LABELS[e.kind] ?? e.kind}</span>
                       <span className="text-gray-500"> · {e.source === 'courier' && s.courier === 'GDEX' ? 'GDEX' : SOURCE_LABELS[e.source] ?? e.source}{e.place ? ` · ${e.place}` : ''}{e.raw_label && e.source !== 'courier' ? ` · ${e.raw_label}` : ''}</span>
                       </>)}
                     </span>

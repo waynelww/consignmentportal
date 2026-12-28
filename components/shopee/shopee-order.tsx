@@ -3,6 +3,7 @@
 // /admin/shopee/[orderSn] — one Shopee order, read live (read-only). Only three buttons: Copy order
 // SN, Copy tracking no, Open in Seller Centre (a link).
 import { useCallback, useEffect, useState } from 'react'
+import { TrackerLink } from '@/components/orders/tracker-link'
 import Link from 'next/link'
 import { ArrowLeft, Copy, ExternalLink, Loader2 } from 'lucide-react'
 import { MASKED_NOTE, fmtMyt, fmtRm, statusLabel } from '@/lib/shopee/status'
@@ -46,6 +47,7 @@ export function ShopeeOrder({ orderSn }: { orderSn: string }) {
         <Link href="/admin/shopee" className={btnLight} data-testid="shopee-back"><ArrowLeft className="h-4 w-4" /> Shopee orders</Link>
         <h1 className="text-lg font-bold font-mono break-all">{sn}</h1>
         {order && <StatusChip status={order.status} />}
+        <TrackerLink channel="shopee" id={sn} />
       </div>
       <TestBanner env={env} />
 

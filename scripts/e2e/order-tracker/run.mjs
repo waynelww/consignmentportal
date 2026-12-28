@@ -1460,6 +1460,270 @@ async function apiChecks(cookies, appLog) {
   })
 }
 
+// ── TikTok Shop + Shopee orders in the tracker (mock TikTok, mock Shopee, mock Flexship) ───────
+const TT = 'http://127.0.0.1:8603'
+const SP = 'http://127.0.0.1:8602'
+const TT_LATE = '576461413000007001' // awaiting shipment, ship-by passed → in Flexship (found by marketplace id), missed ship-by
+const TT_DELIVERED = '576461413000007002' // delivered by TikTok's own tracking
+const TT_UNPAID = '576461413000007003' // never tracked
+const SP_REFUSED = '251226TRK0001' // Flexship's error log refuses its SKU GX-NOPE
+const SP_SHIPPED = '251226TRK0002' // Shopee's own tracking: picked up, in transit
+const mctl = async (base, p, body = {}) => (await fetch(`${base}/ctl/${p}`, { method: 'POST', body: JSON.stringify(body) })).json()
+const secretRows = (rows) => rest('hr_secrets?on_conflict=key', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify(rows.map(([key, value]) => ({ key, value, updated_at: new Date().toISOString() }))) })
+
+async function startMarketMocks() {
+  procs.push(spawn('node', [path.join(root, 'scripts/e2e/tiktok/mock-tiktok.mjs')], { env: { PATH: process.env.PATH, MOCK_TIKTOK_APP_KEY: 'mock-app-key', MOCK_TIKTOK_APP_SECRET: 'mock-app-secret-not-real' }, stdio: 'inherit' }))
+  procs.push(spawn('node', [path.join(root, 'scripts/e2e/shopee/mock-shopee.mjs')], { env: { PATH: process.env.PATH, MOCK_SHOPEE_PARTNER_KEY: 'mock-partner-key-not-real' }, stdio: 'inherit' }))
+  await sleep(800)
+  await mctl(TT, 'reset'); await mctl(SP, 'reset')
+  await mctl(TT, 'set', { tracker: true }); await mctl(SP, 'set', { tracker: true })
+  // Connected as if the seller had gone through each platform's connect flow (that flow has its own E2E).
+  const tt = await mctl(TT, 'grant')
+  const sp = await mctl(SP, 'grant')
+  const nowIso = new Date().toISOString()
+  await rest('hr_secrets?key=in.(order_tracker_tiktok_cursor,order_tracker_shopee_cursor)', { method: 'DELETE' })
+  await secretRows([
+    ['tiktok_tokens', JSON.stringify({ access_token: tt.access_token, refresh_token: tt.refresh_token, access_expires_at: new Date(tt.access_token_expire_in * 1000).toISOString(), refresh_expires_at: new Date(tt.refresh_token_expire_in * 1000).toISOString(), status: 'ok' })],
+    ['tiktok_shop', JSON.stringify({ shop_id: '7494001122334455', shop_cipher: 'ROW_mockcipher_MY', shop_name: 'Xocks Mock Shop', region: 'MY', connected_at: nowIso })],
+    ['shopee_shop_id', '777001'], ['shopee_access_token', sp.access_token], ['shopee_refresh_token', sp.refresh_token],
+    ['shopee_access_expires_at', new Date(Date.now() + sp.expire_in * 1000).toISOString()], ['shopee_refresh_expires_at', new Date(Date.now() + 30 * 86400_000).toISOString()],
+    ['shopee_connected_at', nowIso], ['shopee_env', 'test'], ['shopee_shop_name', 'Xocks Mock Shopee'],
+  ])
+  await rest('hr_secrets?key=eq.shopee_status', { method: 'DELETE' })
+  // Flexship: the TikTok order is in the Delivery Order list (by its Marketplace Order ID); the Shopee
+  // one sits in the error log, refused for one SKU.
+  await fetch('http://127.0.0.1:8556/market', { method: 'POST', body: JSON.stringify({ [TT_LATE]: '#27801' }) })
+  await fetch('http://127.0.0.1:8556/errorlog', { method: 'POST', body: JSON.stringify({ [SP_REFUSED]: [['GX-NOPE', 'Product not found in the product management']] }) })
+  await fetch('http://127.0.0.1:8556/clearlog', { method: 'POST' })
+}
+const marketEnv = {
+  TIKTOK_APP_KEY: 'mock-app-key', TIKTOK_APP_SECRET: 'mock-app-secret-not-real', TIKTOK_AUTH_BASE: TT, TIKTOK_API_BASE: TT,
+  SHOPEE_BASE_URL: SP, SHOPEE_SELLER_URL: `${SP}/seller`, SHOPEE_PARTNER_ID: '1261005', SHOPEE_PARTNER_KEY: 'mock-partner-key-not-real', SHOPEE_ENV: 'test',
+}
+const mkName = (c, id) => `${c === 'tiktok' ? 'TikTok' : 'Shopee'} ${id}`
+const mkHref = (c, id) => `/admin/orders/${encodeURIComponent(mkName(c, id))}`
+
+async function marketSyncChecks(cookies) {
+  const S = 'marketplace sync'
+  await check(S, 'the 30-min job reads TikTok and Shopee (backfill, then incremental)', async () => {
+    let r = null
+    for (let i = 0; i < 6; i++) {
+      r = await api(3000, null, '/api/cron/order-tracker-sync', { headers: { authorization: `Bearer ${CRON}` } })
+      ok(r.status === 200, `HTTP ${r.status}`)
+      const cp = await rest('hr_secrets?select=key,value&key=in.(order_tracker_tiktok_cursor,order_tracker_shopee_cursor)')
+      if (cp.length === 2 && cp.every((c) => JSON.parse(c.value).phase === 'update')) return `${i + 1} run(s); ${JSON.stringify({ tiktok: r.body?.tiktok?.tracked, shopee: r.body?.shopee?.tracked })}`
+    }
+    throw new Error(`backfill not finished: ${JSON.stringify(r?.body).slice(0, 300)}`)
+  })
+  const rows = await rest('order_tracking?select=*&channel=in.(tiktok,shopee)')
+  const by = (id) => rows.find((o) => o.marketplace_order_id === id)
+  await check(S, 'paid orders tracked, unpaid skipped, names "TikTok …" / "Shopee …"', async () => {
+    ok(rows.length === 4, `${rows.length} rows: ${rows.map((o) => o.order_name).join(', ')}`)
+    ok(!by(TT_UNPAID), 'unpaid TikTok order tracked')
+    for (const [c, id] of [['tiktok', TT_LATE], ['tiktok', TT_DELIVERED], ['shopee', SP_REFUSED], ['shopee', SP_SHIPPED]]) {
+      ok(by(id)?.order_name === mkName(c, id) && by(id)?.channel === c && by(id)?.shopify_order_id === null, `${id}: ${JSON.stringify(by(id)?.order_name)}`)
+    }
+  })
+  await check(S, 'TikTok order found in Flexship by its marketplace ID; missed ship-by case', async () => {
+    const o = by(TT_LATE)
+    ok(o.flexship_order_id || o.delivery_order_id || o.stage === 'in_flexship', `stage ${o.stage}`)
+    ok(o.ship_by_at && new Date(o.ship_by_at) < new Date(), `ship_by_at ${o.ship_by_at}`)
+    const cs = await rest(`cases?select=type,status&order_tracking_id=eq.${o.id}`)
+    ok(cs.some((c) => c.type === 'missed_ship_by' && c.status !== 'closed'), JSON.stringify(cs))
+    const log = await flexLog()
+    ok(log.some((l) => l.route === 'account/order' && l.ref === TT_LATE), 'no marketplace-id search in the Flexship log')
+    return o.stage
+  })
+  await check(S, 'Shopee order refused by Flexship for SKU GX-NOPE', async () => {
+    const o = by(SP_REFUSED)
+    const cs = await rest(`cases?select=type,summary&order_tracking_id=eq.${o.id}`)
+    const c = cs.find((x) => x.type === 'refused_by_flexship')
+    ok(c && /GX-NOPE/.test(c.summary ?? ''), JSON.stringify(cs))
+    return `${o.stage}: ${c.summary}`
+  })
+  await check(S, 'TikTok order delivered by TikTok\'s own tracking; Shopee order in transit', async () => {
+    ok(by(TT_DELIVERED).stage === 'delivered' && by(TT_DELIVERED).delivered_at, `${by(TT_DELIVERED).stage}`)
+    ok(['in_transit', 'picked_up', 'out_for_delivery'].includes(by(SP_SHIPPED).stage), by(SP_SHIPPED).stage)
+    return `${by(TT_DELIVERED).stage}; ${by(SP_SHIPPED).stage}`
+  })
+  await check(S, 'no buyer phone or address stored; no tokens in the run log', async () => {
+    const all = JSON.stringify(rows) + JSON.stringify(await rest('order_tracking_events?select=*&source=in.(tiktok,shopee)')) + JSON.stringify(await rest('order_tracker_runs?select=*'))
+    ok(!/\+?60\s?1\d[\d\s-]{7,}|Jalan |mock-access-|mock-refresh-/.test(all), 'phone, address or token found')
+  })
+  await check(S, 'API: channel filter, search by marketplace ID, boxes and Needs action cover every channel', async () => {
+    const tt = (await api(3000, cookies.admin, '/api/admin/orders?channel=tiktok')).body
+    ok(tt.orders.length === 2 && tt.orders.every((o) => o.channel === 'tiktok'), tt.orders.map((o) => o.order_name).join(', '))
+    const web = (await api(3000, cookies.admin, '/api/admin/orders?channel=web')).body
+    ok(web.orders.length > 0 && web.orders.every((o) => o.channel === 'web'), 'web chip')
+    const q = (await api(3000, cookies.admin, `/api/admin/orders?q=${SP_REFUSED}`)).body
+    ok(q.orders.length === 1 && q.orders[0].order_name === mkName('shopee', SP_REFUSED), JSON.stringify(q.orders.map((o) => o.order_name)))
+    const all = (await api(3000, cookies.admin, '/api/admin/orders')).body
+    ok(all.needs_action.some((n) => n.channel === 'tiktok' && n.type === 'missed_ship_by'), 'no TikTok missed ship-by in Needs action')
+    ok(all.needs_action.some((n) => n.channel === 'shopee' && n.type === 'refused_by_flexship'), 'no Shopee refusal in Needs action')
+    ok((await api(3000, cookies.admin, '/api/admin/orders?channel=web')).body.counts.needs_action === all.counts.needs_action, 'boxes change with the channel chip')
+    return `needs action ${all.counts.needs_action}`
+  })
+  await check(S, 'order status by bare marketplace id', async () => {
+    const r = await api(3000, cookies.admin, `/api/admin/orders/${TT_LATE}`)
+    ok(r.status === 200 && r.body?.status?.order_name === mkName('tiktok', TT_LATE), `${r.status} ${JSON.stringify(r.body?.status).slice(0, 200)}`)
+  })
+}
+
+async function marketplaceFlow(browser, cookies, vp, phone) {
+  const S = `marketplace ${vp.width}`
+  const context = await browser.newContext({ viewport: vp, permissions: ['clipboard-read', 'clipboard-write'], ...(phone ? { isMobile: true, hasTouch: true } : {}) })
+  await context.addCookies(cookies.admin)
+  const page = await context.newPage()
+  const w = watch(page, S)
+  try {
+    await page.goto('http://localhost:3000/admin/orders')
+    await listReady(page)
+    const shown = async () => {
+      await listReady(page)
+      const sel = phone ? '[data-testid="order-card"]:visible' : '[data-testid="orders-table"] tbody tr'
+      return page.locator(sel).evaluateAll((els) => els.map((e) => ({ text: e.textContent ?? '', ch: e.querySelector('[data-testid="channel-tag"]')?.getAttribute('data-channel') ?? null })).filter((r) => r.ch))
+    }
+    await check(S, 'channel chips All · Web · TikTok · Shopee', async () => {
+      const labels = []
+      for (const c of ['all', 'web', 'tiktok', 'shopee']) { await tid(page, `channel-chip-${c}`).waitFor(); labels.push(((await tid(page, `channel-chip-${c}`).textContent()) ?? '').trim()) }
+      ok(labels.join(' ') === 'All Web TikTok Shopee', labels.join(' · '))
+      await tapTargets(page, ['channel-chip-all', 'channel-chip-web', 'channel-chip-tiktok', 'channel-chip-shopee'])
+    })
+    await check(S, 'All shows every channel, each row tagged', async () => {
+      const r = await shown()
+      const chs = new Set(r.map((x) => x.ch))
+      ok(chs.has('web') && chs.has('tiktok') && chs.has('shopee'), [...chs].join(','))
+      return `${r.length} rows`
+    })
+    for (const [c, n] of [['tiktok', 2], ['shopee', 2]]) {
+      await check(S, `${c} chip shows only ${c} orders`, async () => {
+        const needsBefore = (await tid(page, 'box-needs-count').textContent()) ?? ''
+        await tid(page, `channel-chip-${c}`).click()
+        const r = await shown()
+        ok(r.length === n && r.every((x) => x.ch === c), JSON.stringify(r.map((x) => x.ch)))
+        ok(((await tid(page, 'box-needs-count').textContent()) ?? '') === needsBefore, 'Needs action count changed with the chip')
+        ok((await tid(page, `channel-chip-${c}`).getAttribute('aria-pressed')) === 'true', 'chip not shown as on')
+      })
+    }
+    await check(S, 'web chip shows only web orders', async () => {
+      await tid(page, 'channel-chip-web').click()
+      const r = await shown()
+      ok(r.length > 0 && r.every((x) => x.ch === 'web'), JSON.stringify([...new Set(r.map((x) => x.ch))]))
+      await tid(page, 'channel-chip-all').click()
+      await listReady(page)
+    })
+    await check(S, 'search by TikTok order number', async () => {
+      await tid(page, 'order-search').fill(TT_LATE)
+      await tid(page, 'order-search-go').click()
+      const r = await shown()
+      ok(r.length === 1 && r[0].ch === 'tiktok' && r[0].text.includes(TT_LATE), JSON.stringify(r))
+      await tid(page, 'order-search').fill('')
+      await tid(page, 'order-search-go').click()
+      await listReady(page)
+    })
+    await check(S, 'Needs action: missed ship-by (Flexship) and the Shopee refusal', async () => {
+      await tid(page, 'needs-list').waitFor()
+      const items = await tid(page, 'needs-item').evaluateAll((els) => els.map((e) => e.textContent ?? ''))
+      const tt = items.find((t) => t.includes(TT_LATE))
+      ok(tt && /Missed TikTok ship-by/.test(tt) && /Flexship/.test(tt), `TikTok item: ${JSON.stringify(tt)}`)
+      ok(items.some((t) => t.includes(SP_REFUSED) && /GX-NOPE|Refused/i.test(t)), 'no Shopee refusal item')
+    })
+    await check(S, 'list page: no overflow', async () => noOverflow(page))
+    await w.assertClean('orders list')
+
+    // ── Order pages ──
+    const order = async (c, id) => {
+      await page.goto(`http://localhost:3000${mkHref(c, id)}`)
+      await tid(page, 'order-head').waitFor({ timeout: 30_000 })
+    }
+    await check(S, `TikTok ${TT_LATE}: tag, Seller Center link, ship-by, chat note, no Message customer`, async () => {
+      await order('tiktok', TT_LATE)
+      ok((await tid(page, 'order-head').locator('[data-testid="channel-tag"]').getAttribute('data-channel')) === 'tiktok', 'tag')
+      ok(/Open in TikTok Seller Center/.test((await tid(page, 'link-seller').textContent()) ?? ''), 'seller link')
+      ok(/^https?:\/\//.test((await tid(page, 'link-seller').getAttribute('href')) ?? ''), 'seller link href')
+      ok(await tid(page, 'ship-by').isVisible(), 'ship-by fact')
+      const note = (await tid(page, 'marketplace-chat-note').textContent()) ?? ''
+      ok(/TikTok chat/.test(note) && /never type a phone number/.test(note) && /OEM number picture/.test(note), note)
+      ok(!(await tid(page, 'open-message-customer').count()) && !(await tid(page, 'message-customer').count()), 'Message customer shown')
+      ok(!(await tid(page, 'link-shopify').count()), 'Shopify link shown')
+    })
+    await check(S, 'TikTok: missed ship-by case card', async () => {
+      const t = (await tid(page, 'open-problems').textContent()) ?? ''
+      ok(/Missed ship-by/.test(t) && /Missed TikTok ship-by/.test(t), t.slice(0, 200))
+    })
+    await check(S, 'TikTok: Message Flexship names "TikTok …" and its Seller SKUs', async () => {
+      await openCard(page, 'flexship')
+      const t = await tid(page, 'fx-text').inputValue().catch(async () => (await tid(page, 'fx-text').textContent()) ?? '')
+      ok(t.includes(mkName('tiktok', TT_LATE)) && /H6/.test(t), t.slice(0, 300))
+      await tapTargets(page, ['fx-copy', 'fx-open-wa', 'open-message-flexship', 'link-seller', 'details-toggle', 'back-to-orders'])
+    })
+    await check(S, 'TikTok: details fold opens', async () => { await openDetails(page) })
+    await check(S, 'TikTok order page: no overflow', async () => noOverflow(page))
+    await check(S, `Shopee ${SP_REFUSED}: Seller Centre link, refused for GX-NOPE, Shopee chat note`, async () => {
+      await order('shopee', SP_REFUSED)
+      ok((await tid(page, 'order-head').locator('[data-testid="channel-tag"]').getAttribute('data-channel')) === 'shopee', 'tag')
+      ok(/Open in Shopee Seller Centre/.test((await tid(page, 'link-seller').textContent()) ?? ''), 'seller link')
+      ok(/GX-NOPE/.test((await tid(page, 'open-problems').textContent()) ?? ''), 'refusal case')
+      ok(/Shopee chat/.test((await tid(page, 'marketplace-chat-note').textContent()) ?? ''), 'chat note')
+      ok(!(await tid(page, 'open-message-customer').count()), 'Message customer shown')
+      await noOverflow(page)
+    })
+    await check(S, `TikTok ${TT_DELIVERED}: delivered by TikTok tracking`, async () => {
+      await order('tiktok', TT_DELIVERED)
+      ok((await tid(page, 'step-delivered').getAttribute('data-state')) === 'done', 'delivered step not done')
+      await noOverflow(page)
+    })
+    await check(S, `Shopee ${SP_SHIPPED}: shipped, not delivered`, async () => {
+      await order('shopee', SP_SHIPPED)
+      ok((await tid(page, 'step-shipped').getAttribute('data-state')) === 'done', 'shipped step')
+      ok((await tid(page, 'step-delivered').getAttribute('data-state')) !== 'done', 'delivered step')
+      await openDetails(page)
+      ok(/Departed from sorting centre/.test((await tid(page, 'timeline').textContent()) ?? ''), 'Shopee tracking event missing')
+      await noOverflow(page)
+    })
+    await check(S, 'back to Orders', async () => {
+      await tid(page, 'back-to-orders').click()
+      await page.waitForURL(/\/admin\/orders(\?|$)/)
+      await listReady(page)
+    })
+    await w.assertClean('order pages')
+
+    // ── The platform pages link to the tracker ──
+    for (const [c, id, p] of [['tiktok', TT_LATE, `/admin/tiktok/${TT_LATE}`], ['shopee', SP_REFUSED, `/admin/shopee/${SP_REFUSED}`]]) {
+      await check(S, `${p}: "Tracker: <status> · open in Orders"`, async () => {
+        await page.goto(`http://localhost:3000${p}`)
+        await tid(page, 'tracker-link').waitFor({ timeout: 30_000 })
+        const t = (await tid(page, 'tracker-link').textContent()) ?? ''
+        ok(/Tracker:/.test(t) && /open in Orders/.test(t), t)
+        await tid(page, 'tracker-link').getByRole('link', { name: 'open in Orders' }).click()
+        await page.waitForURL((u) => decodeURIComponent(u.pathname) === `/admin/orders/${mkName(c, id)}`)
+        await tid(page, 'order-head').waitFor()
+        await noOverflow(page)
+      })
+    }
+    await w.assertClean('platform pages')
+  } finally {
+    await context.close()
+  }
+}
+
+async function marketReadOnlyChecks() {
+  const S = 'marketplace read-only'
+  for (const [name, base] of [['TikTok', TT], ['Shopee', SP]]) {
+    await check(S, `${name}: only allow-listed read calls`, async () => {
+      const s = await (await fetch(`${base}/ctl/state`)).json()
+      ok(!s.violations.length, s.violations.join(', '))
+      return Object.entries(s.calls).map(([k, v]) => `${k} ×${v}`).join(', ')
+    })
+  }
+  await check(S, 'Flexship: GET only after sign-in', async () => {
+    const log = await flexLog()
+    const bad = log.filter((l) => l.method !== 'GET' && l.route !== 'account/login/getForm')
+    ok(!bad.length, JSON.stringify(bad.slice(0, 3)))
+    return `${log.length} requests`
+  })
+}
+
 // ── Main ────────────────────────────────────────────────────────────────────────────────────
 async function main() {
   const started = new Date()
@@ -1488,6 +1752,15 @@ async function main() {
     await messageSweepFlow(browser, cookies, { width: 390, height: 844 })
     await notConnectedFlow(browser, cookies)
     b.app.stop()
+    // TikTok Shop + Shopee: the same app with both platforms connected (mocks in tracker mode).
+    a.app.stop()
+    await sleep(1500)
+    await startMarketMocks()
+    await startApp(3000, { ...flexEnv, ...shopEnv, ...marketEnv })
+    await marketSyncChecks(cookies)
+    await marketplaceFlow(browser, cookies, { width: 1280, height: 900 }, false)
+    await marketplaceFlow(browser, cookies, { width: 390, height: 844 }, true)
+    await marketReadOnlyChecks()
   } finally {
     await browser.close()
     for (const p of procs) { try { p.stop ? p.stop() : p.kill() } catch {} }

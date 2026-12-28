@@ -18,15 +18,24 @@ const ALLOWED = new Set(Object.values(P))
 
 let st
 function reset() {
-  st = { calls: {}, violations: [], badSigns: 0, tokenN: 0, access: new Set(), refresh: new Set(), masked: true, rateLimit: 0, failRefresh: false, maxDetailBatch: 0, lastShopInfoToken: null }
+  st = { calls: {}, violations: [], badSigns: 0, tokenN: 0, access: new Set(), refresh: new Set(), masked: true, rateLimit: 0, failRefresh: false, maxDetailBatch: 0, lastShopInfoToken: null, tracker: false }
 }
 reset()
 
 // ── Fake shop: 62 orders in the last ~3 days, 3 orders ~20 days ago ──────────────────────────
 const STATUSES = ['READY_TO_SHIP', 'PROCESSED', 'SHIPPED', 'COMPLETED', 'CANCELLED', 'TO_RETURN', 'UNPAID', 'TO_CONFIRM_RECEIVE', 'SOMETHING_NEW']
 const now = () => Math.floor(Date.now() / 1000)
+// The order tracker E2E (/ctl/set {tracker:true}): 2 orders — one Flexship refuses for its SKU,
+// one shipped (Shopee's own tracking: picked up, in transit).
+function trackerOrders(t) {
+  return [
+    { order_sn: '251226TRK0001', order_status: 'READY_TO_SHIP', create_time: t - 86400, ship_by: t + 2 * 86400, buyer_username: 'sara_refused', items: [['Gift socks', 'Red', 'GX-NOPE', 1, 15]] },
+    { order_sn: '251226TRK0002', order_status: 'SHIPPED', create_time: t - 2 * 86400, ship_by: t - 86400 + 3600, buyer_username: 'sam_shipped', items: [['Crew socks', 'White', 'H6', 3, 12]] },
+  ]
+}
 function orders() {
   const t = now()
+  if (st.tracker) return trackerOrders(t)
   const list = []
   for (let i = 0; i < 62; i++) {
     list.push({
@@ -48,7 +57,7 @@ function detail(o) {
     order_sn: o.order_sn, order_status: o.order_status, create_time: o.create_time, update_time: o.create_time + 60,
     buyer_user_id: 900000 + Number(o.order_sn.slice(-4)), buyer_username: o.buyer_username, currency: 'MYR', total_amount: total(o),
     pay_time: o.order_status === 'UNPAID' ? 0 : o.create_time + 120, payment_method: 'Online Banking', shipping_carrier: 'SPX Express (West Malaysia)',
-    estimated_shipping_fee: 4.9, actual_shipping_fee: 4.9,
+    estimated_shipping_fee: 4.9, actual_shipping_fee: 4.9, ...(o.ship_by ? { ship_by_date: o.ship_by } : {}),
     item_list: o.items.map(([item_name, model_name, model_sku, q, p]) => ({ item_name, model_name: model_name ?? '', model_sku, model_quantity_purchased: q, model_discounted_price: p })),
     recipient_address: st.masked
       ? { name: 'Z****a', phone: '******44', full_address: '****, Kuala Lumpur', city: 'Kuala Lumpur' }
@@ -77,6 +86,8 @@ createServer(async (req, res) => {
     if (p === '/ctl/reset') { reset(); return json(res, 200, { ok: true }) }
     if (p === '/ctl/state') return json(res, 200, { ...st, access: [...st.access], refresh: [...st.refresh] })
     if (p === '/ctl/set') { Object.assign(st, b); return json(res, 200, { ok: true }) }
+    // A token pair as if the seller had connected (the order tracker E2E seeds hr_secrets with it).
+    if (p === '/ctl/grant') return json(res, 200, newTokens())
     if (p === '/ctl/expire-access') { st.access.clear(); return json(res, 200, { ok: true }) }
     if (p === '/ctl/revoke') { st.access.clear(); st.refresh.clear(); return json(res, 200, { ok: true }) }
     return json(res, 404, {})
@@ -122,9 +133,11 @@ createServer(async (req, res) => {
   if (p === P.shopInfo) { st.lastShopInfoToken = token; return json(res, 200, { error: '', message: '', shop_name: 'Xocks Test Shop', region: 'MY', status: 'NORMAL' }) }
   if (p === P.orderList) {
     const from = Number(q.get('time_from')); const to = Number(q.get('time_to'))
-    if (q.get('time_range_field') !== 'create_time' || !(to > from) || to - from > 15 * 86400) return json(res, 400, { error: 'error_param', message: 'bad time range' })
+    const field = q.get('time_range_field')
+    if (!['create_time', 'update_time'].includes(field) || !(to > from) || to - from > 15 * 86400) return json(res, 400, { error: 'error_param', message: 'bad time range' })
     const status = q.get('order_status')
-    const list = orders().filter((o) => o.create_time >= from && o.create_time <= to && (!status || o.order_status === status))
+    const at = (o) => (field === 'update_time' ? o.create_time + 60 : o.create_time)
+    const list = orders().filter((o) => at(o) >= from && at(o) <= to && (!status || o.order_status === status))
     const size = Math.min(100, Number(q.get('page_size')) || 20)
     const start = Number(q.get('cursor') || 0)
     const page = list.slice(start, start + size)
@@ -141,6 +154,13 @@ createServer(async (req, res) => {
   const o = orders().find((x) => x.order_sn === sn)
   if (!o) return json(res, 200, { error: 'logistics.order_not_found', message: 'order not found' })
   if (p === P.trackingNumber) return json(res, 200, { error: '', message: '', response: { tracking_number: `SPXMY0${sn.slice(-4)}` } })
+  if (p === P.trackingInfo && st.tracker) {
+    const info = o.order_status === 'SHIPPED' ? [
+      { update_time: o.create_time + 3600, description: 'Parcel picked up by courier', logistics_status: 'LOGISTICS_PICKUP_DONE' },
+      { update_time: o.create_time + 7200, description: 'Departed from sorting centre', logistics_status: 'LOGISTICS_DELIVERY_ON_GOING' },
+    ] : []
+    return json(res, 200, { error: '', message: '', response: { order_sn: sn, logistics_status: info.length ? 'LOGISTICS_DELIVERY_ON_GOING' : 'LOGISTICS_READY', tracking_info: info } })
+  }
   if (p === P.trackingInfo) {
     return json(res, 200, { error: '', message: '', response: { order_sn: sn, logistics_status: 'LOGISTICS_DELIVERY_DONE', tracking_info: [
       { update_time: o.create_time + 3600, description: 'Parcel picked up by courier', logistics_status: 'LOGISTICS_PICKUP_DONE' },

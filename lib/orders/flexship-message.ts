@@ -16,6 +16,7 @@
 import { normalizePhone } from '@/lib/gang/phone'
 import { isProductNotFound } from './stages'
 import { fmtDayTime } from './time'
+import { isMarketplace } from './types'
 import type { StuckAt } from './types'
 
 /** The Flexship people tagged at the start of every message (plain text; WhatsApp does not turn them into real tags). */
@@ -38,7 +39,10 @@ export interface ShipTo {
 
 export interface ChaseItem {
   orderId: string
+  /** "#28119" (web) or "TikTok 5764…" / "Shopee 2412…" (marketplace). */
   orderName: string
+  /** 'web' (default) | 'tiktok' | 'shopee'. */
+  channel?: string | null
   /** The case the history is written on. */
   caseId: string
   caseNo: string
@@ -50,7 +54,7 @@ export interface ChaseItem {
   flexshipStatus: string | null
   refusedReason: string | null
   skus: string | null
-  /** The order's Shopify SKUs (named when Flexship refused it with "Product not found"). */
+  /** The order's own SKUs: Shopify line items for web orders, the platform's items for TikTok / Shopee (named when Flexship refused it with "Product not found"). */
   shopifySkus?: string | null
   /** Flexship says Insufficient Stock (flexship_stock_issue): asked about separately. */
   stockIssue?: boolean
@@ -71,6 +75,8 @@ export interface FlexshipAsk {
 /** The Flexship stuck points, in the order the message lists them, with the ask for each. */
 export const FLEXSHIP_ASKS: FlexshipAsk[] = [
   { stuckAt: 'Shopify → Flexship', ask: "these orders didn't come into Flexship, can help create them today?", need: 'create order' },
+  { stuckAt: 'TikTok → Flexship', ask: "these TikTok orders didn't come into Flexship, can help pull them in today?", need: 'pull in from TikTok' },
+  { stuckAt: 'Shopee → Flexship', ask: "these Shopee orders didn't come into Flexship, can help pull them in today?", need: 'pull in from Shopee' },
   { stuckAt: 'Flexship (not packed)', ask: 'these are still not packed, can check and arrange to ship today?', need: 'ship today' },
   { stuckAt: 'Flexship (packed, not handed to courier)', ask: 'these are packed but not picked up yet, can make sure they go out in the next pickup?', need: 'go out in the next pickup' },
   { stuckAt: 'Flexship → Shopify (tracking not updated)', ask: 'these are shipped but Shopify still shows no tracking, can re-push the tracking?', need: 're-push tracking' },
@@ -117,8 +123,13 @@ export function fmtShipAddress(a: { address1?: string | null; address2?: string 
   return parts.length ? parts.join(', ') : null
 }
 
-/** Not in Flexship at all (no Delivery Order and no Flexship status): Flexship needs the ship-to to create it. */
-export const needsShipTo = (i: Pick<ChaseItem, 'deliveryOrderId' | 'flexshipStatus'>): boolean => !i.deliveryOrderId && !i.flexshipStatus
+/**
+ * A web order not in Flexship at all (no Delivery Order and no Flexship status): Flexship needs the
+ * ship-to to create it. Never for TikTok / Shopee orders: Flexship pulls those from the platform,
+ * and XCMS keeps no buyer phone or address.
+ */
+export const needsShipTo = (i: Pick<ChaseItem, 'deliveryOrderId' | 'flexshipStatus'> & Partial<Pick<ChaseItem, 'channel'>>): boolean =>
+  !isMarketplace(i.channel) && !i.deliveryOrderId && !i.flexshipStatus
 
 /** The SKUs Flexship named as not found ("Product not found: A B, C"), or [] (no list kept). */
 export function notFoundSkus(reason: string | null | undefined): string[] {
@@ -160,7 +171,8 @@ export function skuLine(item: Pick<ChaseItem, 'skus' | 'shopifySkus' | 'refusedR
 
 /** One order's block: header, what's needed, SKUs, (ship-to when not in Flexship), DO · status · since. */
 export function orderBlock(item: ChaseItem, extra?: string): string {
-  const lines = [`*${item.orderName}* (Shopify)`, `What's needed: ${askFor(item).need}`]
+  // Marketplace names already say the platform ("TikTok 5764…").
+  const lines = [isMarketplace(item.channel) ? `*${item.orderName}*` : `*${item.orderName}* (Shopify)`, `What's needed: ${askFor(item).need}`]
   const sku = skuLine(item)
   if (sku) lines.push(`SKU: ${sku}`)
   if (needsShipTo(item)) {

@@ -49,6 +49,12 @@ export function shopifySkusFromLabel(label: string | null | undefined): string |
   return label && label.startsWith(SHOPIFY_SKUS_PREFIX) ? label.slice(SHOPIFY_SKUS_PREFIX.length).trim() || null : null
 }
 
+/** The order's own SKUs from any channel's 'placed' event ("Shopify SKUs: …", "TikTok SKUs: …", "Shopee SKUs: …"). */
+export function orderSkusFromLabel(label: string | null | undefined): string | null {
+  const m = (label ?? '').match(/^(?:Shopify|TikTok|Shopee) SKUs: (.*)$/)
+  return m ? m[1].trim() || null : null
+}
+
 export interface ShopifyOrdersPage {
   orders: {
     edges: { cursor: string; node: ShopifyOrderNode }[]

@@ -5,20 +5,22 @@
  */
 import { json, requireOrdersAdmin } from '@/lib/orders/admin'
 import { loadFlexshipCard } from '@/lib/orders/chase'
-import { getOrderStatus, normaliseOrderName } from '@/lib/orders/status'
+import { getOrderStatus, resolveOrderName } from '@/lib/orders/status'
+import { sellerOrderLink } from '@/lib/orders/marketplace'
 import { CASE_TYPE_LABELS } from '@/lib/orders/types'
 import type { CaseEventRow, CaseRow } from '@/lib/orders/types'
 
 export async function GET(_request: Request, { params }: { params: Promise<{ orderName: string }> }) {
   const auth = await requireOrdersAdmin()
   if ('error' in auth) return auth.error
-  const name = normaliseOrderName(decodeURIComponent((await params).orderName))
-  if (!name) return json({ error: 'Order not found' }, 404)
-  const res = await getOrderStatus({ orderName: name }, { db: auth.db })
+  const typed = await resolveOrderName(auth.db, decodeURIComponent((await params).orderName))
+  if (!typed) return json({ error: 'Order not found' }, 404)
+  const res = await getOrderStatus({ orderName: typed }, { db: auth.db })
   const status = res.orders[0]
   if (!status) return json({ error: 'Order not found' }, 404)
+  const name = status.order_name
 
-  const { data: o } = await auth.db.from('order_tracking').select('id, shopify_order_id, checked_in_at, delivered_at').eq('order_name', name).maybeSingle()
+  const { data: o } = await auth.db.from('order_tracking').select('id, channel, shopify_order_id, marketplace_order_id, checked_in_at, delivered_at').eq('order_name', name).maybeSingle()
   const { data: cases } = await auth.db.from('cases').select('*').eq('order_tracking_id', o!.id).order('opened_at', { ascending: false })
   const caseIds = ((cases ?? []) as CaseRow[]).map((c) => c.id)
   const { data: events } = caseIds.length
@@ -29,11 +31,14 @@ export async function GET(_request: Request, { params }: { params: Promise<{ ord
   const nameOf = new Map(((people ?? []) as { id: string; full_name: string | null }[]).map((p) => [p.id, p.full_name ?? 'Staff']))
 
   const flexship = await loadFlexshipCard(auth.db, name, { stage: status.stage })
-  const shopifyId = String(o!.shopify_order_id).split('/').pop()
+  const shopifyId = o!.shopify_order_id ? String(o!.shopify_order_id).split('/').pop() : null
   const domain = process.env.SHOPIFY_STORE_DOMAIN
+  const seller = sellerOrderLink(o!.channel, o!.marketplace_order_id)
   return json({
     status,
     shopify_link: shopifyId && domain ? `https://${domain}/admin/orders/${shopifyId}` : null,
+    /** "Open in TikTok Seller Center" / "Open in Shopee Seller Centre" (TikTok / Shopee orders). */
+    seller_link: seller,
     checked_in_at: o!.checked_in_at,
     flexship,
     cases: ((cases ?? []) as CaseRow[]).map((c) => ({

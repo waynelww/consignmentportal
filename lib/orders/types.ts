@@ -27,6 +27,7 @@ export const BEFORE_DELIVERY: Stage[] = ['placed_paid', 'in_flexship', 'label', 
 export const TRACKER_CASE_TYPES = [
   'refused_by_flexship', 'insufficient_stock', 'fulfilled_not_shipped', 'not_shipped',
   'not_picked_up', 'stuck', 'problem_scan', 'late_delivery', 'tracking_not_in_shopify',
+  'missed_ship_by',
 ] as const
 export type TrackerCaseType = (typeof TRACKER_CASE_TYPES)[number]
 /**
@@ -46,16 +47,19 @@ export const CASE_TYPE_LABELS: Record<CaseType, string> = {
   problem_scan: 'J&T problem scan',
   late_delivery: 'Late delivery',
   tracking_not_in_shopify: 'Shipped, tracking not in Shopify',
+  missed_ship_by: 'Missed ship-by',
   flexship_link_down: 'Flexship stopped pulling orders',
   escalation: 'Escalation',
 }
 
 /** Case types that send an instant in-app notification when they open. */
-export const INSTANT_ALERT_TYPES: TrackerCaseType[] = ['refused_by_flexship', 'insufficient_stock', 'fulfilled_not_shipped', 'problem_scan', 'tracking_not_in_shopify']
+export const INSTANT_ALERT_TYPES: TrackerCaseType[] = ['refused_by_flexship', 'insufficient_stock', 'fulfilled_not_shipped', 'problem_scan', 'tracking_not_in_shopify', 'missed_ship_by']
 
 /** Where a parcel is stuck (said in every open case's summary). */
 export const STUCK_AT = [
   'Shopify → Flexship',
+  'TikTok → Flexship',
+  'Shopee → Flexship',
   'Flexship (not packed)',
   'Flexship (packed, not handed to courier)',
   'Flexship → Shopify (tracking not updated)',
@@ -71,7 +75,14 @@ export type ChaseWho = 'Flexship' | 'Courier' | 'Office'
 export type CaseStatus = 'open' | 'acknowledged' | 'resolved' | 'auto_resolved'
 export const OPEN_CASE_STATUSES: CaseStatus[] = ['open', 'acknowledged']
 
-export type EventSource = 'shopify' | 'flexship' | 'courier'
+export type EventSource = 'shopify' | 'flexship' | 'courier' | 'tiktok' | 'shopee'
+
+/** Sales channels the tracker follows. Web = Shopify. */
+export const CHANNELS = ['web', 'tiktok', 'shopee'] as const
+export type Channel = (typeof CHANNELS)[number]
+export const CHANNEL_LABELS: Record<Channel, string> = { web: 'Web', tiktok: 'TikTok', shopee: 'Shopee' }
+export const isMarketplace = (c: string | null | undefined): c is 'tiktok' | 'shopee' => c === 'tiktok' || c === 'shopee'
+export const channelOf = (c: string | null | undefined): Channel => (c === 'tiktok' || c === 'shopee' ? c : 'web')
 export type EventKind =
   | 'placed' | 'paid' | 'imported' | 'refused' | 'insufficient_stock' | 'label' | 'picked_up'
   | 'departed' | 'arrived' | 'out_for_delivery' | 'delivered' | 'problem' | 'fulfilled_in_shopify'
@@ -82,7 +93,12 @@ export type Region = 'peninsula' | 'east'
 /** A row of public.order_tracking. */
 export interface OrderRow {
   id: string
-  shopify_order_id: string
+  /** null for TikTok / Shopee rows (they carry marketplace_order_id). */
+  shopify_order_id: string | null
+  /** TikTok order id / Shopee order SN (null for web rows). */
+  marketplace_order_id?: string | null
+  /** The platform's ship-by time (TikTok / Shopee). */
+  ship_by_at?: string | null
   order_name: string
   channel: string
   placed_at: string | null

@@ -18,7 +18,7 @@ const ALLOWED = (m, p) => (m === 'GET' && [P.authorize, P.tokenGet, P.tokenRefre
 
 let st
 function reset() {
-  st = { calls: {}, violations: [], badSigns: 0, tokenN: 0, access: new Set(), refresh: new Set(), masked: true, rateLimit: 0, failRefresh: false, denyConnect: false, scope: false, noShop: false, emptyTracking: false, codes: new Set(), lastShopsToken: null, searchBodies: [] }
+  st = { calls: {}, violations: [], badSigns: 0, tokenN: 0, access: new Set(), refresh: new Set(), masked: true, rateLimit: 0, failRefresh: false, denyConnect: false, scope: false, noShop: false, emptyTracking: false, tracker: false, codes: new Set(), lastShopsToken: null, searchBodies: [] }
 }
 reset()
 
@@ -27,8 +27,18 @@ const STATUSES = ['AWAITING_SHIPMENT', 'AWAITING_COLLECTION', 'IN_TRANSIT', 'DEL
 const SHIPPED = new Set(['AWAITING_COLLECTION', 'IN_TRANSIT', 'DELIVERED', 'COMPLETED', 'PARTIALLY_SHIPPING'])
 const now = () => Math.floor(Date.now() / 1000)
 const idOf = (n) => `5764614130${String(n).padStart(8, '0')}`
+// The order tracker E2E (/ctl/set {tracker:true}): 3 orders only — one past its ship-by time,
+// one delivered (TikTok's own tracking), one unpaid.
+function trackerOrders(t) {
+  return [
+    { id: idOf(7001), status: 'AWAITING_SHIPMENT', create_time: t - 2 * 86400, ship_by: t - 86400, buyer: 'Tina Tracker', items: [['Crew socks', 'White', 'H6', 'skuA', 2, 12]] },
+    { id: idOf(7002), status: 'DELIVERED', create_time: t - 3 * 86400, buyer: 'Dina Delivered', items: [['Ankle socks', 'Grey', 'KB-8B', 'skuB', 1, 12]] },
+    { id: idOf(7003), status: 'UNPAID', create_time: t - 86400, buyer: 'Una Unpaid', items: [['Ankle socks', 'Grey', 'KB-8B', 'skuB', 1, 12]] },
+  ]
+}
 function orders() {
   const t = now()
+  if (st.tracker) return trackerOrders(t)
   const list = []
   for (let i = 0; i < 62; i++) {
     list.push({
@@ -51,6 +61,7 @@ function detail(o) {
   const hidden = ['UNPAID', 'ON_HOLD', 'CANCELLED'].includes(o.status)
   return {
     id: o.id, status: o.status, create_time: o.create_time, update_time: o.create_time + 60, paid_time: o.status === 'UNPAID' ? undefined : o.create_time + 120,
+    ...(o.ship_by ? { rts_sla_time: o.ship_by } : {}),
     buyer_message: o.id === idOf(1) ? 'Please pack nicely' : '', cancel_reason: o.status === 'CANCELLED' ? 'Buyer changed mind' : undefined,
     payment: { currency: 'MYR', sub_total: money(sub), shipping_fee: '4.90', seller_discount: '0.00', platform_discount: '0.00', total_amount: money(sub + 4.9) },
     payment_method_name: 'Online Banking', is_cod: false, shipping_provider: 'J&T Express', delivery_option_name: 'Standard Shipping', shipping_type: 'TIKTOK',
@@ -91,6 +102,8 @@ createServer(async (req, res) => {
     if (p === '/ctl/reset') { reset(); return json(res, 200, { ok: true }) }
     if (p === '/ctl/state') return json(res, 200, { ...st, access: [...st.access], refresh: [...st.refresh], codes: [...st.codes] })
     if (p === '/ctl/set') { Object.assign(st, b); return json(res, 200, { ok: true }) }
+    // A token pair as if the seller had connected (the order tracker E2E seeds hr_secrets with it).
+    if (p === '/ctl/grant') return json(res, 200, newTokens())
     if (p === '/ctl/expire-access') { st.access.clear(); return json(res, 200, { ok: true }) }
     if (p === '/ctl/revoke') { st.access.clear(); st.refresh.clear(); return json(res, 200, { ok: true }) }
     return json(res, 404, {})
@@ -146,9 +159,12 @@ createServer(async (req, res) => {
   if (p === P.search) {
     const b = raw ? JSON.parse(raw) : {}
     st.searchBodies.push(b)
-    const from = Number(b.create_time_ge); const to = Number(b.create_time_lt)
+    // Created in [create_time_ge, create_time_lt), or updated in [update_time_ge, update_time_lt) (update_time = create + 60).
+    const byUpdate = b.update_time_ge != null
+    const from = Number(byUpdate ? b.update_time_ge : b.create_time_ge); const to = Number(byUpdate ? b.update_time_lt : b.create_time_lt)
     if (!(to > from) || to - from > 16 * 86400) return fail(res, 36009003, 'bad time range')
-    const list = orders().filter((o) => o.create_time >= from && o.create_time < to && (!b.order_status || o.status === b.order_status))
+    const at = (o) => (byUpdate ? o.create_time + 60 : o.create_time)
+    const list = orders().filter((o) => at(o) >= from && at(o) < to && (!b.order_status || o.status === b.order_status))
     list.sort((a, c) => c.create_time - a.create_time)
     const size = Math.min(100, Number(q.get('page_size')) || 20)
     const start = Number(q.get('page_token') || 0)
@@ -164,7 +180,7 @@ createServer(async (req, res) => {
   const id = p.match(TRACK)[1]
   const o = orders().find((x) => x.id === id)
   if (!o) return fail(res, 21011001, 'order not exist')
-  if (st.emptyTracking) return ok(res, { tracking: [] })
+  if (st.emptyTracking || (st.tracker && !SHIPPED.has(o.status))) return ok(res, { tracking: [] })
   return ok(res, { tracking: [
     { description: 'Parcel picked up by courier', update_time_millis: (o.create_time + 3600) * 1000 },
     { description: 'Parcel delivered', update_time_millis: (o.create_time + 7200) * 1000 },

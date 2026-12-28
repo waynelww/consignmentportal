@@ -15,10 +15,10 @@
 //
 // Credentials come only from FLEXSHIP_USERNAME / FLEXSHIP_PASSWORD. They are sent once, in the
 // sign-in POST body, and never logged or returned (errors pass through redactSecrets).
-import { FLEXSHIP_PATHS, errorLogSearchPath, flexshipBase, flexshipTimeoutMs, isLoginRoute, orderSearchPath, redactSecrets } from './config'
+import { FLEXSHIP_PATHS, errorLogSearchPath, flexshipBase, flexshipTimeoutMs, isLoginRoute, marketplaceOrderSearchPath, orderSearchPath, redactSecrets } from './config'
 import type { FlexshipSessionStore } from './session'
 import {
-  parseLoginPage, parseOrderErrorLog, parseOrderList, parseTracking, pickOrderRow, signInResult,
+  parseLoginPage, parseOrderErrorLog, parseOrderList, parseTracking, pickMarketplaceRow, pickOrderRow, signInResult,
   type ErrorLogRow, type FlexshipOrderRow, type Parsed, type Scan,
 } from './parse'
 
@@ -46,6 +46,8 @@ export interface FlexshipReader {
   /** The Delivery Order row for a Shopify order number (no #). null = not in Flexship yet. */
   findOrder(referenceNo: string): Promise<Parsed<FlexshipOrderRow | null>>
   /** The Marketplace Order Error Log rows of ONE Shopify order (numeric Shopify order id). */
+  /** The Delivery Order row for a TikTok / Shopee order, found by its marketplace order ID. null = not in Flexship yet. */
+  findMarketplaceOrder?(marketplaceOrderId: string): Promise<Parsed<FlexshipOrderRow | null>>
   readOrderErrorLog(marketplaceOrderId: string): Promise<Parsed<{ rows: ErrorLogRow[]; columnsFound: string[]; noTable?: boolean }>>
   readTracking(trackingNo: string): Promise<Parsed<{ scans: Scan[]; unrecognised: number }>>
   signOut(): Promise<void>
@@ -353,6 +355,14 @@ export class FlexshipClient implements FlexshipReader {
     const parsed = parseOrderList(page.html)
     if (!parsed.ok) return parsed
     return pickOrderRow(parsed.data.rows, referenceNo)
+  }
+
+  async findMarketplaceOrder(marketplaceOrderId: string): Promise<Parsed<FlexshipOrderRow | null>> {
+    const page = await this.page(marketplaceOrderSearchPath(marketplaceOrderId))
+    if (isLoginRoute(page.url)) return { ok: false, reason: 'delivery order page: went to sign-in (session lost)' }
+    const parsed = parseOrderList(page.html)
+    if (!parsed.ok) return parsed
+    return pickMarketplaceRow(parsed.data.rows, marketplaceOrderId)
   }
 
   async readOrderErrorLog(marketplaceOrderId: string) {

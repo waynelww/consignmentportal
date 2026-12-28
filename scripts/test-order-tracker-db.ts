@@ -13,6 +13,10 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { parseOrderErrorLog, parseOrderList, parseTracking, pickOrderRow, type FlexshipOrderRow, type Parsed } from '../lib/flexship/parse'
 import { FlexshipOutOfTime, type FlexshipReader } from '../lib/flexship/client'
 import { COURIER_READ_MARKER, runOrderTracker } from '../lib/orders/sync'
+import { marketCursorKey, type MarketOrder, type MarketReader, type MarketTrackingEvent, type MarketChannel } from '../lib/orders/marketplace'
+import { loadOpenCases, openByChannel } from '../lib/orders/reports'
+import { loadTargets } from '../lib/orders/targets'
+import type { OrderRow } from '../lib/orders/types'
 import { FLEXSHIP_SESSION_KEY, dbSessionStore } from '../lib/flexship/session'
 import { flexshipOrderMessage, loadChaseData, loadChaseView, loadFlexshipCard, loadNotResolving } from '../lib/orders/chase'
 import type { FetchShipTo } from '../lib/orders/shopify'
@@ -141,10 +145,21 @@ class FakeReader implements FlexshipReader {
     if (!p.ok) return p
     return { ok: true, data: p.data ? { ...p.data, ...(fxRef !== ref ? { referenceNo: ref } : {}), ...(overrides[ref] ?? {}) } : null }
   }
+  /** TikTok / Shopee: the Delivery Order list searched by Marketplace Order ID. */
+  async findMarketplaceOrder(id: string): Promise<Parsed<FlexshipOrderRow | null>> {
+    this.requests++
+    marketSearched.push(id)
+    await this.busy()
+    const r = marketRows[id]
+    return { ok: true, data: r ? { referenceNo: id, deliveryOrderId: null, status: 'Pending', statusText: 'Pending', trackingNo: null, courier: null, dateAdded: null, stockOutDate: null, deliveredDate: null, marketplace: null, skus: [], ...r } : null }
+  }
   async readOrderErrorLog(id: string) { this.requests++; errorLogAsked.push(id); return parseOrderErrorLog(errorLogPage(id, errorLog[id] ?? []), id) }
   async readTracking(no: string) { this.requests++; await this.busy(); return parseTracking(trackingHtml[no] ?? fx('tracking-none.html')) }
   async signOut() { this.signedOut = true }
 }
+/** Fake Flexship rows for TikTok / Shopee orders, by marketplace order ID; and which IDs were searched. */
+const marketRows: Record<string, Partial<FlexshipOrderRow>> = {}
+const marketSearched: string[] = []
 let lastReader: FakeReader | null = null
 const reader = () => (lastReader = new FakeReader())
 
@@ -175,6 +190,7 @@ async function orderBy(name: string) {
   const { data } = await db.from('order_tracking').select('*').eq('order_name', name).single()
   return data as Record<string, unknown>
 }
+const rowBy = async (name: string) => (await orderBy(name)) as unknown as OrderRow
 async function openCaseTypes(name: string) {
   const { data } = await db.from('cases').select('type').eq('order_name', name).in('status', ['open', 'acknowledged'])
   return ((data ?? []) as { type: string }[]).map((c) => c.type).sort()
@@ -1209,6 +1225,173 @@ async function main() {
       if (prev === undefined) delete process.env.VERCEL_REGION
       else process.env.VERCEL_REGION = prev
     }
+  })
+
+
+  // ── TikTok Shop / Shopee orders (28 Dec 2026) ──────────────────────────────────────────────
+  await step('marketplace constraints: web needs a Shopify id, TikTok/Shopee need a marketplace id, unique per channel; event sources', async () => {
+    const base = { placed_at: PAID, paid_at: PAID, is_test: true }
+    const web = await db.from('order_tracking').insert({ ...base, channel: 'web', order_name: '#DBX1', shopify_order_id: null })
+    assert.ok(web.error, 'a web row without a Shopify id is refused')
+    const tt = await db.from('order_tracking').insert({ ...base, channel: 'tiktok', order_name: 'TikTok DBX2', shopify_order_id: null, marketplace_order_id: null })
+    assert.ok(tt.error, 'a TikTok row without a marketplace id is refused')
+    const sp = await db.from('order_tracking').insert({ ...base, channel: 'shopee', order_name: 'Shopee DBX3', shopify_order_id: null, marketplace_order_id: null })
+    assert.ok(sp.error, 'a Shopee row without a marketplace id is refused')
+    const ok1 = await db.from('order_tracking').insert({ ...base, channel: 'tiktok', order_name: 'TikTok DBX4', shopify_order_id: null, marketplace_order_id: 'DBX4' }).select('id').single()
+    assert.equal(ok1.error, null)
+    const dup = await db.from('order_tracking').insert({ ...base, channel: 'tiktok', order_name: 'TikTok DBX4b', shopify_order_id: null, marketplace_order_id: 'DBX4' })
+    assert.ok(dup.error, 'the same TikTok order id twice is refused')
+    const other = await db.from('order_tracking').insert({ ...base, channel: 'shopee', order_name: 'Shopee DBX4', shopify_order_id: null, marketplace_order_id: 'DBX4' }).select('id').single()
+    assert.equal(other.error, null, 'the same id on another channel is allowed')
+    const id = (ok1.data as { id: string }).id
+    for (const src of ['tiktok', 'shopee']) {
+      const e = await db.from('order_tracking_events').insert({ order_tracking_id: id, at: PAID, source: src, kind: 'placed' })
+      assert.equal(e.error, null, `${src} event source allowed`)
+    }
+    const bad = await db.from('order_tracking_events').insert({ order_tracking_id: id, at: PAID, source: 'lazada', kind: 'placed' })
+    assert.ok(bad.error, 'unknown event source refused')
+    const mc = await db.from('cases').insert({ order_tracking_id: id, order_name: 'TikTok DBX4', type: 'missed_ship_by', summary: 'x', case_no: 'C-DBX4' }).select('id').single()
+    assert.equal(mc.error, null, 'missed_ship_by is a case type')
+    await db.from('cases').delete().eq('id', (mc.data as { id: string }).id)
+    await db.from('order_tracking').delete().in('id', [id, (other.data as { id: string }).id])
+    // Web rows already in the table still have their Shopify id.
+    const { count: webNoId } = await db.from('order_tracking').select('id', { count: 'exact', head: true }).eq('channel', 'web').is('shopify_order_id', null)
+    assert.equal(webNoId, 0)
+  })
+
+  const fakeMarket = (channel: MarketChannel) => {
+    const orders = new Map<string, MarketOrder>()
+    const track: Record<string, MarketTrackingEvent[]> = {}
+    const calls: string[] = []
+    const r: MarketReader = {
+      channel,
+      async list(field, from, to) {
+        calls.push(field)
+        const key = (o: MarketOrder) => (field === 'create' ? Date.parse(o.placedAt) / 1000 : o.updatedAt)
+        return { orders: [...orders.values()].filter((o) => key(o) >= from && key(o) < to), next: null }
+      },
+      async get(ids) { calls.push('get'); return ids.map((i) => orders.get(i)).filter((o): o is MarketOrder => !!o) },
+      async tracking(id) { calls.push(`tracking:${id}`); return track[id] ?? [] },
+    }
+    return { r, orders, track, calls }
+  }
+  const u = (iso: string) => Math.floor(Date.parse(iso) / 1000)
+  const mo = (channel: MarketChannel, id: string, over: Partial<MarketOrder> = {}): MarketOrder => ({
+    channel, id, status: 'AWAITING_SHIPMENT', placedAt: '2026-12-15T01:00:00Z', paidAt: '2026-12-15T01:02:00Z', updatedAt: u('2026-12-15T01:03:00Z'),
+    shipByAt: null, buyerName: 'A***n', state: 'Selangor', items: [{ sku: 'H6', qty: 2 }], trackingNo: null, courier: null,
+    paid: true, cancelled: false, shipped: false, delivered: false, ...over,
+  })
+  const TT_FOUND = '576461413000000001'
+  const TT_DELIV = '576461413000000004'
+  const SP_REFUSED = '251224MOCK0001'
+  const tt = fakeMarket('tiktok')
+  const sp = fakeMarket('shopee')
+
+  await step('marketplace sync: 30-day backfill once (checkpoint), paid only, found in Flexship by marketplace id, refused via the error log, platform tracking → delivered', async () => {
+    await db.from('hr_secrets').delete().in('key', [marketCursorKey('tiktok'), marketCursorKey('shopee')])
+    await db.from('order_tracking').delete().in('channel', ['tiktok', 'shopee'])
+    tt.orders.set(TT_FOUND, mo('tiktok', TT_FOUND, { shipByAt: '2026-12-15T04:00:00Z', items: [{ sku: 'H6', qty: 2 }, { sku: 'KB-8B', qty: 1 }] }))
+    tt.orders.set('576461413000000002', mo('tiktok', '576461413000000002', { status: 'UNPAID', paid: false, paidAt: null }))
+    tt.orders.set('576461413000000003', mo('tiktok', '576461413000000003', { status: 'CANCELLED', paid: false, cancelled: true }))
+    tt.orders.set('576461413000000009', mo('tiktok', '576461413000000009', { placedAt: '2026-11-01T01:00:00Z', updatedAt: u('2026-11-01T01:00:00Z') })) // older than 30 days
+    tt.orders.set(TT_DELIV, mo('tiktok', TT_DELIV, { status: 'DELIVERED', shipped: true, delivered: true, trackingNo: '576000111444', placedAt: '2026-12-13T01:00:00Z', paidAt: '2026-12-13T01:01:00Z', updatedAt: u('2026-12-16T05:00:00Z') }))
+    tt.track[TT_DELIV] = [
+      { at: '2026-12-14T06:00:00.000Z', description: 'Parcel has been picked up by courier', status: null },
+      { at: '2026-12-15T01:00:00.000Z', description: 'Departed from sorting hub', status: null },
+      { at: '2026-12-16T05:00:00.000Z', description: 'Package delivered', status: null },
+    ]
+    sp.orders.set(SP_REFUSED, mo('shopee', SP_REFUSED, { status: 'READY_TO_SHIP', items: [{ sku: 'GX-NOPE', qty: 1 }], buyerName: 'b****', state: 'Sabah' }))
+    marketRows[TT_FOUND] = { deliveryOrderId: 'DO-TT-0001', status: 'Pending', statusText: 'Pending' }
+    errorLog[SP_REFUSED] = [['GX-NOPE', NOT_FOUND, 'Fail']]
+    marketSearched.length = 0
+    errorLogAsked.length = 0
+
+    const r = await run('sync', '2026-12-16T09:00:00Z', { tiktok: tt.r, shopee: sp.r, fetchShopifyPage: null })
+    assert.equal(r.skipped, undefined)
+    const sum = { tiktok: r.tiktok!, shopee: r.shopee! }
+    assert.equal(sum.tiktok.error, undefined)
+    assert.equal(sum.shopee.error, undefined)
+    assert.equal(sum.tiktok.tracked, 2, 'paid TikTok orders: found + delivered')
+    assert.equal(sum.tiktok.skipped.unpaid, 1)
+    assert.equal(sum.tiktok.skipped.cancelled, 1)
+    assert.equal(sum.tiktok.backfill, false, 'backfill finished in one run')
+    assert.equal(sum.shopee.tracked, 1)
+    assert.deepEqual(tt.calls.filter((c) => c === 'create').length, 2, '30 days in two 15-day windows')
+    const { data: cp } = await db.from('hr_secrets').select('value').eq('key', marketCursorKey('tiktok')).single()
+    assert.equal(JSON.parse((cp as { value: string }).value).phase, 'update', 'checkpoint saved: backfill done')
+
+    const { data: rows } = await db.from('order_tracking').select('*').in('channel', ['tiktok', 'shopee']).order('order_name')
+    const names = ((rows ?? []) as { order_name: string }[]).map((x) => x.order_name)
+    assert.deepEqual(names, [`Shopee ${SP_REFUSED}`, `TikTok ${TT_FOUND}`, `TikTok ${TT_DELIV}`])
+    for (const x of (rows ?? []) as { shopify_order_id: string | null; email: string | null; phone: string | null; ship_address?: unknown }[]) {
+      assert.equal(x.shopify_order_id, null)
+      assert.equal(x.email, null, 'no email kept')
+      assert.equal(x.phone, null, 'no phone kept')
+    }
+    // Found in Flexship by marketplace order id (not by "#…").
+    assert.ok(marketSearched.includes(TT_FOUND))
+    assert.ok(!searched.includes(TT_FOUND) && !searched.includes(`TikTok ${TT_FOUND}`))
+    const found = await rowBy(`TikTok ${TT_FOUND}`)
+    assert.equal(found.flexship_status, 'Pending')
+    assert.equal(found.stage, 'in_flexship')
+    assert.equal(found.ship_by_at && new Date(found.ship_by_at).toISOString(), '2026-12-15T04:00:00.000Z')
+    const types = await openCaseTypes(`TikTok ${TT_FOUND}`)
+    assert.ok(types.includes('missed_ship_by'), `missed ship-by case open (got ${types.join(', ')})`)
+    const { data: mc } = await db.from('cases').select('summary').eq('order_name', `TikTok ${TT_FOUND}`).eq('type', 'missed_ship_by').eq('status', 'open')
+    assert.match((mc as { summary: string }[])[0].summary, /^Missed TikTok ship-by 15 Dec, 12pm/)
+    // Shopee refused for a SKU: read from the error log by marketplace order id.
+    assert.ok(errorLogAsked.includes(SP_REFUSED))
+    const refused = await rowBy(`Shopee ${SP_REFUSED}`)
+    assert.equal(refused.stage, 'refused')
+    assert.equal(refused.region, 'east')
+    const { data: rc } = await db.from('cases').select('summary').eq('order_name', `Shopee ${SP_REFUSED}`).eq('type', 'refused_by_flexship').eq('status', 'open')
+    assert.equal((rc ?? []).length, 1)
+    assert.match((rc as { summary: string }[])[0].summary, /GX-NOPE/)
+    // Delivered via TikTok's own tracking (no J&T page read for it).
+    const deliv = await rowBy(`TikTok ${TT_DELIV}`)
+    assert.ok(['delivered', 'check_in_due', 'done'].includes(deliv.stage), deliv.stage)
+    assert.equal(new Date(deliv.delivered_at!).toISOString(), '2026-12-16T05:00:00.000Z')
+    assert.equal(deliv.tracking_no, '576000111444')
+    const { data: ev } = await db.from('order_tracking_events').select('source, kind').eq('order_tracking_id', deliv.id)
+    const kinds = ((ev ?? []) as { source: string; kind: string }[]).filter((e) => e.source === 'tiktok').map((e) => e.kind)
+    for (const k of ['placed', 'paid', 'label', 'picked_up', 'delivered']) assert.ok(kinds.includes(k), `tiktok event ${k}`)
+    assert.ok(!((ev ?? []) as { source: string; kind: string }[]).some((e) => e.source === 'courier' && e.kind !== 'label'), 'no courier page scans for it')
+    // Needs action covers all channels, with the channel on each item.
+    const open = await loadOpenCases(db, new Date('2026-12-16T09:00:00Z'), await loadTargets(db))
+    const byCh = openByChannel(open)
+    assert.ok(byCh.tiktok >= 2 && byCh.shopee >= 1, JSON.stringify(byCh))
+    const ms = open.find((i) => i.case.order_name === `TikTok ${TT_FOUND}` && i.case.type === 'missed_ship_by')!
+    assert.equal(ms.channel, 'tiktok')
+    // Order status by the bare marketplace id, and by "TikTok <id>".
+    const st = await getOrderStatus({ orderName: TT_FOUND }, { db, now: new Date('2026-12-16T09:00:00Z') })
+    assert.equal(st.orders[0]?.order_name, `TikTok ${TT_FOUND}`)
+    const st2 = await getOrderStatus({ orderName: `tiktok ${TT_FOUND}` }, { db, now: new Date('2026-12-16T09:00:00Z') })
+    assert.equal(st2.orders[0]?.order_name, `TikTok ${TT_FOUND}`)
+  })
+
+  await step('marketplace sync: re-run is incremental (update time), never duplicates; a later cancel ends the order and its cases', async () => {
+    const before = await count('order_tracking_events')
+    tt.calls.length = 0
+    await run('sync', '2026-12-16T09:30:00Z', { tiktok: tt.r, shopee: sp.r, fetchShopifyPage: null })
+    assert.ok(!tt.calls.includes('create'), 'no second backfill')
+    assert.ok(tt.calls.includes('update'))
+    const { count: n } = await db.from('order_tracking').select('id', { count: 'exact', head: true }).in('channel', ['tiktok', 'shopee'])
+    assert.equal(n, 3)
+    assert.ok((await count('order_tracking_events')) - before <= 2, 'no duplicate events')
+    tt.orders.set(TT_FOUND, { ...tt.orders.get(TT_FOUND)!, status: 'CANCELLED', cancelled: true, paid: false, updatedAt: u('2026-12-16T09:40:00Z') })
+    await run('sync', '2026-12-16T10:00:00Z', { tiktok: tt.r, shopee: sp.r, fetchShopifyPage: null })
+    const c = await rowBy(`TikTok ${TT_FOUND}`)
+    assert.equal(c.stage, 'cancelled')
+    assert.deepEqual(await openCaseTypes(`TikTok ${TT_FOUND}`), [])
+  })
+
+  await step('marketplace: checkpoints and orders are service-role only (anon reads nothing)', async () => {
+    const { data, error } = await anon.from('hr_secrets').select('key').eq('key', marketCursorKey('tiktok'))
+    assert.ok(error || (data ?? []).length === 0)
+    const r = await anon.from('order_tracking').select('*').eq('channel', 'tiktok').limit(1)
+    assert.ok(r.error)
+    const { data: runs } = await db.from('order_tracker_runs').select('summary').order('started_at', { ascending: false }).limit(5)
+    assert.ok(!JSON.stringify(runs ?? []).includes('A***n'), 'no buyer names in run summaries')
   })
 
   console.log(`order tracker database tests: ${passed} passed`)

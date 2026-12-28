@@ -615,7 +615,7 @@ message again. Admins only (super admin or ops manager).
   button is `refresh`. The source column allows all three values. The migration
   changes the CHECK constraint to allow `hourly`.
 
-## Order tracker (Shopify web orders → Flexship → J&T → customer)
+## Order tracker (Shopify web, TikTok Shop and Shopee orders → Flexship → courier → customer)
 
 Step 1 of the customer service work. It tracks every **paid** Shopify order with
 `sourceName = 'web'`, from checkout to delivery, and alerts the **team** when an
@@ -1311,6 +1311,66 @@ emails and WhatsApp to Flexship are later steps.
     inputs and a GET search that only finds `#<no>`, and modes `changed`,
     `captcha` and `bounce` (sign-in that is not kept).
 
+### TikTok Shop and Shopee orders in the tracker (28 Dec 2026)
+
+So the CS / office team see every parcel in one place, the tracker also follows paid TikTok Shop
+and Shopee orders. Migration `20261228_order_tracker_marketplace.sql` (apply before deploying the code).
+
+- **Same rules, still read-only.** Read-only on Shopify, Shopee, TikTok and Flexship. No customer
+  messages: marketplace buyers are only ever contacted in the platform chat, so the order page
+  shows the note "Reply in the TikTok/Shopee chat — never type a phone number there; send the CS
+  number picture (or the OEM number picture for custom/bulk/corporate)" instead of the Message
+  customer card. Office stock is never touched.
+- **Calls used (no allow-list additions).** All of these were already on the allow-lists:
+  TikTok `POST /order/202309/orders/search` (create_time or update_time window, sorted ASC),
+  `GET /order/202309/orders?ids=` (≤ 50 ids), `GET /fulfillment/202309/orders/{id}/tracking`;
+  Shopee `order/get_order_list` (`time_range_field` create_time or update_time, ≤ 15 days),
+  `order/get_order_detail` (≤ 50 SNs, with `ship_by_date`), `logistics/get_tracking_number`,
+  `logistics/get_tracking_info`. Connections and tokens are the ones in `hr_secrets`
+  (`tiktok_tokens` / `tiktok_shop`, `shopee_*`); a disconnected channel is simply skipped.
+- **Data.** `order_tracking.channel` is `web` | `tiktok` | `shopee`. Web rows need
+  `shopify_order_id`; TikTok / Shopee rows need `marketplace_order_id`
+  (`order_tracking_channel_id_check`), unique per channel (`order_tracking_channel_marketplace_key`).
+  `order_name` is "TikTok 5764…" / "Shopee 2512…". `ship_by_at` is the platform's ship-by time
+  (TikTok `rts_sla_time`, else `shipping_due_time`; Shopee `ship_by_date`). Stored per order: the
+  order id, placed / paid time, ship_by_at, items as SKU × qty (on the `placed` event,
+  "TikTok SKUs: …" / "Shopee SKUs: …"), the buyer name as the platform gives it (often masked) and
+  the state. **No phone, email or address is stored, and none is ever logged.**
+  `shopify_cancelled` means "cancelled on its own sales channel" for these rows. Events from the
+  platforms have `source` `tiktok` / `shopee`. RLS and grants unchanged (service role only).
+- **Sync.** Inside the same 30-min order-tracker job, after Shopify and before Flexship. Each
+  channel gets its own slice: `min(15 s, max(5 s, 10% of the run budget))`, never past 60% of the
+  budget, and stops with "out of time, continues next run" (`summary.tiktok|shopee.outOfTime`).
+  The first run backfills 30 days by create time in 15-day windows; the checkpoint
+  (`hr_secrets` `order_tracker_tiktok_cursor` / `order_tracker_shopee_cursor`, JSON
+  `{phase, from, end, cursor}`) is saved after every page. After the backfill, reads are
+  incremental by update time. Unpaid and cancelled orders are skipped; a tracked order that is
+  later cancelled goes to stage Cancelled. Delete the cursor row to backfill again.
+- **Flexship.** The Delivery Order is found by marketplace order ID (Delivery Order list GET with
+  `filter_marketplace_order_id=<id>`, same reader as web; the row's "Marketplace Order ID: #…" must
+  match). Not found → the error log by the same marketplace order ID (refused SKUs as for web).
+  Web orders keep two of every three Flexship reads in a run (`pickDue`), so marketplace work never
+  starves them. The link-down check and the Shopify SKU backfill look at web orders only.
+- **Tracking.** From the platform: TikTok fulfillment tracking and Shopee `get_tracking_info`
+  (picked up / in transit / out for delivery / delivered / problem). The platform tracking number
+  counts as "label made". No courier pages are scraped for these orders, except the existing J&T
+  reader when the platform gives a J&T-looking number and no tracking events of its own.
+- **Targets.** Label due = the platform's `ship_by_at` when there is one, else the web target.
+  Other targets as web. Same case types, one open case per order per type, plus **Missed ship-by**
+  (`missed_ship_by`, instant alert) when the label or the pickup passes `ship_by_at`; in Needs
+  action with the tag Flexship. The Flexship chase (still test mode, `order_chase_send` unchanged)
+  includes these orders as "TikTok 5764… / Shopee 2512…" with their Seller SKUs, in the same
+  Aisyah format; no ship-to lines (Flexship has the platform address).
+- **Screens.** `/admin/orders`: a channel chip row "All · Web · TikTok · Shopee" before the status
+  chips, a small channel tag on every row / card / Needs action row; the 3 boxes and the Needs
+  action count cover all channels; search also matches marketplace order IDs. Order page: channel
+  tag, ship-by, "Open in TikTok Seller Center" / "Open in Shopee Seller Centre" instead of
+  "Shopify order", the chat note instead of Message customer, Message Flexship as for web.
+  `/admin/tiktok/<id>` and `/admin/shopee/<sn>` show "Tracker: <status> · open in Orders" when the
+  order is tracked (`GET /api/admin/orders/tracked`, admin + ops only).
+- **Reports.** The daily digest has "By channel: Web n · TikTok n · Shopee n" (open cases); the
+  Monday report has orders paid and open cases per channel.
+
 ## Customer service (email)
 
 XCMS reads the customer service mailbox (`CS_MAILBOX` in `lib/cs/types.ts`), sorts each email, drafts a reply with AI, checks it, and shows it at **/admin/cs** (admin + ops_manager only). A person approves the reply. The goal is replies that go out on their own, with a person only for real problems.
@@ -1546,8 +1606,9 @@ under Orders. It is also the screen we screenshot for Shopee's Go-Live review, a
   `order/get_order_list`, `order/get_order_detail`, `logistics/get_tracking_number`,
   `logistics/get_tracking_info`. Nothing ships, cancels, refunds, chats or changes stock/prices.
   The order page has exactly three buttons: Copy order SN, Copy tracking no, Open in Seller Centre (a link).
-- **No Shopee orders in our database.** Every page reads Shopee live. Only the connection lives in
-  `hr_secrets` (no migration).
+- **The Shopee pages store no orders.** Every page reads Shopee live; the connection lives in
+  `hr_secrets`. Since 28 Dec 2026 the order tracker keeps a minimal copy of paid Shopee orders (see
+  "TikTok Shop and Shopee orders in the tracker"), with no phone, email or address.
 - **Tokens and the partner key never leave the server** and are never logged. Logs carry order
   counts and order SNs only (`[shopee] list all step 0: 50 orders`, `[shopee] order <SN>: 3 tracking
   events`) — never buyer names, phones or addresses.
@@ -1655,8 +1716,9 @@ Redirect URL on the app: `https://consignmentportal.vercel.app/api/tiktok/callba
   `GET /order/202309/orders?ids=`, `GET /fulfillment/202309/orders/{order_id}/tracking`.
   Nothing ships, cancels, refunds, replies to chats or changes stock/prices. The order page has exactly
   three buttons: Copy order id, Copy tracking no, Open in TikTok Seller Center (a link).
-- **No TikTok orders in our database.** Every page reads TikTok live. Only the connection lives in
-  `hr_secrets` (no migration).
+- **The TikTok pages store no orders.** Every page reads TikTok live; the connection lives in
+  `hr_secrets`. Since 28 Dec 2026 the order tracker keeps a minimal copy of paid TikTok orders (see
+  "TikTok Shop and Shopee orders in the tracker"), with no phone, email or address.
 - **Tokens, the shop cipher and the app secret never leave the server** and are never logged. Logs
   carry counts and paths only (`[tiktok] list all step 0: 50 orders`) — never buyer names, phones or
   addresses. The token calls carry `app_secret` in the query (TikTok's rule), so the client never

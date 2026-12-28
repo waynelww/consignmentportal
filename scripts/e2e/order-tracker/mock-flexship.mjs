@@ -8,6 +8,8 @@
 //          POST /shipped {"#27802":"630000000002"} (those orders show Stock Out with that J&T no; {} clears)
 //          POST /tracking {"630000000002":"tracking-changed.html"|"http500"} (a parcel's tracking page; {} clears)
 //          POST /errorlog {"9027812":"error-log-product-not-found.html"} (one order's filtered error log; {} = defaults)
+//          POST /market {"576461413000007001":"#27801"} (a TikTok / Shopee order found by its Marketplace Order ID:
+//          shown as a copy of that fixture row, with this Marketplace Order ID; {} clears)
 // The Marketplace Order Error Log is read per order (filter_marketplace_order_id=<Shopify numeric id>):
 // by default 7092302577972 and 9027812 (a #28083-like order) have 7 "Product not found" rows, 9027805 one
 // (PKOLO MEE), 9027806 "Await payment status", 9027813/9027899/9027801 one POS "Location ID not match
@@ -70,6 +72,26 @@ function orderList(ref) {
       out = out.replace(r, moved)
     }
   }
+  return out
+}
+
+/** The Delivery Order list searched by Marketplace Order ID (TikTok / Shopee orders): a copy of one
+ *  fixture order's two rows, with its own DO number, reference and Marketplace Order ID. */
+let market = {}
+function marketOrderList(id) {
+  const ref = market[id]
+  if (!ref) return fx('order-list-none.html')
+  const html = fx('order-list.html')
+  const rows = html.match(/<tr data-ref="[^"]*">[\s\S]*?<\/tr>(?:\s*<tr><td colspan="8">[\s\S]*?<\/tr>)?/g) ?? []
+  const mine = rows.find((r) => r.includes(`data-ref="${ref}"`))
+  if (!mine) return fx('order-list-none.html')
+  const tail = id.slice(-4)
+  const moved = mine
+    .replace(/DO-\d+/, `DO-7${tail}`)
+    .replace(/Reference No: #\d+/, `Reference No: #MK${tail}`)
+    .replace(/Marketplace Order ID: #\w+/, `Marketplace Order ID: #${id}`)
+  let out = html
+  for (const r of rows) out = out.replace(r, r === mine ? moved : '')
   return out
 }
 
@@ -161,6 +183,7 @@ function handle(req, res, url, route, body) {
     if (!signedIn) return send(res, 302, '', { location: '/index.php?route=account/login' })
     if (req.method !== 'GET') return send(res, 405, 'read-only mock: only GET after sign-in')
     if (route === 'account/account') return send(res, 200, fx('home.html'))
+    if (route === 'account/order' && url.searchParams.get('filter_marketplace_order_id')) return send(res, 200, marketOrderList(url.searchParams.get('filter_marketplace_order_id')))
     if (route === 'account/order') return send(res, 200, orderList(url.searchParams.get('filter_reference_no')))
     if (route === 'account/marketplace_order_error_log') return send(res, 200, errorLog(url.searchParams.get('filter_marketplace_order_id')))
     return send(res, 404, 'not found')
@@ -174,6 +197,7 @@ const control = http.createServer((req, res) => {
     res.setHeader('content-type', 'application/json')
     if (req.url === '/mode') { mode = JSON.parse(body || '{}').mode ?? 'ok'; return res.end(JSON.stringify({ mode })) }
     if (req.url === '/slow') { const b = JSON.parse(body || '{}'); slow = b.ms ? { times: 1, ...b } : null; return res.end(JSON.stringify({ slow })) }
+    if (req.url === '/market') { market = JSON.parse(body || '{}'); return res.end(JSON.stringify({ market })) }
     if (req.url === '/shipped') { shipped = JSON.parse(body || '{}'); return res.end(JSON.stringify({ shipped })) }
     if (req.url === '/tracking') { TRACKING = { ...TRACKING_DEFAULT, ...JSON.parse(body || '{}') }; return res.end(JSON.stringify({ tracking: TRACKING })) }
     if (req.url === '/errorlog') { ERRORLOG = { ...ERRORLOG_DEFAULT, ...JSON.parse(body || '{}') }; return res.end(JSON.stringify({ errorlog: ERRORLOG })) }
