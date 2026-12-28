@@ -1,5 +1,6 @@
 // myGDEX Prime Open API client (server only). ONLY the operations in GDEX_OPS can be called.
-//   - Every call sends ApiToken + Ocp-Apim-Subscription-Key; neither is ever logged or returned.
+//   - Every call sends ApiToken + Subscription-Key (GDEX's header name, confirmed on their developer
+//     portal 28 Dec 2026; NOT Ocp-Apim-Subscription-Key); neither is ever logged or returned.
 //   - Every answer is {"s":"success"|"fail","r":<result>,"e":<error text>}: s !== "success" is a
 //     failure and GDEX's e is shown (with any secret removed).
 //   - 20 s timeout. GET: one retry on a timeout / network error / 5xx. Never a retry for
@@ -12,16 +13,24 @@
 import { gdexConfig, redact, type GdexConfig, type GdexEnv } from './env'
 
 export const GDEX_OPS = {
-  GetPostcodeValidity: 'GET',
+  GetPostCodeLocation: 'GET', // GET {base}/GetPostCodeLocation/{postcode} (postcode in the path)
   GetPickupDateListing: 'GET',
   GetAvailablePickUpTimeSlots: 'GET',
   CreateRCShipment: 'POST',
   GetConsignmentNotePDF: 'GET',
   GetShipmentStatusDetail: 'GET',
   CancelConsignment: 'PUT',
-  CancelPickUp: 'PUT',
+  CancelPickup: 'PUT', // PUT {base}/CancelPickup?pickupNumber=<pickup reference>
 } as const
 export type GdexOp = keyof typeof GDEX_OPS
+
+/**
+ * gdex_calls.operation has a CHECK listing the names the table was built with; two GDEX paths
+ * changed name after it (no migration), so they are logged under the old names.
+ */
+export const GDEX_LOG_NAME = { GetPostCodeLocation: 'GetPostcodeValidity', CancelPickup: 'CancelPickUp' } as const
+export type GdexLogOp = Exclude<GdexOp, keyof typeof GDEX_LOG_NAME> | (typeof GDEX_LOG_NAME)[keyof typeof GDEX_LOG_NAME]
+export const logName = (op: GdexOp): GdexLogOp => (GDEX_LOG_NAME as Record<string, GdexLogOp>)[op] ?? (op as GdexLogOp)
 
 export const GDEX_TIMEOUT_MS = 20_000
 
@@ -38,7 +47,8 @@ export const isUnclear = (res: GdexResult<unknown>) => !res.ok && (res.kind === 
 
 export interface GdexCallLog {
   env: GdexEnv
-  operation: GdexOp
+  /** The name in gdex_calls (see GDEX_LOG_NAME). */
+  operation: GdexLogOp
   ok: boolean
   httpStatus: number | null
   /** GDEX's e (or our plain-words reason), secrets removed, max 300 chars. */
@@ -142,17 +152,17 @@ export class GdexClient {
     if (!this.onCall || !this.config.env) return
     try {
       await this.onCall({
-        env: this.config.env, operation: op, ok: res.ok, httpStatus: res.status,
+        env: this.config.env, operation: logName(op), ok: res.ok, httpStatus: res.status,
         error: res.ok ? null : this.clean(res.error), consignmentNo: cn, ms: Date.now() - started,
       })
     } catch { /* the call log never breaks the call */ }
   }
 
   /** One HTTP attempt. Returns the raw answer or a failure (never throws). */
-  private async attempt(op: GdexOp, query: Record<string, string>, body: unknown, binary: boolean): Promise<GdexResult<unknown>> {
+  private async attempt(op: GdexOp, query: Record<string, string>, body: unknown, binary: boolean, path?: string): Promise<GdexResult<unknown>> {
     const method = GDEX_OPS[op]
     const qs = new URLSearchParams(query).toString()
-    const url = `${this.config.baseUrl}/${op}${qs ? `?${qs}` : ''}`
+    const url = `${this.config.baseUrl}/${op}${path ? `/${encodeURIComponent(path)}` : ''}${qs ? `?${qs}` : ''}`
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), this.timeoutMs)
     let res: Response
@@ -161,7 +171,7 @@ export class GdexClient {
         method,
         headers: {
           ApiToken: this.config.token,
-          'Ocp-Apim-Subscription-Key': this.config.subscriptionKey,
+          'Subscription-Key': this.config.subscriptionKey,
           Accept: binary ? 'application/pdf, application/json' : 'application/json',
           ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         },
@@ -203,15 +213,15 @@ export class GdexClient {
   }
 
   /** Call an allow-listed operation. GETs get one retry on timeout / network / 5xx. */
-  async call<T = unknown>(op: GdexOp, query: Record<string, string> = {}, body?: unknown, opts: { binary?: boolean; cn?: string | null } = {}): Promise<GdexResult<T>> {
+  async call<T = unknown>(op: GdexOp, query: Record<string, string> = {}, body?: unknown, opts: { binary?: boolean; cn?: string | null; path?: string } = {}): Promise<GdexResult<T>> {
     if (!Object.prototype.hasOwnProperty.call(GDEX_OPS, op)) throw new Error(`GDEX operation not allowed: ${op}`)
     const started = Date.now()
     if (!this.config.env || this.config.missing.length) {
       const res: GdexResult<T> = { ok: false, kind: 'not_configured', error: `GDEX is not set up: missing or wrong ${this.config.missing.join(', ')} in Vercel env`, status: null }
       return res
     }
-    let res = await this.attempt(op, query, body, !!opts.binary)
-    if (GDEX_OPS[op] === 'GET' && isUnclear(res)) res = await this.attempt(op, query, body, !!opts.binary)
+    let res = await this.attempt(op, query, body, !!opts.binary, opts.path)
+    if (GDEX_OPS[op] === 'GET' && isUnclear(res)) res = await this.attempt(op, query, body, !!opts.binary, opts.path)
     const cn = opts.cn ?? (res.ok ? str(pick(res.r as Record<string, unknown>, 'ConsignmentNumber', 'consignmentNumber', 'consignmentNo')) : null)
     await this.log(op, res, cn, started)
     return res as GdexResult<T>
@@ -220,20 +230,23 @@ export class GdexClient {
   // ── The allow-list, one method each ───────────────────────────────────────────────────────
 
   /**
-   * Is this postcode served? r is GDEX's own answer (true/false or an object).
-   * The demo path GetPostcodeValidity answered 404 "Resource not found" on 28 Dec 2026, so callers
-   * treat anything but GDEX's own answer as "postcode not checked" (see postcodeAnswered) and rely on
-   * GetPickupDateListing, which takes the postcode, as the check.
+   * Is this postcode served? GET {base}/GetPostCodeLocation/{postcode}.
+   *   valid:   {"s":"success","r":{"results":"valid","city":["Kuala Lumpur"],"state":"Kuala Lumpur","message":""}}
+   *   invalid: {"s":"fail","r":{"results":"invalid",...},"e":"Invalid Postcode"} → a 'fail' result
+   * Anything but GDEX's own answer means "postcode not checked" (see gdexAnswered); GetPickupDateListing,
+   * which takes the postcode, is then the check.
    */
-  async postcodeValidity(postcode: string): Promise<GdexResult<{ valid: boolean; text: string }>> {
-    const res = await this.call('GetPostcodeValidity', { postcode })
+  async postcodeValidity(postcode: string): Promise<GdexResult<{ valid: boolean; text: string; city: string | null; state: string | null }>> {
+    const res = await this.call('GetPostCodeLocation', {}, undefined, { path: postcode })
     if (!res.ok) return res
-    const r = res.r as unknown
-    const v = typeof r === 'boolean' ? r
-      : typeof r === 'string' ? /^(true|valid|yes|ok)/i.test(r)
-      : !!(pick(r as Record<string, unknown>, 'isValid', 'valid', 'IsValidPostcode', 'status') ?? r)
-    const text = typeof r === 'string' ? r : typeof r === 'boolean' ? (r ? 'Valid postcode' : 'Not served') : JSON.stringify(r).slice(0, 120)
-    return { ok: true, r: { valid: v, text }, status: res.status }
+    const r = (res.r ?? {}) as Record<string, unknown>
+    const results = str(pick(r, 'results', 'result'))
+    const cities = pick(r, 'city')
+    const city = Array.isArray(cities) ? str(cities.find((c) => str(c))) : str(cities)
+    const state = str(pick(r, 'state'))
+    const valid = results ? /^valid$/i.test(results.trim()) : !!(city || state)
+    const text = str(pick(r, 'message')) ?? (valid ? 'Valid postcode' : 'Invalid Postcode')
+    return { ok: true, r: { valid, text: this.clean(text), city: city ? city.slice(0, 80) : null, state: state ? state.slice(0, 80) : null }, status: res.status }
   }
 
   /** Pickup dates GDEX offers (max 5 days ahead), as YYYY-MM-DD. */
@@ -310,9 +323,13 @@ export class GdexClient {
     return this.call('CancelConsignment', { consignmentNumber }, undefined, { cn: consignmentNumber })
   }
 
-  /** Cancel the pickup booking (parameter names not confirmed in GDEX's docs). Never retried. */
-  async cancelPickup(pickupReferenceNo: string, accountNo: string, cn: string | null): Promise<GdexResult<unknown>> {
-    return this.call('CancelPickUp', { pickupReferenceNo, accountNo }, undefined, { cn })
+  /**
+   * Cancel the pickup booking: PUT {base}/CancelPickup?pickupNumber=<pickup reference>. Never retried.
+   * GDEX cancels only pickups dated tomorrow or later; same-day it answers s:"fail" with
+   * e "Only pick-ups scheduled for tomorrow onward can be cancelled…" (shown as is).
+   */
+  async cancelPickup(pickupNumber: string, cn: string | null): Promise<GdexResult<unknown>> {
+    return this.call('CancelPickup', { pickupNumber }, undefined, { cn })
   }
 }
 

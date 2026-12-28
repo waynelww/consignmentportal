@@ -8,7 +8,7 @@
 //                   Book stays blocked until lookupBooking asks GDEX, so we never book twice
 //   fetchPdf        GetConsignmentNotePDF → private bucket gdex-cn
 //   refreshStatus   GetShipmentStatusDetail → our status; delivered (to our office) → in-app alert
-//   cancelPickup    CancelConsignment (+ CancelPickUp) while booked (Pending); a reason is required
+//   cancelPickup    CancelConsignment (+ CancelPickup) while booked (Pending); a reason is required
 //   runGdexSync     the order-tracker slice: open pickups only, max 20 per run
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { notifyTeamInApp } from '@/lib/notify'
@@ -531,15 +531,18 @@ export async function cancelPickup(deps: GdexDeps, id: string, actor: string, re
   }
   // A booking found by look-up has no pickup reference (GDEX only gives it on CreateRCShipment).
   let note = p.pickup_reference_no ? '' : ' GDEX gave no pickup reference for this booking: call GDEX so no rider comes.'
+  let pickupLeft = !p.pickup_reference_no
   if (p.pickup_reference_no) {
-    const s = await loadGdexSettings(deps.db)
-    const pk = await client.cancelPickup(p.pickup_reference_no, s.accountNo, p.consignment_no)
+    // GDEX cancels only pickups dated tomorrow or later; a same-day refusal is shown in GDEX's words.
+    const pk = await client.cancelPickup(p.pickup_reference_no, p.consignment_no)
     if (!pk.ok) {
-      note = ` The consignment is cancelled, but GDEX did not cancel the pickup booking (${pk.error}): call GDEX so no rider comes.`
-      await addEvent(deps.db, id, 'error', `CancelPickUp ${isUnclear(pk) ? 'unclear' : 'refused'}: ${pk.error}`, actor)
+      pickupLeft = true
+      note = ` The consignment is cancelled, but GDEX did not cancel the pickup: "${pk.error}". Call GDEX to cancel the rider (pickup ${p.pickup_reference_no}).`
+      await addEvent(deps.db, id, 'error', `CancelPickup ${isUnclear(pk) ? 'unclear' : 'refused'}: ${pk.error}`, actor)
     }
   }
-  const saved = await patchPickup(deps.db, id, { status: 'cancelled', cancelled_by: actor, cancelled_at: deps.now.toISOString(), cancel_reason: why, last_status_text: 'Cancelled in XCMS' })
+  const saved = await patchPickup(deps.db, id, { status: 'cancelled', cancelled_by: actor, cancelled_at: deps.now.toISOString(), cancel_reason: why,
+    last_status_text: pickupLeft ? 'Cancelled in XCMS; pickup NOT cancelled at GDEX: call GDEX' : 'Cancelled in XCMS' })
   await addEvent(deps.db, id, 'cancelled', `Cancelled at GDEX (CN ${p.consignment_no}): ${why}`, actor)
   return { ok: true, message: `Pickup cancelled.${note}`, pickup: saved }
 }

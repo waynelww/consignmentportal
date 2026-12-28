@@ -1856,25 +1856,36 @@ the conversation and to `https://gdexpress.com/tracking/?consignmentno=<CN>`); `
 (`requireOrdersPage` / `requireOrdersAdmin`); menu "GDEX pickups". The four API routes run in `sin1`.
 
 ### Hard rules (code enforces them; keep them)
-- **Allow-listed GDEX operations only** (`lib/gdex/client.ts`): GetPostcodeValidity,
+- **Allow-listed GDEX operations only** (`lib/gdex/client.ts`): GetPostCodeLocation,
   GetPickupDateListing (max 5 days ahead), GetAvailablePickUpTimeSlots, CreateRCShipment,
-  GetConsignmentNotePDF, GetShipmentStatusDetail, CancelConsignment (only while Pending), CancelPickUp.
-  No refunds, no reship orders, no stock changes.
+  GetConsignmentNotePDF, GetShipmentStatusDetail, CancelConsignment (only while Pending), CancelPickup.
+  No refunds, no reship orders, no stock changes. `gdex_calls.operation`'s CHECK still lists the old
+  names, so GetPostCodeLocation is logged as `GetPostcodeValidity` and CancelPickup as `CancelPickUp`
+  (`GDEX_LOG_NAME`; no migration).
 - **Never book twice.** CreateRCShipment is never retried automatically. Before the call the pickup is
   locked (`booking_unclear_at`); a timeout or unclear answer keeps the lock, and Book stays blocked until
   a person presses **Look up booking** (GetShipmentStatusDetail with our orderID = order no without `#`,
   ≤30 chars). GDEX has it → saved as booked; GDEX has none → Book allowed again. A clear GDEX refusal
   ("s" not "success") is not locked. The DB also allows one open pickup per order and env (unique index).
-- A booking found by **Look up** has no pickup reference in our mapping, so Cancel skips CancelPickUp
+- A booking found by **Look up** has no pickup reference in our mapping, so Cancel skips CancelPickup
   and says "call GDEX so no rider comes". Cancel needs a reason (also a table check).
+- **CancelPickup** = `PUT {base}/CancelPickup?pickupNumber=<pickup_reference_no>` (confirmed 28 Dec 2026).
+  GDEX cancels only pickups dated **tomorrow or later**; on the pickup day it answers `e` "Only pick-ups
+  scheduled for tomorrow onward can be cancelled…". Then the consignment is still cancelled, the pickup
+  shows "Cancelled in XCMS; pickup NOT cancelled at GDEX: call GDEX", and the person gets GDEX's text
+  plus "Call GDEX to cancel the rider (pickup …)" in an amber message that stays 20 s.
 - GET calls: 20 s timeout, one retry. CreateRCShipment: 20 s, no retry. A 2xx `s:"fail"` shows GDEX's
   `e` text. **Any non-2xx keeps the answer's own message, labelled by who gave it** (on the card, in
   events and in `gdex_calls.error_text`; secrets removed, max 300 chars): `401 (APIM): Access denied due
   to invalid subscription key…` = Azure API Management rejected `GDEX_SUBSCRIPTION_KEY` (JSON
   `{statusCode, message}`); `401 (GDEX): 401 Access Denied` = GDEX rejected `GDEX_API_TOKEN`;
   `404 (APIM): Resource not found` = no such operation path on that host.
-- **Postcode check is optional.** Live sandbox, 28 Dec 2026: the demo `GetPostcodeValidity` path answered
-  APIM's 404. Anything but GDEX's own served/not-served answer shows an amber "Postcode not checked (…).
+- **Postcode check** = `GET {base}/GetPostCodeLocation/{postcode}` (postcode in the path; confirmed
+  28 Dec 2026; the old `GetPostcodeValidity?postcode=` answered APIM's 404). Valid:
+  `{"s":"success","r":{"results":"valid","city":["Kuala Lumpur"],"state":"Kuala Lumpur"}}` → green note
+  with city/state, and the card fills **empty** City / State from it (never overwrites; "Pulau Pinang" →
+  Penang, "Wilayah Persekutuan …" prefix dropped). Invalid: `s:"fail"`, `e` "Invalid Postcode" → red.
+  **It stays optional:** anything but GDEX's own answer shows an amber "Postcode not checked (…).
   Get pickup dates checks it." and blocks nothing; GetPickupDateListing (which takes the postcode) is the
   real check. Look up after an unclear booking also counts only GDEX's own "no shipment" as freeing the
   Book button: an APIM 404/401 keeps it blocked.
@@ -1909,7 +1920,7 @@ delivered + one in-app alert "Return arrived: <order>" (link to `/admin/gdex`).
 |---|---|
 | `GDEX_ENV` | `test` → `https://myopenapi.gdexpress.com/api/demo/prime/`; `live` → `https://myopenapi.gdexpress.com/api/prime/`; anything else = not configured (card and pages say so, no calls) |
 | `GDEX_API_TOKEN` | **Secret**; sent as header `ApiToken` |
-| `GDEX_SUBSCRIPTION_KEY` | **Secret**; sent as header `Ocp-Apim-Subscription-Key` |
+| `GDEX_SUBSCRIPTION_KEY` | **Secret**; sent as header `Subscription-Key` (confirmed 28 Dec 2026 on GDEX's developer portal; **not** `Ocp-Apim-Subscription-Key`) |
 | `GDEX_BASE_URL` | tests only; honoured **only for loopback** (127.0.0.1/localhost) so a mock can stand in; never set it in Vercel |
 
 Banners: test "GDEX TEST — sandbox, nothing is real"; live "Live — real pickups, GDEX charges apply".
@@ -1921,9 +1932,13 @@ The confirm dialog shows name, phone, address, date and TEST/LIVE before booking
    key, and sets `GDEX_ENV=live`.
 3. Redeploy. `/admin/gdex` should show the live banner.
 
-### Not confirmed against GDEX's docs (docs host unreachable when built)
-Subscription header name; the GetPostcodeValidity path (404 on the demo host, 28 Dec 2026); GetConsignmentNotePDF response (binary or base64: both handled); CancelPickUp
-params (`pickupReferenceNo`, `accountNo` assumed); time-slot params; the status words (mapped loosely in
+### Confirmed on GDEX's developer portal (28 Dec 2026)
+Headers `ApiToken` + `Subscription-Key` (a portal "Try this operation" GetPickupDateListing with our sandbox
+token + key returned 200 success); `GetPostCodeLocation/{postcode}` and its answer shape; `CancelPickup?pickupNumber=`
+and its same-day refusal.
+
+### Not confirmed against GDEX's docs
+GetConsignmentNotePDF response (binary or base64: both handled); time-slot params; the status words (mapped loosely in
 `mapGdexStatus`); whether GetShipmentStatusDetail accepts our orderID for Look up. Check these during
 GDEX's test review and fix `lib/gdex/client.ts` if they differ.
 

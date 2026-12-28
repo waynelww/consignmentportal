@@ -1,4 +1,4 @@
-GDEX pickups E2E — 2026-12-28T07:25:52.555Z — 160/160 passed, 108 clicks
+GDEX pickups E2E — 2026-12-28T07:42:47.753Z — 162/162 passed, 110 clicks
 PASS | desktop 1280 | card (sizes topic): collapsed "GDEX return pickup" button only
 PASS | desktop 1280 | Open card → form, "No linked order" prefill, test banner
 PASS | desktop 1280 | card (opened): no sideways scroll
@@ -8,7 +8,8 @@ PASS | desktop 1280 | conversation 3: no unexpected 4xx/5xx
 PASS | desktop 1280 | conversation 3: no GDEX token/key (or address on list pages) reached the browser
 PASS | desktop 1280 | card (change_design): suggested, prefilled from the order, RM5.30 note
 PASS | desktop 1280 | Check postcode 00000 → GDEX says invalid (shown in words, red)
-PASS | desktop 1280 | Check postcode 47301 → GDEX picks up here
+PASS | desktop 1280 | Check postcode 47301 → GDEX picks up here; empty City / State filled from GDEX's answer
+PASS | desktop 1280 | Check postcode 10200 → "Pulau Pinang" maps to Penang; a typed City is never overwritten
 PASS | desktop 1280 | Check postcode when GDEX has no such operation (APIM 404) → "Postcode not checked", nothing blocked
 PASS | desktop 1280 | Check postcode refused by APIM (401) → not checked, APIM's own words shown
 PASS | desktop 1280 | Get pickup dates refused by APIM (401) → the card shows "401 (APIM): Access denied…"
@@ -78,7 +79,8 @@ PASS | phone 390 | conversation 3: no unexpected 4xx/5xx
 PASS | phone 390 | conversation 3: no GDEX token/key (or address on list pages) reached the browser
 PASS | phone 390 | card (change_design): suggested, prefilled from the order, RM5.30 note
 PASS | phone 390 | Check postcode 00000 → GDEX says invalid (shown in words, red)
-PASS | phone 390 | Check postcode 47301 → GDEX picks up here
+PASS | phone 390 | Check postcode 47301 → GDEX picks up here; empty City / State filled from GDEX's answer
+PASS | phone 390 | Check postcode 10200 → "Pulau Pinang" maps to Penang; a typed City is never overwritten
 PASS | phone 390 | Check postcode when GDEX has no such operation (APIM 404) → "Postcode not checked", nothing blocked
 PASS | phone 390 | Check postcode refused by APIM (401) → not checked, APIM's own words shown
 PASS | phone 390 | Get pickup dates refused by APIM (401) → the card shows "401 (APIM): Access denied…"
@@ -149,14 +151,14 @@ PASS | access | signed-out: /api/gdex is 401
 PASS | access | store owner: /api/gdex is 403
 PASS | access | signed-out: /api/gdex/test-report is 401
 PASS | access | store owner: /api/gdex/test-report is 403
-PASS | access | signed-out: /api/cs/conversations/78a78987-9afb-4c82-ad9f-de7bfba9d0f4/gdex is 401
-PASS | access | store owner: /api/cs/conversations/78a78987-9afb-4c82-ad9f-de7bfba9d0f4/gdex is 403
-PASS | access | signed-out: /api/gdex/aec009e5-3a3b-4ad1-9ed7-f24a8c88aeb3/pdf is 401
-PASS | access | store owner: /api/gdex/aec009e5-3a3b-4ad1-9ed7-f24a8c88aeb3/pdf is 403
+PASS | access | signed-out: /api/cs/conversations/9c023116-6928-4ba7-9e00-5c10860e51fb/gdex is 401
+PASS | access | store owner: /api/cs/conversations/9c023116-6928-4ba7-9e00-5c10860e51fb/gdex is 403
+PASS | access | signed-out: /api/gdex/8ff59766-181e-4021-8be0-d029b9f22009/pdf is 401
+PASS | access | store owner: /api/gdex/8ff59766-181e-4021-8be0-d029b9f22009/pdf is 403
 PASS | access | POST book/cancel/refresh: signed-out 401, store owner 403, nothing reaches GDEX
 PASS | access | anon key reads no GDEX table
 PASS | sync | order-tracker sync slice: Delivered → status delivered + one "Return arrived" alert | 2 notification(s)
-PASS | mock | every GDEX call carried both headers; only allow-listed operations used | GetPostcodeValidity, GetPickupDateListing, CreateRCShipment, GetConsignmentNotePDF, GetShipmentStatusDetail, CancelConsignment, CancelPickUp
+PASS | mock | every GDEX call carried both headers; only allow-listed operations used | GetPostCodeLocation, GetPickupDateListing, CreateRCShipment, GetConsignmentNotePDF, GetShipmentStatusDetail, CancelConsignment, CancelPickup
 PASS | logs | app logs hold no GDEX token/key, customer address or phone
 PASS | db | events and call log hold no token/key, address or phone
 
@@ -164,6 +166,7 @@ Clicks:
 desktop 1280 · GDEX return pickup (open)
 desktop 1280 · Check postcode (bad)
 desktop 1280 · Check postcode
+desktop 1280 · Check postcode (10200)
 desktop 1280 · Check postcode (404)
 desktop 1280 · Check postcode (401 APIM)
 desktop 1280 · Get pickup dates (401 APIM)
@@ -212,12 +215,13 @@ desktop 1280 · Refresh status (row)
 desktop 1280 · Cancel (row, open)
 desktop 1280 · Back (row cancel)
 desktop 1280 · Cancel (row, open again)
-desktop 1280 · Cancel pickup (row)
+desktop 1280 · Cancel pickup (row, pickup day)
 desktop 1280 · Test report (link)
 desktop 1280 · Copy as text
 phone 390 · GDEX return pickup (open)
 phone 390 · Check postcode (bad)
 phone 390 · Check postcode
+phone 390 · Check postcode (10200)
 phone 390 · Check postcode (404)
 phone 390 · Check postcode (401 APIM)
 phone 390 · Get pickup dates (401 APIM)
@@ -266,6 +270,6 @@ phone 390 · Refresh status (row)
 phone 390 · Cancel (row, open)
 phone 390 · Back (row cancel)
 phone 390 · Cancel (row, open again)
-phone 390 · Cancel pickup (row)
+phone 390 · Cancel pickup (row, pickup day)
 phone 390 · Test report (link)
 phone 390 · Copy as text

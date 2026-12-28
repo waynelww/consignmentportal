@@ -67,5 +67,5 @@ export function envBanner(env: GdexEnv | null): string | null {
 export function redact(text: string, c: Pick<GdexConfig, 'token' | 'subscriptionKey'> = gdexConfig()): string {
   let out = String(text ?? '')
   for (const s of [c.token, c.subscriptionKey]) if (s && s.length >= 4) out = out.split(s).join('[hidden]')
-  return out.replace(/(ApiToken|Ocp-Apim-Subscription-Key|Authorization)\s*[:=]\s*\S+/gi, '$1: [hidden]')
+  return out.replace(/(ApiToken|Ocp-Apim-Subscription-Key|Subscription-Key|Authorization)\s*[:=]\s*\S+/gi, '$1: [hidden]')
 }

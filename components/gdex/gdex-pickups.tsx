@@ -40,6 +40,7 @@ export function GdexPickups() {
     try {
       const r = await api<{ ok: boolean; message?: string }>(`/api/gdex/${row.id}`, { method: 'POST', body: JSON.stringify({ op: name, ...body }) })
       if (!r.ok || !r.data.ok) toast.error(r.data.error ?? `${name} failed`)
+      else if (/call GDEX/i.test(r.data.message ?? '')) toast.warning(r.data.message!, { duration: 20_000 }) // stays: the person must phone GDEX
       else toast.success(r.data.message ?? 'Done')
       await load()
       return r.ok && r.data.ok

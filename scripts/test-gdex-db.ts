@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createClient } from '@supabase/supabase-js'
-import { GdexClient } from '../lib/gdex/client'
+import { GdexClient, gdexAnswered } from '../lib/gdex/client'
 import { gdexConfig } from '../lib/gdex/env'
 import { bookPickup, cancelPickup, fetchPdf, gdexOrderId, loadPickup, lookupBooking, markProofSeen, pdfBytes, pdfSignedUrl, realGdexDeps, refreshStatus, runGdexSync, savePickup, type GdexDeps, type PickupInput } from '../lib/gdex/pickups'
 import { cardState } from '../lib/gdex/card'
@@ -77,7 +77,7 @@ function fakeGmail() {
 const fakeAi = { async check() { return { ok: true, reasons: [] } } } as unknown as CsAi
 
 async function main() {
-  const mock = await startMockGdex(0)
+  const mock = await startMockGdex(0, { today: '2026-12-28' }) // same day as NOW: pickups on DATE (30th) can be cancelled
   const ctl = async (path: string, body?: unknown) => (await fetch(`http://127.0.0.1:${mock.port}${path}`, { method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined })).json()
   Object.assign(process.env, { GDEX_ENV: 'test', GDEX_API_TOKEN: MOCK_TOKEN, GDEX_SUBSCRIPTION_KEY: MOCK_KEY, GDEX_BASE_URL: mock.base })
   const real = (now = NOW) => realGdexDeps(db, now)
@@ -350,7 +350,7 @@ async function main() {
     assert.equal(st.calls.filter((c: { op: string }) => c.op === 'CreateRCShipment').length, 1)
     assert.equal(st.calls.find((c: { op: string }) => c.op === 'GetShipmentStatusDetail').query.consignmentNumber, gdexOrderId('#91392'))
   })
-  await step('cancel: needs a reason; while Pending → CancelConsignment + CancelPickUp, status cancelled', async () => {
+  await step('cancel: needs a reason; while Pending → CancelConsignment + CancelPickup, status cancelled', async () => {
     const no = await cancelPickup(real(), tid, 'Ops', ' ')
     assert.ok(!no.ok && /reason/.test(no.error))
     const r = await cancelPickup(real(), tid, 'Ops', 'customer will drop it off')
@@ -361,7 +361,7 @@ async function main() {
     assert.ok(r.ok && /no pickup reference.*call GDEX/.test(r.message), 'a looked-up booking has no pickup ref: the person is told to call GDEX')
     const st = await ctl('/ctl/state')
     assert.ok(st.shipments[0].cancelled)
-    assert.equal(st.calls.filter((c: { op: string }) => c.op === 'CancelPickUp').length, 0)
+    assert.equal(st.calls.filter((c: { op: string }) => c.op === 'CancelPickup').length, 0)
     const pdf = await fetchPdf(real(), tid, 'Ops')
     assert.ok(!pdf.ok, 'no PDF for a cancelled pickup')
   })
@@ -388,7 +388,7 @@ async function main() {
     assert.equal(p!.booking_unclear_at, null)
     await ctl('/ctl/set', { createMode: 'ok' })
   })
-  await step('cancel a normally booked pickup: CancelConsignment + CancelPickUp (with the pickup reference)', async () => {
+  await step('cancel a normally booked pickup: CancelConsignment + CancelPickup?pickupNumber=<ref>', async () => {
     const { data } = await db.from('gdex_pickups').select('id, pickup_reference_no').eq('order_no', '#91393').eq('status', 'booked').single()
     assert.ok(data!.pickup_reference_no)
     const r = await cancelPickup(real(), data!.id, 'Ops', 'customer will drop it off')
@@ -396,6 +396,42 @@ async function main() {
     const st = await ctl('/ctl/state')
     const s = st.shipments.find((x: { pickupReferenceNo: string }) => x.pickupReferenceNo === data!.pickup_reference_no)
     assert.ok(s.cancelled && s.pickupCancelled)
+    const call = st.calls.find((c: { op: string }) => c.op === 'CancelPickup')
+    assert.deepEqual([call.method, call.query], ['PUT', { pickupNumber: data!.pickup_reference_no }])
+    const { data: logged } = await db.from('gdex_calls').select('operation, ok').eq('pickup_id', data!.id).eq('operation', 'CancelPickUp')
+    assert.deepEqual(logged, [{ operation: 'CancelPickUp', ok: true }], 'logged under the name the CHECK allows')
+  })
+  await step('cancel on the pickup day: GDEX refuses CancelPickup → its words shown, "call GDEX", pickup left at GDEX', async () => {
+    const SAME_DAY = 'Only pick-ups scheduled for tomorrow onward can be cancelled. Please contact GDEX customer service.'
+    const r0 = await savePickup(real(), { ...input, order_no: '#91397', reason: 'return_refund', payment_rule: 'free', pickup_date: DATE }, 'Ops', { conversationId: conv.id })
+    const b = await bookPickup(real(), r0.pickup!.id, 'Ops', 'test')
+    assert.ok(b.ok, !b.ok ? b.error : '')
+    await ctl('/ctl/set', { today: DATE }) // it is now the pickup day
+    const r = await cancelPickup(real(), r0.pickup!.id, 'Ops', 'customer will drop it off')
+    assert.ok(r.ok, !r.ok ? r.error : '')
+    assert.ok(r.ok && r.message.includes(`"${SAME_DAY}"`) && /Call GDEX to cancel the rider \(pickup PU\d+\)/.test(r.message), r.ok ? r.message : '')
+    const p = await loadPickup(db, r0.pickup!.id)
+    assert.equal(p!.status, 'cancelled')
+    assert.match(p!.last_status_text ?? '', /pickup NOT cancelled at GDEX: call GDEX/)
+    const { data: ev } = await db.from('gdex_pickup_events').select('kind, detail').eq('pickup_id', r0.pickup!.id).eq('kind', 'error')
+    assert.ok(ev!.some((e) => (e.detail ?? '').startsWith('CancelPickup refused: Only pick-ups scheduled for tomorrow onward')), JSON.stringify(ev))
+    const { data: calls } = await db.from('gdex_calls').select('operation, ok, error_text').eq('pickup_id', r0.pickup!.id).eq('operation', 'CancelPickUp')
+    assert.ok(calls!.length === 1 && !calls![0].ok && calls![0].error_text === SAME_DAY, JSON.stringify(calls))
+    const st = await ctl('/ctl/state')
+    assert.ok(!st.shipments.find((x: { orderID: string }) => x.orderID === gdexOrderId('#91397')).pickupCancelled)
+    await ctl('/ctl/set', { today: '2026-12-28' })
+  })
+  await step('postcode: GetPostCodeLocation/{postcode} — valid gives city/state, invalid is GDEX\'s "Invalid Postcode"; logged as GetPostcodeValidity', async () => {
+    const c = real().client(null)
+    const v = await c.postcodeValidity('50450')
+    assert.ok(v.ok && v.r.valid && v.r.city === 'Kuala Lumpur' && v.r.state === 'Kuala Lumpur', JSON.stringify(v))
+    const bad = await c.postcodeValidity('00000')
+    assert.ok(!bad.ok && bad.error === 'Invalid Postcode' && gdexAnswered(bad), JSON.stringify(bad))
+    const st = await ctl('/ctl/state')
+    const pc = st.calls.filter((x: { op: string }) => x.op === 'GetPostCodeLocation')
+    assert.deepEqual(pc.slice(-2).map((x: { seg: string; query: object }) => [x.seg, x.query]), [['50450', {}], ['00000', {}]])
+    const { data: logged } = await db.from('gdex_calls').select('operation, ok, error_text').is('pickup_id', null).eq('operation', 'GetPostcodeValidity').order('at', { ascending: false }).limit(2)
+    assert.deepEqual(logged, [{ operation: 'GetPostcodeValidity', ok: false, error_text: 'Invalid Postcode' }, { operation: 'GetPostcodeValidity', ok: true, error_text: null }])
   })
 
   await step('look-up answered 404 (APIM, no such path) is NOT "no shipment": Book stays blocked', async () => {

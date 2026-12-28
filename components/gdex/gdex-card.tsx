@@ -25,9 +25,17 @@ interface CardData {
   reasons: Record<string, string>
   payments: Record<string, string>
 }
-interface OpResult { ok: boolean; message?: string; error?: string; reasons?: string[]; checked?: boolean; valid?: boolean | null; text?: string; dates?: string[] }
+interface OpResult { ok: boolean; message?: string; error?: string; reasons?: string[]; checked?: boolean; valid?: boolean | null; text?: string; city?: string | null; state?: string | null; dates?: string[] }
 
 type Form = Omit<CardPrefill, 'source' | 'payment_note'> & { pickup_date: string }
+
+/** GDEX's state name → our list (GDEX may say "Pulau Pinang", "Wilayah Persekutuan …", "Malacca"). */
+function stateFrom(raw: string | null | undefined): string | null {
+  const t = (raw ?? '').trim().replace(/^(wilayah persekutuan|w\.?\s*p\.?)\s+/i, '').toLowerCase()
+  if (!t) return null
+  const alias: Record<string, string> = { 'pulau pinang': 'Penang', 'pinang': 'Penang', 'malacca': 'Melaka', 'n. sembilan': 'Negeri Sembilan', 'n sembilan': 'Negeri Sembilan' }
+  return alias[t] ?? STATES.find((s) => s.toLowerCase() === t) ?? null
+}
 
 const STATES = ['Johor', 'Kedah', 'Kelantan', 'Kuala Lumpur', 'Labuan', 'Melaka', 'Negeri Sembilan', 'Pahang', 'Penang', 'Perak', 'Perlis', 'Putrajaya', 'Sabah', 'Sarawak', 'Selangor', 'Terengganu']
 
@@ -81,7 +89,8 @@ export function GdexCard({ convId, onChanged }: { convId: string; onChanged: () 
       const r = await api<OpResult>(`/api/cs/conversations/${convId}/gdex`, { method: 'POST', body: JSON.stringify({ op: name, ...body }) })
       lastError.current = null
       if (!r.ok || !r.data.ok) { lastError.current = r.data.error ?? `${name} failed`; toast.error(lastError.current); return null }
-      if (!opts.quiet && r.data.message) toast.success(r.data.message)
+      // "…call GDEX…" (e.g. the rider could not be cancelled on the pickup day) stays on screen.
+      if (!opts.quiet && r.data.message) { if (/call GDEX/i.test(r.data.message)) toast.warning(r.data.message, { duration: 20_000 }); else toast.success(r.data.message) }
       return r.data
     } finally {
       setBusy(null)
@@ -112,10 +121,15 @@ export function GdexCard({ convId, onChanged }: { convId: string; onChanged: () 
   const checkPostcode = async () => {
     if (!form) return
     const r = await op('postcode', { postcode: form.sender_postcode }, { quiet: true })
+    // A valid answer fills City / State only where they are still empty.
+    if (r?.valid) {
+      const st = stateFrom(r.state)
+      setForm((f) => (f ? { ...f, sender_city: f.sender_city.trim() ? f.sender_city : (r.city ?? f.sender_city), sender_state: f.sender_state ? f.sender_state : (st ?? f.sender_state) } : f))
+    }
     // Never blocks: when GDEX can't answer (e.g. 404, no such operation), the note says "not checked".
     setPostcodeNote(!r ? { tone: 'unchecked', text: `Postcode not checked${lastError.current ? ` (${lastError.current})` : ''}. Get pickup dates checks it.` }
       : r.checked === false ? { tone: 'unchecked', text: r.text || 'Postcode not checked. Get pickup dates checks it.' }
-      : r.valid ? { tone: 'ok', text: 'GDEX picks up at this postcode' }
+      : r.valid ? { tone: 'ok', text: `GDEX picks up at this postcode${r.city || r.state ? ` (${[r.city, r.state].filter(Boolean).join(', ')})` : ''}` }
       : { tone: 'bad', text: `GDEX: ${r.text || 'no pickup at this postcode'}` })
   }
   const loadDates = async () => {

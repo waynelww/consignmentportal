@@ -5,7 +5,7 @@
 //
 // The app reaches it through GDEX_BASE_URL=http://127.0.0.1:<port>/api/demo/prime (honoured only
 // for localhost). Every request must carry the two GDEX headers with the expected FAKE values,
-// otherwise 401 (so a test proves they are sent). /ctl/* steers it:
+// (ApiToken + Subscription-Key), otherwise 401 (so a test proves they are sent). /ctl/* steers it:
 //   GET  /ctl/state                → { calls, shipments, cfg }
 //   POST /ctl/set  { createMode: 'ok'|'timeout'|'fail'|'ok_after_timeout', pdfMode: 'binary'|'base64'|'fail',
 //                    status: { <CN>: 'Pending'|'Picked Up'|'In Transit'|'Delivered' }, today: 'YYYY-MM-DD',
@@ -19,12 +19,16 @@ export const MOCK_TOKEN = 'mock-gdex-token-FAKE'
 export const MOCK_KEY = 'mock-gdex-subkey-FAKE'
 export const MOCK_PDF = Buffer.from('%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n% mock GDEX consignment note\ntrailer << /Root 1 0 R >>\n%%EOF\n')
 
-const OPS = new Set(['GetPostcodeValidity', 'GetPickupDateListing', 'GetAvailablePickUpTimeSlots', 'CreateRCShipment', 'GetConsignmentNotePDF', 'GetShipmentStatusDetail', 'CancelConsignment', 'CancelPickUp'])
+// GDEX's real paths (developer portal, 28 Dec 2026). The old names (GetPostcodeValidity, CancelPickUp)
+// are not here, so a client still calling them gets APIM's 404, as live.
+const OPS = new Set(['GetPostCodeLocation', 'GetPickupDateListing', 'GetAvailablePickUpTimeSlots', 'CreateRCShipment', 'GetConsignmentNotePDF', 'GetShipmentStatusDetail', 'CancelConsignment', 'CancelPickup'])
+// Postcode → [city, state] the mock knows; anything else 5-digit is valid with no city.
+const POSTCODES = { '50450': ['Kuala Lumpur', 'Kuala Lumpur'], '47301': ['Petaling Jaya', 'Selangor'], '10200': ['George Town', 'Pulau Pinang'] }
 
 export function startMockGdex(port = 0, opts = {}) {
   const token = opts.token ?? MOCK_TOKEN
   const key = opts.key ?? MOCK_KEY
-  const fresh = () => ({ createMode: 'ok', pdfMode: 'binary', status: {}, today: null, deny: {}, missing: [] })
+  const fresh = () => ({ createMode: 'ok', pdfMode: 'binary', status: {}, today: opts.today ?? null, deny: {}, missing: [] })
   let seq = 0 // never reset: a CN is never handed out twice (as at GDEX)
   let cfg = fresh()
   let calls = []
@@ -50,10 +54,11 @@ export function startMockGdex(port = 0, opts = {}) {
     if (url.pathname === '/ctl/reset') { cfg = fresh(); calls = []; shipments = []; return send(res, 200, { ok: true }) }
     if (url.pathname === '/ctl/set') { cfg = { ...cfg, ...body, status: { ...cfg.status, ...(body?.status ?? {}) }, deny: body?.deny ?? cfg.deny, missing: body?.missing ?? cfg.missing }; return send(res, 200, { ok: true, cfg }) }
 
-    const m = url.pathname.match(/^\/api\/(demo\/)?prime\/(\w+)$/)
+    const m = url.pathname.match(/^\/api\/(demo\/)?prime\/(\w+)(?:\/([^/]+))?$/)
     const op = m?.[2]
-    const headerOk = req.headers.apitoken === token && req.headers['ocp-apim-subscription-key'] === key
-    calls.push({ op: op ?? url.pathname, method: req.method, query: Object.fromEntries(url.searchParams), headersOk: headerOk, at: new Date().toISOString() })
+    const seg = m?.[3] ? decodeURIComponent(m[3]) : null
+    const headerOk = req.headers.apitoken === token && req.headers['subscription-key'] === key
+    calls.push({ op: op ?? url.pathname, seg, method: req.method, query: Object.fromEntries(url.searchParams), headersOk: headerOk, at: new Date().toISOString() })
     if (!headerOk) return send(res, 401, { statusCode: 401, message: 'Access denied due to invalid subscription key. Make sure to provide a valid key for an active subscription.' })
     if (!op || !OPS.has(op) || cfg.missing.includes(op)) return send(res, 404, { statusCode: 404, message: 'Resource not found' })
     if (cfg.deny[op] === 'apim') return send(res, 401, { statusCode: 401, message: 'Access denied due to invalid subscription key. Make sure to provide a valid key for an active subscription.' })
@@ -61,8 +66,12 @@ export function startMockGdex(port = 0, opts = {}) {
     const q = Object.fromEntries(url.searchParams)
 
     switch (op) {
-      case 'GetPostcodeValidity':
-        return q.postcode === '00000' ? fail(res, 'Invalid postcode') : ok(res, true)
+      case 'GetPostCodeLocation': {
+        if (!seg) return send(res, 404, { statusCode: 404, message: 'Resource not found' })
+        if (!/^\d{5}$/.test(seg) || seg === '00000') return send(res, 200, { s: 'fail', r: { results: 'invalid', city: [], state: '', message: '' }, e: 'Invalid Postcode' })
+        const [city, state] = POSTCODES[seg] ?? [null, null]
+        return ok(res, { results: 'valid', city: city ? [city] : [], state: state ?? '', message: '' })
+      }
       case 'GetPickupDateListing':
         return q.postcode === '00000' ? fail(res, 'Postcode not served') : ok(res, days())
       case 'GetAvailablePickUpTimeSlots':
@@ -98,10 +107,12 @@ export function startMockGdex(port = 0, opts = {}) {
         s.cancelled = true
         return ok(res, 'Cancelled')
       }
-      case 'CancelPickUp': {
+      case 'CancelPickup': {
         if (req.method !== 'PUT') return send(res, 405, { message: 'PUT only' })
-        const s = shipments.find((x) => x.pickupReferenceNo === q.pickupReferenceNo)
+        const s = shipments.find((x) => x.pickupReferenceNo === q.pickupNumber)
         if (!s) return fail(res, 'Pickup not found')
+        const today = cfg.today ?? new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)
+        if (!s.pickupDate || s.pickupDate <= today) return fail(res, 'Only pick-ups scheduled for tomorrow onward can be cancelled. Please contact GDEX customer service.')
         s.pickupCancelled = true
         return ok(res, 'Pickup cancelled')
       }
