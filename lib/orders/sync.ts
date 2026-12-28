@@ -314,11 +314,17 @@ async function marketplacePass(db: Db, reader: MarketReader, now: Date, deadline
     const rows = ((open ?? []) as OrderRow[]).filter((r) => r.marketplace_order_id && !readThisRun.has(r.marketplace_order_id))
     if (!rows.length) return true
     if (Date.now() > until) return false
-    const current = new Map((await reader.get(rows.map((r) => r.marketplace_order_id!))).map((o) => [o.id, o]))
+    const ids = rows.map((r) => r.marketplace_order_id!)
+    const haveTracking = new Set(rows.filter((r) => r.tracking_no).map((r) => r.marketplace_order_id!))
+    const current = new Map((await reader.get(ids, { haveTracking })).map((o) => [o.id, o]))
     s.statusReads! += current.size
+    for (const id of ids) readThisRun.add(id)
+    // The status we just read is always applied (database writes only): on 28 Dec 2026 the Shopee
+    // read itself outlasted `until`, so every run counted 93 status reads and applied none.
+    // `until` only limits the platform tracking pages (one call each).
+    let timeUp = false
     for (const row of rows) {
-      if (Date.now() > until) return false
-      readThisRun.add(row.marketplace_order_id!)
+      if (!timeUp && Date.now() > until) timeUp = true
       const o = current.get(row.marketplace_order_id!)
       if (!o) continue
       if (o.cancelled) { await saveMarketOrder(db, o, row, now, s); continue }
@@ -331,7 +337,7 @@ async function marketplacePass(db: Db, reader: MarketReader, now: Date, deadline
         await db.from('order_tracking').update({ updated_at: now.toISOString() }).eq('id', fresh.id)
         continue
       }
-      if (s.trackingReads >= MARKET_TRACK_MAX || trackFails >= 3) {
+      if (timeUp || s.trackingReads >= MARKET_TRACK_MAX || trackFails >= 3) {
         await db.from('order_tracking').update({ updated_at: now.toISOString() }).eq('id', fresh.id)
         continue
       }
@@ -344,7 +350,7 @@ async function marketplacePass(db: Db, reader: MarketReader, now: Date, deadline
         console.error(`[order-tracker] ${c} tracking ${row.order_name} failed:`, redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 200))
       }
     }
-    return true
+    return !timeUp
   }
 
   try {

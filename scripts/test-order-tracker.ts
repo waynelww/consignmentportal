@@ -2009,6 +2009,24 @@ test('marketplace fix 5: the 60 live cases auto-resolve (their facts no longer q
   assert.deepEqual(expectedCases({ ...after, platform_read: true }, now, tOff), [])
 })
 
+test('Shopee status fix: get_order_detail COMPLETED → delivered at update_time; TO_CONFIRM_RECEIVE / SHIPPED → picked up (the live 261211JQ0H2MCF shape)', () => {
+  const base = { order_sn: '261211JQ0H2MCF', create_time: 1765407989, pay_time: 1765622477, update_time: 1765622477, shipping_carrier: 'SPX Express (West Malaysia)', item_list: [{ model_sku: 'M4', model_quantity_purchased: 1 }] }
+  const done = shopeeOrderOf({ ...base, order_status: 'COMPLETED' })
+  assert.equal(done.delivered, true)
+  assert.equal(done.shipped, true)
+  const row = { picked_up_at: null, delivered_at: null }
+  assert.deepEqual(statusScans(done, row).map((x) => [x.kind, x.at]), [['picked_up', '2025-12-13T10:41:17.000Z'], ['delivered', '2025-12-13T10:41:17.000Z']])
+  for (const st of ['TO_CONFIRM_RECEIVE', 'SHIPPED']) {
+    const o = shopeeOrderOf({ ...base, order_status: st })
+    assert.equal(o.delivered, false, st)
+    assert.deepEqual(statusScans(o, row).map((x) => x.kind), ['picked_up'], st)
+    assert.deepEqual(statusScans(o, { picked_up_at: '2025-12-12T00:00:00Z', delivered_at: null }), [], `${st}: already picked up`)
+  }
+  for (const st of ['READY_TO_SHIP', 'PROCESSED', 'RETRY_SHIP']) assert.deepEqual(statusScans(shopeeOrderOf({ ...base, order_status: st }), row), [], st)
+  // Delivered rows are left alone (no second delivered time).
+  assert.deepEqual(statusScans(done, { picked_up_at: 'x', delivered_at: '2025-12-13T10:41:17Z' }), [])
+})
+
 test('marketplace fix 6: never chase Flexship when the platform says shipped/delivered (or while backfilling)', () => {
   const none = new Set<string>()
   assert.equal(marketChaseBlocked({ channel: 'tiktok' }, false, none), false, 'not shipped: may be chased')

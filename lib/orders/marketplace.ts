@@ -98,8 +98,11 @@ export interface MarketReader {
   channel: MarketChannel
   /** Orders created (backfill) or updated (incremental) in [from, to) — unix seconds, window ≤ 15 days. */
   list(field: 'create' | 'update', from: number, to: number, cursor: string | null): Promise<{ orders: MarketOrder[]; next: string | null }>
-  /** Orders by id (re-read of open orders). */
-  get(ids: string[]): Promise<MarketOrder[]>
+  /**
+   * Orders by id (re-read of open orders). `haveTracking`: ids whose tracking number the tracker
+   * already holds; a reader that needs one extra call per order for it (Shopee) skips those.
+   */
+  get(ids: string[], opts?: { haveTracking?: ReadonlySet<string> }): Promise<MarketOrder[]>
   /** The platform's own tracking events for one order (any order). */
   tracking(id: string): Promise<MarketTrackingEvent[]>
 }
@@ -236,15 +239,16 @@ export function shopeeOrderOf(o: Json): MarketOrder {
 }
 
 export function shopeeReader(client: ShopeeClient): MarketReader {
-  const details = async (sns: string[]) => {
+  const details = async (sns: string[], opts?: { haveTracking?: ReadonlySet<string> }) => {
     const out: MarketOrder[] = []
     for (let i = 0; i < sns.length; i += 50) {
       const b = await client.shopGet(SP_PATHS.orderDetail, { order_sn_list: sns.slice(i, i + 50).join(','), response_optional_fields: SP_DETAIL_FIELDS })
       for (const o of ((b.response as Json | undefined)?.order_list ?? []) as Json[]) out.push(shopeeOrderOf(o))
     }
-    // The tracking number (read only for statuses that can have one).
+    // The tracking number (read only for statuses that can have one, and only when the tracker
+    // does not hold it yet: one call per order; 93 of them took the whole slice on 28 Dec 2026).
     for (const o of out) {
-      if (!SP_HAS_TRACKING.has(o.status)) continue
+      if (!SP_HAS_TRACKING.has(o.status) || opts?.haveTracking?.has(o.id)) continue
       try {
         const t = await client.shopGet(SP_PATHS.trackingNumber, { order_sn: o.id })
         o.trackingNo = str(((t.response ?? {}) as Json).tracking_number)
