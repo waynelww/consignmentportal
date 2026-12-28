@@ -177,6 +177,8 @@ export interface DeliveryOrderRow {
   skus?: SkuLine[]
   /** "Reference No: #28119" from the row's detail row (no "#"); null/absent when there is none. */
   referenceNo?: string | null
+  /** "Marketplace Order ID: #5764…" from the detail row (no "#"); null/absent when there is none. */
+  marketplaceOrderId?: string | null
   /** The row's raw HTML, plus its detail row's (to match the exact "#<no>" when several rows come back). Never stored. */
   html: string
 }
@@ -329,6 +331,12 @@ export function referenceNoFromText(text: string): string | null {
   return m ? m[1] : null
 }
 
+/** "Marketplace Order ID: #576461413000000001" in a detail row's text → "576461413000000001" (null when absent). */
+export function marketplaceOrderIdFromText(text: string): string | null {
+  const m = text.match(/marketplace\s*order\s*id\s*:?\s*#?\s*([A-Za-z0-9][A-Za-z0-9-]*)/i)
+  return m ? m[1] : null
+}
+
 /** A Delivery Order detail row: ONE cell (colspan) under the order row, with Reference No / Seller SKU. */
 const DETAIL_ROW_RE = /reference\s*no|seller\s*skus?|marketplace\s*(order|status)/i
 
@@ -388,6 +396,7 @@ export function parseOrderList(html: string): Parsed<OrderListResult> {
       if (prev) {
         prev.html += r.html
         prev.referenceNo = referenceNoFromText(r.cells[0].text)
+        prev.marketplaceOrderId = marketplaceOrderIdFromText(r.cells[0].text)
         const skus = skusFromDetailHtml(r.cells[0].html)
         if (skus.length || !prev.skus?.length) prev.skus = skus
       }
@@ -439,9 +448,34 @@ export function pickOrderRow(rows: DeliveryOrderRow[], orderNo: string): Parsed<
     else if (!live.length) pick = pool[0]
   }
   if (!pick) return { ok: false, perOrder: true, reason: `delivery order page: ${rows.length} delivery orders for #${ref}, cannot tell which` }
+  return { ok: true, data: orderRowOf(pick, ref) }
+}
+
+/**
+ * The row for one TikTok / Shopee order out of a search by its marketplace order ID. Rows whose
+ * detail row names another Marketplace Order ID are dropped (the filter can match a longer
+ * number); several left: the only one not Cancelled, else skipped with a reason (never guessed).
+ */
+export function pickMarketplaceRow(rows: DeliveryOrderRow[], marketplaceOrderId: string): Parsed<FlexshipOrderRow | null> {
+  const id = marketplaceOrderId.trim().replace(/^#/, '')
+  rows = rows.filter((r) => !r.marketplaceOrderId || r.marketplaceOrderId.toLowerCase() === id.toLowerCase())
+  if (!rows.length) return { ok: true, data: null }
+  let pick: DeliveryOrderRow | undefined
+  if (rows.length === 1) pick = rows[0]
+  else {
+    const named = rows.filter((r) => r.marketplaceOrderId?.toLowerCase() === id.toLowerCase())
+    const pool = named.length ? named : rows
+    const live = pool.filter((r) => canonicalFlexshipStatus(r.statusText) !== 'Cancelled')
+    if (pool.length === 1) pick = pool[0]
+    else if (live.length === 1) pick = live[0]
+    else if (!live.length) pick = pool[0]
+  }
+  if (!pick) return { ok: false, perOrder: true, reason: `delivery order page: ${rows.length} delivery orders for marketplace order ${id}, cannot tell which` }
+  return { ok: true, data: orderRowOf(pick, pick.referenceNo ?? id) }
+}
+
+function orderRowOf(pick: DeliveryOrderRow, ref: string): FlexshipOrderRow {
   return {
-    ok: true,
-    data: {
       referenceNo: ref,
       deliveryOrderId: pick.deliveryOrderId,
       status: canonicalFlexshipStatus(pick.statusText),
@@ -453,7 +487,6 @@ export function pickOrderRow(rows: DeliveryOrderRow[], orderNo: string): Parsed<
       deliveredDate: null,
       marketplace: null,
       skus: pick.skus ?? [],
-    },
   }
 }
 

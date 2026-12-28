@@ -3,7 +3,7 @@
 // Orders whose target time has passed without the step count as not on time. Test and
 // cancelled orders are left out.
 import { deliveryDue, labelDue } from './stages'
-import type { CaseRow, OrderRow, Targets } from './types'
+import { channelOf, type CaseRow, type Channel, type OrderRow, type Targets } from './types'
 
 export interface TrackerMetrics {
   orders: number
@@ -17,6 +17,8 @@ export interface TrackerMetrics {
   casesOpened: number
   casesResolved: number
   avgResolveMs: number | null
+  /** Orders paid in the window, per sales channel (web / tiktok / shopee). */
+  ordersByChannel: Record<Channel, number>
 }
 
 const t0 = (iso: string | null) => (iso ? new Date(iso).getTime() : NaN)
@@ -59,6 +61,8 @@ export function computeMetrics(orders: OrderRow[], cases: CaseRow[], from: Date,
       deliveredCounted++
     }
   }
+  const ordersByChannel: Record<Channel, number> = { web: 0, tiktok: 0, shopee: 0 }
+  for (const o of inWindow) ordersByChannel[channelOf(o.channel)]++
   const opened = cases.filter((c) => t0(c.opened_at) >= from.getTime() && t0(c.opened_at) < to.getTime())
   const resolved = cases.filter((c) => c.resolved_at && t0(c.resolved_at) >= from.getTime() && t0(c.resolved_at) < to.getTime())
   return {
@@ -73,5 +77,6 @@ export function computeMetrics(orders: OrderRow[], cases: CaseRow[], from: Date,
     casesOpened: opened.length,
     casesResolved: resolved.length,
     avgResolveMs: avg(resolved.map((c) => t0(c.resolved_at) - t0(c.opened_at))),
+    ordersByChannel,
   }
 }

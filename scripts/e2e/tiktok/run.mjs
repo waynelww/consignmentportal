@@ -84,6 +84,9 @@ const rows = async () => { const s = await secrets(); return { tokens: s.tiktok_
 const alerts = async () => (await rest('notifications?select=id,title&reference_type=eq.tiktok_settings')) ?? []
 async function resetData() {
   await rest(`hr_secrets?key=in.(${consts.keys.join(',')})`, { method: 'DELETE' })
+  // No order-tracker rows for this channel: the order page then shows no "Tracker: … · open in Orders"
+  // link (the order tracker E2E covers that link).
+  await rest('order_tracking?channel=eq.tiktok', { method: 'DELETE' })
   await rest('notifications?reference_type=eq.tiktok_settings', { method: 'DELETE' })
   await fetch(`${MOCK}/ctl/reset`, { method: 'POST' })
 }

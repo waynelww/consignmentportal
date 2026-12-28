@@ -20,11 +20,14 @@ import { DEFAULT_CHASE, DEFAULT_TARGETS, TARGET_KEYS, chaseFromSettings, default
 import { shipToFromNode } from '../lib/orders/shopify'
 import { fmtShipAddress, fmtShipPhone, notFoundSkus, parseShopifySkus, skuLine } from '../lib/orders/flexship-message'
 import { decideShopifyOrder, fmtShopifySkus, shopifySkusFromLabel, SHOPIFY_SKUS_PREFIX, type ShopifyOrderNode } from '../lib/orders/shopify'
-import { applyFlexshipRow, applyScans, flexshipReserveMs, linkMissing } from '../lib/orders/sync'
+import { applyFlexshipRow, applyScans, flexshipReserveMs, linkMissing, marketSliceMs } from '../lib/orders/sync'
+import { fmtMarketSkus, kindOfPlatformEvent, marketOrderName, platformScans, shopeeOrderOf, tiktokOrderOf } from '../lib/orders/marketplace'
+import { marketplaceOrderIdFromText, pickMarketplaceRow } from '../lib/flexship/parse'
+import { marketplaceOrderSearchPath } from '../lib/flexship/config'
 import { buildOrderStatus, normaliseOrderName } from '../lib/orders/status'
 import { orderProgress } from '../lib/orders/progress'
 import { customerMessage, firstName, msgDay, SIGN_OFF, waMeMessageLink, type MessageLang } from '../lib/orders/customer-message'
-import { INSTANT_ALERT_TYPES, STAGES, STUCK_AT, type OrderRow, type Stage } from '../lib/orders/types'
+import { CHANNELS, channelOf, INSTANT_ALERT_TYPES, isMarketplace, STAGES, STUCK_AT, type OrderRow, type Stage } from '../lib/orders/types'
 import {
   FLEXSHIP_ASKS, FLEXSHIP_TAGS, FOLLOW_UP_WORKING_HOURS, MESSAGE_LIMIT, RAISE_AFTER_HOURS, STOCK_ASK, addChaseHours, askFor, chaseMessage, flexshipOrderMessage, orderBlock, orderLine, chaseState, followUpMessage,
   chaseable, chaseStatusLine, fulfilledOutsideFlexship, inChaseHours, isSuperseded, nextChaseWindow, planChase, readHistory, splitMessage, waMeLink, type ChaseItem,
@@ -1296,6 +1299,9 @@ test('refused "Product not found": the case names the Shopify SKUs and what to d
   assert.equal(PRODUCT_NOT_FOUND_ADVICE, 'SKU not in Flexship — place by hand or fix the SKU')
   // SKUs not read yet: still the advice.
   assert.match(expectedCases(refused, new Date(now), tOff)[0].summary, /Shopify SKUs: not known yet · SKU not in Flexship/)
+  // A TikTok / Shopee order names its own platform's SKUs.
+  assert.match(expectedCases({ ...refused, channel: 'shopee', shopify_skus: 'GX-NOPE ×1' }, new Date(now), tOff)[0].summary, / · Shopee SKUs: GX-NOPE ×1 · SKU not in Flexship/)
+  assert.match(expectedCases({ ...refused, channel: 'tiktok', shopify_skus: 'H6 ×2' }, new Date(now), tOff)[0].summary, / · TikTok SKUs: H6 ×2 · /)
   // Another refusal reason: unchanged.
   assert.equal(refusedSummary('Address too long', 'X ×1'), 'Flexship refused the order: Address too long')
   // The chase line names the SKUs.
@@ -1752,6 +1758,160 @@ test('progress: sent by hand → no tracking: Packed and Shipped at the Shopify 
   assert.ok(!b.st.late.some((l) => l.what === 'Label'), 'a hand order is never "fulfilled but not shipped"')
   const c = prog({ ...gdex, picked_up_at: '2026-12-21T08:00:00Z' }, [pev(SENT, 'shopify', 'label'), pev('2026-12-21T08:00:00Z', 'courier', 'picked_up')], '2026-12-21T09:00:00Z')
   assert.deepEqual(c.state, { paid: 'done', packed: 'done', shipped: 'done', delivered: 'current' })
+})
+
+
+// ── TikTok Shop / Shopee orders (28 Dec 2026) ──────────────────────────────────────────────────
+const TT_SHIPBY = '2026-12-15T04:00:00Z' // Tue 15 Dec 12:00 MYT
+const tt = (over: Partial<OrderRow> = {}) => order({
+  id: 'tt1', channel: 'tiktok', shopify_order_id: null, marketplace_order_id: '576461413000000001', order_name: 'TikTok 576461413000000001',
+  email: null, phone: null, ship_by_at: TT_SHIPBY, ...over,
+})
+
+test('marketplace: label due = the platform ship-by time; web keeps its target', () => {
+  assert.equal(labelDue(tt(), tOff)!.getTime(), Date.parse(TT_SHIPBY))
+  assert.equal(labelDue(tt({ ship_by_at: null }), tOff)!.toISOString(), labelDue(order(), tOff)!.toISOString())
+  assert.notEqual(labelDue(order(), tOff)!.getTime(), Date.parse(TT_SHIPBY))
+  // Other targets as web: pickup after the label, delivery from paid.
+  assert.equal(deliveryDue(tt(), tOff)!.toISOString(), deliveryDue(order(), tOff)!.toISOString())
+  assert.equal(dueForStage(tt(), 'placed_paid', tOff)!.getTime(), Date.parse(TT_SHIPBY))
+})
+
+test('marketplace: stage mapping is the same ladder (ship_by_at changes only the due)', () => {
+  const now = new Date('2026-12-14T05:00:00Z')
+  assert.equal(computeStage(tt(), now, tOff), 'placed_paid')
+  assert.equal(computeStage(tt({ flexship_status: 'Pending' }), now, tOff), 'in_flexship')
+  assert.equal(computeStage(tt({ tracking_no: '576000111222', label_at: '2026-12-14T04:00:00Z' }), now, tOff), 'label')
+  assert.equal(computeStage(tt({ tracking_no: '576000111222', label_at: '2026-12-14T04:00:00Z', picked_up_at: '2026-12-14T06:00:00Z' }), new Date('2026-12-14T07:00:00Z'), tOff), 'picked_up')
+  assert.equal(computeStage(tt({ shopify_cancelled: true }), now, tOff), 'cancelled')
+  assert.equal(sentByHand(tt({ shopify_fulfilled_at: '2026-12-14T04:00:00Z', flexship_status: 'Insufficient Stock' })), false, 'never "sent by hand" (no Shopify)')
+})
+
+test('marketplace: missed ship-by — no label, label not picked up; never for web; one case per type', () => {
+  const late = new Date('2026-12-15T06:00:00Z') // 2 h past ship-by
+  const kinds = (o: OrderRow, now: Date) => expectedCases({ ...o, courier_read: true }, now, tOff).map((c) => c.type)
+  // Before ship-by: nothing about ship-by.
+  assert.ok(!kinds(tt(), new Date('2026-12-15T03:00:00Z')).includes('missed_ship_by'))
+  const noLabel = expectedCases({ ...tt(), courier_read: true }, late, tOff).find((c) => c.type === 'missed_ship_by')!
+  assert.ok(noLabel, 'missed ship-by with no label')
+  assert.match(noLabel.summary, /^Missed TikTok ship-by 15 Dec, 12pm \(2 h late\): no label yet$/)
+  const labelled = tt({ tracking_no: '576000111222', label_at: '2026-12-15T02:00:00Z', flexship_status: 'Complete Distribution' })
+  const l = expectedCases({ ...labelled, courier_read: true }, late, tOff).find((c) => c.type === 'missed_ship_by')!
+  assert.match(l.summary, /label made, not picked up$/)
+  assert.ok(!kinds({ ...labelled, picked_up_at: '2026-12-15T05:00:00Z' } as OrderRow, late).includes('missed_ship_by'), 'picked up → no missed ship-by')
+  assert.ok(!kinds(order({ ship_by_at: TT_SHIPBY }), late).includes('missed_ship_by'), 'web orders never get it')
+  const sh = expectedCases({ ...tt({ channel: 'shopee', order_name: 'Shopee 251224MOCK0001' }), courier_read: true }, late, tOff).find((c) => c.type === 'missed_ship_by')!
+  assert.match(sh.summary, /^Missed Shopee ship-by/)
+  const all = kinds(tt(), late)
+  assert.equal(new Set(all).size, all.length, 'one case per type')
+  assert.ok(INSTANT_ALERT_TYPES.includes('missed_ship_by'))
+  // Needs action: the who tag is Flexship.
+  const at = caseStuckAt('missed_ship_by', tt(), {})!
+  assert.equal(at.chase, 'Flexship')
+  assert.equal(at.stuckAt, 'TikTok → Flexship')
+  assert.equal(caseStuckAt('missed_ship_by', labelled, {})!.chase, 'Flexship')
+})
+
+test('marketplace: TikTok / Shopee order → tracker order (paid, cancelled, ship-by, items, masked name)', () => {
+  const ttO = tiktokOrderOf({
+    id: '576461413000000001', status: 'AWAITING_SHIPMENT', create_time: 1765684800, paid_time: 1765684920, update_time: 1765685000, rts_sla_time: 1765771200,
+    recipient_address: { name: 'A***n', phone_number: '(+60)11*****89', district_info: [{ address_level_name: 'State', address_name: 'Sabah' }] },
+    line_items: [{ sku_id: 's1', seller_sku: 'H6', sku_name: 'H6 socks' }, { sku_id: 's1b', seller_sku: 'H6' }, { sku_id: 's2', seller_sku: 'KB-8B' }],
+  })
+  assert.equal(ttO.paid, true)
+  assert.equal(ttO.cancelled, false)
+  assert.equal(ttO.shipByAt, new Date(1765771200 * 1000).toISOString())
+  assert.equal(ttO.buyerName, 'A***n')
+  assert.equal(ttO.state, 'Sabah')
+  assert.equal(fmtMarketSkus(ttO.items), 'H6 ×2, KB-8B ×1')
+  assert.ok(!JSON.stringify(ttO).includes('*****89'), 'no phone kept')
+  assert.equal(tiktokOrderOf({ id: '1', status: 'UNPAID', create_time: 1 }).paid, false)
+  assert.equal(tiktokOrderOf({ id: '1', status: 'CANCELLED', create_time: 1 }).cancelled, true)
+  assert.equal(tiktokOrderOf({ id: '1', status: 'ON_HOLD', create_time: 1 }).paid, true)
+  assert.equal(tiktokOrderOf({ id: '1', status: 'DELIVERED', create_time: 1 }).delivered, true)
+  const sp = shopeeOrderOf({
+    order_sn: '251224MOCK0001', order_status: 'READY_TO_SHIP', create_time: 1765684800, pay_time: 1765684900, ship_by_date: 1765857600,
+    recipient_address: { name: 'B****', state: 'Johor', phone: '******12' }, item_list: [{ model_sku: 'GX', model_quantity_purchased: 3 }],
+  })
+  assert.equal(sp.paid, true)
+  assert.equal(sp.shipByAt, new Date(1765857600 * 1000).toISOString())
+  assert.equal(sp.state, 'Johor')
+  assert.equal(fmtMarketSkus(sp.items), 'GX ×3')
+  assert.equal(shopeeOrderOf({ order_sn: 'X', order_status: 'UNPAID' }).paid, false)
+  assert.equal(shopeeOrderOf({ order_sn: 'X', order_status: 'IN_CANCEL' }).paid, false)
+  assert.equal(shopeeOrderOf({ order_sn: 'X', order_status: 'CANCELLED' }).cancelled, true)
+  assert.equal(marketOrderName('tiktok', '5764'), 'TikTok 5764')
+  assert.equal(regionForState('Sabah'), 'east')
+})
+
+test('marketplace: platform tracking → stages (Shopee logistics status, TikTok descriptions, status fallback)', () => {
+  assert.equal(kindOfPlatformEvent({ at: '', description: 'x', status: 'LOGISTICS_PICKUP_DONE' }), 'picked_up')
+  assert.equal(kindOfPlatformEvent({ at: '', description: 'x', status: 'LOGISTICS_DELIVERY_DONE' }), 'delivered')
+  assert.equal(kindOfPlatformEvent({ at: '', description: 'Parcel is out for delivery', status: null }), 'out_for_delivery')
+  assert.equal(kindOfPlatformEvent({ at: '', description: 'Delivery failed, will retry', status: null }), 'problem')
+  assert.equal(kindOfPlatformEvent({ at: '', description: 'Package delivered', status: null }), 'delivered')
+  assert.equal(kindOfPlatformEvent({ at: '', description: 'Parcel has been picked up by courier', status: null }), 'picked_up')
+  assert.equal(kindOfPlatformEvent({ at: '', description: 'Arrived at sorting hub', status: null }), 'arrived')
+  const base = tt({ tracking_no: '576000111222', label_at: '2026-12-14T04:00:00Z', flexship_status: 'Complete Distribution' })
+  const run = (events: { at: string; description: string; status: string | null }[], o: { shipped: boolean; delivered: boolean; updatedAt: number }) => {
+    const sc = applyScans(base, platformScans({ channel: 'tiktok', ...o }, events))
+    return computeStage({ ...base, ...sc.patch }, new Date('2026-12-16T10:00:00Z'), tOff)
+  }
+  assert.equal(run([{ at: '2026-12-14T06:00:00Z', description: 'Parcel has been picked up by courier', status: null }], { shipped: true, delivered: false, updatedAt: 0 }), 'picked_up')
+  assert.equal(run([
+    { at: '2026-12-14T06:00:00Z', description: 'Parcel has been picked up by courier', status: null },
+    { at: '2026-12-15T01:00:00Z', description: 'Departed from sorting hub', status: null },
+  ], { shipped: true, delivered: false, updatedAt: 0 }), 'in_transit')
+  assert.equal(run([{ at: '2026-12-16T01:00:00Z', description: 'Out for delivery', status: null }], { shipped: true, delivered: false, updatedAt: 0 }), 'out_for_delivery')
+  assert.equal(run([{ at: '2026-12-16T06:00:00Z', description: 'x', status: 'LOGISTICS_DELIVERY_DONE' }], { shipped: true, delivered: true, updatedAt: 0 }), 'done')
+  // No events: the order status stands in.
+  const upd = Date.parse('2026-12-16T05:00:00Z') / 1000
+  assert.equal(run([], { shipped: true, delivered: false, updatedAt: upd }), 'picked_up')
+  assert.equal(run([], { shipped: true, delivered: true, updatedAt: upd }), 'done')
+  assert.deepEqual(platformScans({ channel: 'shopee', shipped: false, delivered: false, updatedAt: upd }, []), [])
+})
+
+test('marketplace: Flexship found by Marketplace Order ID (search path, detail row, pick)', () => {
+  const path = marketplaceOrderSearchPath(' 576461413000000001 ')
+  assert.match(path, /filter_marketplace_order_id=576461413000000001/)
+  assert.match(path, /transaction_type=0/)
+  assert.equal(marketplaceOrderIdFromText('Reference No: #27801 Marketplace Order ID: #576461413000000001 Seller SKU -'), '576461413000000001')
+  assert.equal(marketplaceOrderIdFromText('Marketplace Order ID : 251224MOCK0001'), '251224MOCK0001')
+  assert.equal(marketplaceOrderIdFromText('Reference No: #27801'), null)
+  const row = (over: Partial<DeliveryOrderRow>): DeliveryOrderRow => ({ deliveryOrderId: 'DO-1', statusText: 'Pending', shippingNote: '', deliveryMethod: null, dateAdded: null, referenceNo: '9001', html: '', ...over })
+  const a = pickMarketplaceRow([row({ marketplaceOrderId: '576461413000000001', referenceNo: '#9001' })], '576461413000000001')
+  assert.ok(a.ok && a.data, 'the matching row')
+  const b = pickMarketplaceRow([row({ marketplaceOrderId: '999' })], '576461413000000001')
+  assert.ok(b.ok && !b.data, "another order's row is dropped")
+  const c = pickMarketplaceRow([], '576461413000000001')
+  assert.ok(c.ok && !c.data, 'nothing found')
+  const d = pickMarketplaceRow([row({ marketplaceOrderId: '576461413000000001', statusText: 'Cancelled' }), row({ marketplaceOrderId: '576461413000000001', referenceNo: '9002', deliveryOrderId: 'DO-2', statusText: 'Pending' })], '576461413000000001')
+  assert.ok(d.ok && d.data?.deliveryOrderId === 'DO-2', 'the one not cancelled')
+})
+
+test('marketplace: channel filter + names (search, order names, chase line)', () => {
+  assert.equal(normaliseOrderName('tiktok 576461413000000001'), 'TikTok 576461413000000001')
+  assert.equal(normaliseOrderName('Shopee 251224mock0001'), 'Shopee 251224MOCK0001')
+  assert.equal(normaliseOrderName('#27801'), '#27801')
+  assert.equal(channelOf('tiktok'), 'tiktok')
+  assert.equal(channelOf('shopee'), 'shopee')
+  assert.equal(channelOf(null), 'web')
+  assert.equal(isMarketplace('web'), false)
+  assert.deepEqual([...CHANNELS], ['web', 'tiktok', 'shopee'])
+  const item: ChaseItem = {
+    orderId: 'tt1', orderName: 'TikTok 576461413000000001', channel: 'tiktok', caseId: 'c1', caseNo: 'C-9001', stuckAt: 'TikTok → Flexship',
+    since: '2026-12-14T02:00:00Z', placedAt: '2026-12-14T02:00:00Z', deliveryOrderId: null, trackingNo: null, flexshipStatus: null,
+    refusedReason: null, skus: null, shopifySkus: 'H6 ×2',
+  }
+  const msg = flexshipOrderMessage(item)
+  assert.match(msg, /\*TikTok 576461413000000001\*/)
+  assert.ok(!msg.includes('(Shopify)'))
+  assert.ok(!/Name:|Phone:|Address:/.test(msg), 'no ship-to lines for TikTok / Shopee')
+  assert.match(msg, /H6 ×2/)
+  // Run slices: each channel ≤ 15 s, ≥ 5 s.
+  assert.equal(marketSliceMs(300_000), 15_000)
+  assert.equal(marketSliceMs(50_000), 5_000)
+  assert.equal(marketSliceMs(100_000), 10_000)
 })
 
 clientTests().then(() => console.log(`order tracker rules: ${passed} groups passed`), (e) => { console.error('FAIL Flexship client against the mock portal'); console.error(e); process.exit(1) })

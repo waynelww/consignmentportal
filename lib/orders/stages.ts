@@ -1,6 +1,7 @@
 // Pure rules: stage, due times and which cases should be open for one order.
 // No database, no clock: `now` is passed in, so every rule is pinned by scripts/test-order-tracker.ts.
 import { addHoursSkippingSundays, endOfMytDayPlus, fmtDay, fmtDayTime, fmtDuration } from './time'
+import { isMarketplace } from './types'
 import type { CaseType, ChaseWho, OrderRow, Region, Stage, StuckAt, Targets, TrackerCaseType } from './types'
 
 // ── Region ──────────────────────────────────────────────────────────────────────────────────
@@ -59,7 +60,15 @@ export type StageFacts = Pick<OrderRow,
   'paid_at' | 'placed_at' | 'region' | 'shopify_cancelled' | 'shopify_fulfilled_at' | 'flexship_status' |
   'flexship_refused_reason' | 'flexship_stock_issue' | 'flexship_read_at' | 'label_at' | 'tracking_no' |
   'picked_up_at' | 'last_scan_at' | 'out_for_delivery_at' | 'delivered_at' | 'problem_scan_at' | 'checked_in_at' | 'is_test'> &
-  Partial<Pick<OrderRow, 'shopify_tracking_no'>>
+  Partial<Pick<OrderRow, 'shopify_tracking_no' | 'channel' | 'ship_by_at'>>
+
+/** A TikTok / Shopee order (missing channel = web). */
+export const marketplaceOrder = (o: Partial<Pick<OrderRow, 'channel'>>) => isMarketplace(o.channel)
+
+/** "TikTok → Flexship" / "Shopee → Flexship" / "Shopify → Flexship": where an order not in Flexship yet waits. */
+export function toFlexshipStuckAt(o: Partial<Pick<OrderRow, 'channel'>>): StuckAt {
+  return o.channel === 'tiktok' ? 'TikTok → Flexship' : o.channel === 'shopee' ? 'Shopee → Flexship' : 'Shopify → Flexship'
+}
 
 /**
  * Sent by hand (Office): Shopify shows a fulfillment (with or without a tracking number), but
@@ -71,8 +80,9 @@ export type StageFacts = Pick<OrderRow,
  * is done ("Sent by hand (Office), no tracking"). Never a stock, "fulfilled but not shipped" or
  * any other case, and never chased with Flexship.
  */
-export function sentByHand(o: Pick<StageFacts, 'shopify_tracking_no' | 'shopify_cancelled' | 'flexship_status' | 'flexship_read_at'> & Partial<Pick<StageFacts, 'shopify_fulfilled_at'>>): boolean {
-  if (o.shopify_cancelled) return false
+export function sentByHand(o: Pick<StageFacts, 'shopify_tracking_no' | 'shopify_cancelled' | 'flexship_status' | 'flexship_read_at'> & Partial<Pick<StageFacts, 'shopify_fulfilled_at' | 'channel'>>): boolean {
+  // TikTok / Shopee orders carry no Shopify fulfillment: never "by hand".
+  if (o.shopify_cancelled || isMarketplace(o.channel)) return false
   if (!o.shopify_tracking_no && !o.shopify_fulfilled_at) return false
   if (o.flexship_status === 'Insufficient Stock') return true
   return !o.flexship_status && !!o.flexship_read_at
@@ -134,8 +144,12 @@ export function computeStage(o: StageFacts, now: Date, t: Targets): Stage {
 
 const paidOf = (o: StageFacts) => o.paid_at ?? o.placed_at
 
-/** Label due: label hours after payment, Sundays skipped. */
+/**
+ * Label due: the platform's ship-by time for TikTok / Shopee orders that have one; otherwise label
+ * hours after payment, Sundays skipped.
+ */
 export function labelDue(o: StageFacts, t: Targets): Date | null {
+  if (o.ship_by_at) return new Date(o.ship_by_at)
   const paid = paidOf(o)
   return paid ? addHoursSkippingSundays(paid, t.labelHours) : null
 }
@@ -228,6 +242,18 @@ export type CaseFacts = StageFacts & {
   shopify_skus?: string | null
 }
 
+/**
+ * Missed ship-by (TikTok / Shopee): the platform's ship-by time has passed and the courier has not
+ * picked the parcel up (no label, or a label but no pickup). The platforms penalise late
+ * shipping, so this is its own case, chased with Flexship. Due = ship_by_at (null when there is
+ * none, or for web orders).
+ */
+export function missedShipByDue(o: StageFacts): Date | null {
+  if (!isMarketplace(o.channel) || !o.ship_by_at) return null
+  if (o.shopify_cancelled || o.delivered_at || o.picked_up_at || o.out_for_delivery_at) return null
+  return new Date(o.ship_by_at)
+}
+
 /** Flexship's "Product not found…" refusal: the Shopify SKU does not exist in Flexship. */
 export function isProductNotFound(reason: string | null | undefined): boolean {
   return /product not found/i.test(reason ?? '')
@@ -236,11 +262,13 @@ export function isProductNotFound(reason: string | null | undefined): boolean {
 /** What the team does about a "Product not found" refusal. */
 export const PRODUCT_NOT_FOUND_ADVICE = 'SKU not in Flexship — place by hand or fix the SKU'
 
-/** Refused-case summary; for "Product not found" it names the Shopify SKUs and what to do. */
-export function refusedSummary(reason: string | null | undefined, shopifySkus: string | null | undefined): string {
+/** Refused-case summary; for "Product not found" it names the order's own SKUs (Shopify / TikTok /
+ *  Shopee, by channel) and what to do. */
+export function refusedSummary(reason: string | null | undefined, shopifySkus: string | null | undefined, channel?: string | null): string {
   const base = `Flexship refused the order: ${reason}`
   if (!isProductNotFound(reason)) return base
-  return `${base} · Shopify SKUs: ${shopifySkus || 'not known yet'} · ${PRODUCT_NOT_FOUND_ADVICE}`
+  const who = channel === 'tiktok' ? 'TikTok' : channel === 'shopee' ? 'Shopee' : 'Shopify'
+  return `${base} · ${who} SKUs: ${shopifySkus || 'not known yet'} · ${PRODUCT_NOT_FOUND_ADVICE}`
 }
 
 export function courierRead(o: CaseFacts): boolean {
@@ -254,6 +282,8 @@ export function courierRead(o: CaseFacts): boolean {
  * shipping email. Never for orders sent by hand.
  */
 export function trackingNotInShopifyDue(o: StageFacts): Date | null {
+  // Web orders only: TikTok / Shopee orders never go to Shopify.
+  if (isMarketplace(o.channel)) return null
   if (o.shopify_fulfilled_at || o.shopify_tracking_no || o.shopify_cancelled || o.delivered_at || sentByHand(o)) return null
   const flexshipTracking = !!o.tracking_no
   if (!flexshipTracking && !FLEXSHIP_SHIPPED_STATUSES.includes(o.flexship_status ?? '')) return null
@@ -274,7 +304,8 @@ export function trackingNotInShopifyDue(o: StageFacts): Date | null {
  *   stuck                in transit, no new scan for the scan-gap target (48 h)
  *   problem_scan         the latest J&T scan is a problem scan (cleared by a later normal scan)
  *   late_delivery        not delivered by the delivery target
- *   tracking_not_in_shopify Flexship shipped it, Shopify has no fulfillment 6 h on
+ *   tracking_not_in_shopify Flexship shipped it, Shopify has no fulfillment 6 h on (web only)
+ *   missed_ship_by       TikTok / Shopee: ship-by time passed, the courier has not picked it up
  * No case is opened before Flexship has been read for the order at least once (otherwise every
  * order would look late while Flexship is not connected), nor for cancelled or test orders.
  * not_picked_up, stuck and late_delivery also wait until the courier page has been read at least
@@ -295,7 +326,7 @@ export function expectedCases(o: CaseFacts, now: Date, t: Targets): ExpectedCase
   const cRead = courierRead(o)
 
   if (stage === 'refused') {
-    out.push({ type: 'refused_by_flexship', summary: refusedSummary(o.flexship_refused_reason, o.shopify_skus), lateMs: 0 })
+    out.push({ type: 'refused_by_flexship', summary: refusedSummary(o.flexship_refused_reason, o.shopify_skus, o.channel), lateMs: 0 })
   }
   if (o.flexship_stock_issue && !byHand && !hasLabel && !delivered) {
     out.push({ type: 'insufficient_stock', summary: `Flexship says insufficient stock${o.skus ? `: ${o.skus}` : ''}`, lateMs: 0 })
@@ -325,6 +356,12 @@ export function expectedCases(o: CaseFacts, now: Date, t: Targets): ExpectedCase
   if (tDue && late(tDue) > 0) {
     const what = o.tracking_no ? `tracking ${o.tracking_no}` : `status ${o.flexship_status}`
     out.push({ type: 'tracking_not_in_shopify', summary: `Flexship shipped it (${what}) but Shopify has no fulfillment after ${TRACKING_NOT_IN_SHOPIFY_HOURS} h: the customer got no shipping email`, lateMs: late(tDue) })
+  }
+  const mDue = missedShipByDue(o)
+  if (mDue && late(mDue) > 0) {
+    const platform = o.channel === 'tiktok' ? 'TikTok' : 'Shopee'
+    const what = hasLabel ? 'label made, not picked up' : 'no label yet'
+    out.push({ type: 'missed_ship_by', summary: `Missed ${platform} ship-by ${fmtDayTime(mDue)} (${fmtDuration(late(mDue))} late): ${what}`, lateMs: late(mDue) })
   }
   return out
 }
@@ -371,7 +408,7 @@ export function orderStuckAt(o: StageFacts, facts: { importedAt?: string | null 
     const handedOver = !o.flexship_status || flexshipRank(o.flexship_status) >= flexshipRank('Stock Out')
     return mk(handedOver ? 'Courier (not picked up)' : 'Flexship (packed, not handed to courier)', o.label_at ?? paid)
   }
-  if (!o.flexship_status) return mk('Shopify → Flexship', paid)
+  if (!o.flexship_status) return mk(toFlexshipStuckAt(o), paid)
   if (flexshipStartedPicking(o.flexship_status)) return mk('Flexship (packed, not handed to courier)', facts.importedAt ?? paid)
   return mk('Flexship (not packed)', facts.importedAt ?? paid)
 }
@@ -382,7 +419,12 @@ export function caseStuckAt(type: CaseType, o: StageFacts, facts: { importedAt?:
     return { stuckAt: 'Flexship → Shopify (tracking not updated)', chase: 'Flexship', since: o.label_at ?? paidOf(o) ?? null }
   }
   if (type === 'flexship_link_down' || type === 'refused_by_flexship') {
-    return { stuckAt: 'Shopify → Flexship', chase: 'Flexship', since: paidOf(o) ?? null }
+    return { stuckAt: toFlexshipStuckAt(o), chase: 'Flexship', since: paidOf(o) ?? null }
+  }
+  if (type === 'missed_ship_by') {
+    // Always Flexship's to fix (pack and hand over before the platform's ship-by time).
+    const at = orderStuckAt(o, facts)
+    return at ? { ...at, chase: 'Flexship' } : null
   }
   if (type === 'insufficient_stock') {
     return { stuckAt: 'Flexship (not packed)', chase: 'Flexship', since: facts.importedAt ?? paidOf(o) ?? null }

@@ -93,7 +93,7 @@ export async function POST() {
       }
 
       // The error log is read per order (filter_marketplace_order_id): the newest order not in Flexship.
-      const { data: nf } = await auth.db.from('order_tracking').select('order_name, shopify_order_id').eq('is_test', false)
+      const { data: nf } = await auth.db.from('order_tracking').select('order_name, shopify_order_id').eq('channel', 'web').eq('is_test', false)
         .eq('shopify_cancelled', false).is('flexship_status', null).order('paid_at', { ascending: false }).limit(1)
       const target = ((nf ?? []) as { order_name: string; shopify_order_id: string }[])[0]
       const numericId = shopifyNumericId(target?.shopify_order_id)

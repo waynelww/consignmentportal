@@ -2,7 +2,7 @@
 // the Flexship Delivery Order ID (on the 'imported' event), the Seller SKU lines (on the
 // 'insufficient_stock' event), and the courier-page-read marker.
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { shopifySkusFromLabel } from './shopify'
+import { orderSkusFromLabel } from './shopify'
 
 /** The courier-page-read marker: a courier event written when the page was read with no scans. */
 export const COURIER_READ_MARKER = 'Courier page read (no scans yet)'
@@ -12,7 +12,7 @@ export interface OrderFacts {
   importedAt: string | null
   deliveryOrderId: string | null
   skus: string | null
-  /** The order's Shopify SKUs ("PKOLO MEE ×1, …", on the Shopify 'placed' event), or null. */
+  /** The order's own SKUs ("PKOLO MEE ×1, …", on the Shopify / TikTok / Shopee 'placed' event), or null. */
   shopifySkus: string | null
   /** The courier page was read with no scans yet (the marker event). */
   courierMarker: boolean
@@ -33,7 +33,7 @@ export async function loadOrderFacts(db: SupabaseClient, ids: string[]): Promise
       db.from('order_tracking_events').select('order_tracking_id')
         .in('order_tracking_id', batch).eq('source', 'courier').eq('raw_label', COURIER_READ_MARKER),
       db.from('order_tracking_events').select('order_tracking_id, raw_label')
-        .in('order_tracking_id', batch).eq('source', 'shopify').eq('kind', 'placed').not('raw_label', 'is', null),
+        .in('order_tracking_id', batch).in('source', ['shopify', 'tiktok', 'shopee']).eq('kind', 'placed').not('raw_label', 'is', null),
     ])
     for (const e of (fx.data ?? []) as { order_tracking_id: string; kind: string; at: string; raw_label: string | null }[]) {
       const f = get(e.order_tracking_id)
@@ -45,7 +45,7 @@ export async function loadOrderFacts(db: SupabaseClient, ids: string[]): Promise
     }
     for (const e of (cr.data ?? []) as { order_tracking_id: string }[]) get(e.order_tracking_id).courierMarker = true
     for (const e of (sh.data ?? []) as { order_tracking_id: string; raw_label: string | null }[]) {
-      const skus = shopifySkusFromLabel(e.raw_label)
+      const skus = orderSkusFromLabel(e.raw_label)
       if (skus) get(e.order_tracking_id).shopifySkus = skus
     }
   }

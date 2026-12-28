@@ -11,6 +11,9 @@
  *   delivered     Delivered, Check-in due, Done, delivered in the date range (Paid from/to), or
  *                 in the last 14 days when no range is set
  *   needs_action  orders with an open case
+ *
+ * channel: '' (all) | web | tiktok | shopee — the list only. The three boxes and the Needs action
+ * count always cover every channel. Search also matches TikTok / Shopee order numbers.
  */
 import { json, requireOrdersAdmin } from '@/lib/orders/admin'
 import { flexshipConfigured } from '@/lib/flexship/config'
@@ -19,7 +22,7 @@ import { loadMetrics, loadOpenCases, loadStuckOnStock } from '@/lib/orders/repor
 import { computeStage, dueForStage } from '@/lib/orders/stages'
 import { EMAILS_KEY, loadChaseSettings, loadTargets, parseEmails } from '@/lib/orders/targets'
 import { mytDateTextToIso } from '@/lib/orders/time'
-import { BEFORE_DELIVERY, CASE_TYPE_LABELS, STAGES, STAGE_LABELS } from '@/lib/orders/types'
+import { BEFORE_DELIVERY, CASE_TYPE_LABELS, CHANNELS, STAGES, STAGE_LABELS } from '@/lib/orders/types'
 import type { OrderRow, Stage } from '@/lib/orders/types'
 
 const PAGE = 50
@@ -54,6 +57,7 @@ export async function GET(request: Request) {
   const page = Math.max(0, Number(sp.get('page') ?? 0) || 0)
   const show = (SHOWS as readonly string[]).includes(sp.get('show') ?? '') ? (sp.get('show') as (typeof SHOWS)[number]) : ''
   const fourteen = new Date(now.getTime() - 14 * 86400_000)
+  const channel = (CHANNELS as readonly string[]).includes(sp.get('channel') ?? '') ? sp.get('channel')! : ''
 
   // Open cases first: "Needs action" and the "On the way" box are about which orders have one.
   const needs = await loadOpenCases(db, now, t)
@@ -75,6 +79,7 @@ export async function GET(request: Request) {
   if (show === 'needs_action') query = query.in('id', openOrderIds.length ? openOrderIds : ['00000000-0000-0000-0000-000000000000'])
   if (late) query = query.lt('due_at', now.toISOString()).in('stage', BEFORE_DELIVERY).eq('is_test', false)
   if (region === 'peninsula' || region === 'east') query = query.eq('region', region)
+  if (channel) query = query.eq('channel', channel)
   if (from) query = query.gte('paid_at', from)
   if (to) query = query.lt('paid_at', new Date(new Date(to).getTime() + 86400_000).toISOString())
   if (q) {
@@ -83,9 +88,10 @@ export async function GET(request: Request) {
     else {
       const digits = safe.replace(/\D/g, '')
       const phone = digits.length >= 9 ? normalizePhone(digits) : null
-      if (phone) query = query.or(`phone.eq.${phone},order_name.ilike.%${digits}%`)
-      else if (/^#?\d+$/.test(safe)) query = query.ilike('order_name', `%${safe.replace(/^#/, '')}%`)
-      else query = query.or(`order_name.ilike.%${safe.replace(/^#/, '')}%,customer_name.ilike.%${safe}%`)
+      // TikTok / Shopee order numbers are long digit (or digit+letter) strings: also match them.
+      if (phone) query = query.or(`phone.eq.${phone},order_name.ilike.%${digits}%,marketplace_order_id.ilike.%${safe}%`)
+      else if (/^#?\d+$/.test(safe)) query = query.or(`order_name.ilike.%${safe.replace(/^#/, '')}%,marketplace_order_id.ilike.%${safe.replace(/^#/, '')}%`)
+      else query = query.or(`order_name.ilike.%${safe.replace(/^#/, '')}%,customer_name.ilike.%${safe}%,marketplace_order_id.ilike.%${safe}%`)
     }
   }
   const { data: rows, count, error } = await query
@@ -105,7 +111,7 @@ export async function GET(request: Request) {
     const due = dueForStage(o, st, t)
     const lateMs = due && !o.is_test && BEFORE_DELIVERY.includes(st) && now > due ? now.getTime() - due.getTime() : 0
     return {
-      order_name: o.order_name, stage: st, stage_label: STAGE_LABELS[st], paid_at: o.paid_at, region: o.region,
+      order_name: o.order_name, channel: o.channel, marketplace_order_id: o.marketplace_order_id ?? null, stage: st, stage_label: STAGE_LABELS[st], paid_at: o.paid_at, region: o.region,
       customer_name: o.customer_name, ship_state: o.ship_state, due_at: due?.toISOString() ?? null, late_ms: lateMs,
       open_cases: openCount.get(o.id) ?? 0, tracking_no: o.tracking_no ?? o.shopify_tracking_no, is_test: o.is_test,
       flexship_status: o.flexship_status, last_update_at: lastUpdateAt(o),
@@ -153,6 +159,7 @@ export async function GET(request: Request) {
       type_label: CASE_TYPE_LABELS[n.case.type] ?? n.case.type, status: n.case.status, summary: n.case.summary,
       opened_at: n.case.opened_at, late_ms: n.lateMs, stage: n.stage, promised_update_at: n.case.promised_update_at,
       customer_name: n.case.customer_name,
+      channel: n.channel,
       promised_overdue: n.promisedOverdue,
     })),
     orders, total: count ?? 0, page, page_size: PAGE, counts,

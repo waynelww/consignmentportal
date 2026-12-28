@@ -1,4 +1,4 @@
-TikTok orders E2E — 2026-12-24T04:12:10.500Z — 247/247 passed, 120 clicks
+TikTok orders E2E — 2026-12-28T03:15:33.355Z — 247/247 passed, 120 clicks
 PASS | access | signed-out: /admin/tiktok → /login
 PASS | access | event PT (POS cookie): /admin/tiktok → /login
 PASS | access | store owner: /admin/tiktok redirected away

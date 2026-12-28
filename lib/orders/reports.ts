@@ -11,8 +11,8 @@ import { fmtDay, fmtDayTime, fmtDuration, mytDayStart, mytDow } from './time'
 import { loadNotResolving } from './chase'
 import { loadOrderFacts } from './facts'
 import { parseSkuText } from '@/lib/flexship/parse'
-import { CASE_TYPE_LABELS, OPEN_CASE_STATUSES } from './types'
-import type { CaseRow, OrderRow, Stage, Targets } from './types'
+import { CASE_TYPE_LABELS, CHANNEL_LABELS, CHANNELS, channelOf, OPEN_CASE_STATUSES } from './types'
+import type { CaseRow, Channel, OrderRow, Stage, Targets } from './types'
 
 export const APP_URL = (process.env.NEXT_PUBLIC_APP_URL || 'https://consignmentportal.vercel.app').replace(/\/+$/, '')
 
@@ -23,6 +23,8 @@ export interface NeedsActionItem {
   stage: Stage | null
   lateMs: number
   promisedOverdue: boolean
+  /** The order's sales channel: web / tiktok / shopee (web when the case has no order). */
+  channel: string
 }
 
 /** How late an open case's order is right now (0 when the case is not about time). */
@@ -49,6 +51,7 @@ export async function loadOpenCases(db: SupabaseClient, now: Date, t: Targets): 
       stage: o ? computeStage(o, now, t) : null,
       lateMs: caseLateMs(c, o, now, t),
       promisedOverdue: !!c.promised_update_at && new Date(c.promised_update_at).getTime() < now.getTime(),
+      channel: o?.channel ?? 'web',
     }
   })
 }
@@ -113,6 +116,14 @@ export async function loadStuckOnStock(db: SupabaseClient): Promise<{ sku: strin
 
 export type NotResolving = Awaited<ReturnType<typeof loadNotResolving>>
 
+/** Open cases per sales channel: "Web 3 · TikTok 1 · Shopee 0". */
+export function openByChannel(items: NeedsActionItem[]): Record<Channel, number> {
+  const out: Record<Channel, number> = { web: 0, tiktok: 0, shopee: 0 }
+  for (const it of items) out[channelOf(it.channel)]++
+  return out
+}
+const channelCounts = (c: Record<Channel, number>) => CHANNELS.map((k) => `${CHANNEL_LABELS[k]} ${c[k]}`).join(' · ')
+
 export function digestEmail(items: NeedsActionItem[], now: Date, notResolving: NotResolving = [], csHtml = ''): { subject: string; bodyHtml: string; caseIds: string[] } {
   // Top of the digest: Flexship chased (and followed up) and still stuck 24 h on.
   const stuckCs = notResolving.length ? `
@@ -137,7 +148,8 @@ export function digestEmail(items: NeedsActionItem[], now: Date, notResolving: N
       </tr>`).join('')}
     </table>`).join('')
   const bodyHtml = `
-    <h2 style="margin:0 0 16px;font-size:20px;color:#111;">Order tracker: ${items.length} open case${items.length === 1 ? '' : 's'}</h2>
+    <h2 style="margin:0 0 6px;font-size:20px;color:#111;">Order tracker: ${items.length} open case${items.length === 1 ? '' : 's'}</h2>
+    <p style="margin:0 0 16px;font-size:13px;color:#666;" data-channels="1">By channel: ${esc(channelCounts(openByChannel(items)))}</p>
     ${stuckCs}
     <p style="margin:${stuckCs ? '20px' : '0'} 0 12px;font-size:15px;color:#333;">${items.length ? 'Oldest first, grouped by type.' : 'Nothing needs action today.'}</p>
     ${sections}
@@ -146,13 +158,14 @@ export function digestEmail(items: NeedsActionItem[], now: Date, notResolving: N
   return { subject: `Orders: ${items.length} open case${items.length === 1 ? '' : 's'} · ${fmtDay(now)}`, bodyHtml, caseIds: items.map((i) => i.case.id) }
 }
 
-export function weeklyEmail(m: TrackerMetrics, from: Date, to: Date): { subject: string; bodyHtml: string } {
+export function weeklyEmail(m: TrackerMetrics, from: Date, to: Date, openNow?: Record<Channel, number>): { subject: string; bodyHtml: string } {
   const row = (l: string, v: string) => `<tr><td style="padding:6px 0;font-size:14px;color:#666;">${l}</td><td style="padding:6px 0;font-size:14px;color:#111;font-weight:600;text-align:right;">${v}</td></tr>`
   const range = `${fmtDay(from)} – ${fmtDay(new Date(to.getTime() - 1))}`
   const bodyHtml = `
     <h2 style="margin:0 0 16px;font-size:20px;color:#111;">Orders last week (${esc(range)})</h2>
     <table cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;">
-      ${row('Web orders paid', String(m.orders))}
+      ${row('Orders paid', String(m.orders))}
+      ${row('… by channel', esc(channelCounts(m.ordersByChannel)))}
       ${row('Shipped on time (label within target)', `${pctText(m.shippedOnTimePct)} of ${m.shippedCounted}`)}
       ${row('Average order → label', durText(m.avgOrderToLabelMs))}
       ${row('Delivered on time', `${pctText(m.deliveredOnTimePct)} of ${m.deliveredCounted}`)}
@@ -161,6 +174,7 @@ export function weeklyEmail(m: TrackerMetrics, from: Date, to: Date): { subject:
       ${row('Cases resolved', String(m.casesResolved))}
       ${row('Average time to resolve', durText(m.avgResolveMs))}
       ${row('Open now', String(m.openCases))}
+      ${openNow ? row('… open by channel', esc(channelCounts(openNow))) : ''}
     </table>
     <a href="${APP_URL}/admin/orders" style="display:inline-block;margin-top:20px;padding:12px 28px;background:#000;color:#D4AC3A;font-size:14px;font-weight:bold;text-decoration:none;border-radius:4px;">Open Orders</a>`
   return { subject: `Orders weekly report · ${range}`, bodyHtml }
@@ -188,7 +202,8 @@ export async function runReport(
   } else {
     const { from, to } = lastWeekRange(now)
     const m = await loadMetrics(db, from, to, now, t)
-    const mail = weeklyEmail(m, from, to)
+    const open = await loadOpenCases(db, now, t).catch(() => null)
+    const mail = weeklyEmail(m, from, to, open ? openByChannel(open) : undefined)
     result = await emailTeam(db, { ...mail, caseIds: [] }, send, now)
   }
   if (run) {

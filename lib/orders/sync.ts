@@ -14,11 +14,12 @@ import { flexshipConcurrency, flexshipConfigured, redactSecrets, shopifyNumericI
 import { errorLogVerdict, fmtSkus, type FlexshipOrderRow, type Scan } from '@/lib/flexship/parse'
 import { notifyCaseInApp } from '@/lib/notify'
 import { BACKFILL_DAYS, SHOPIFY_CURSOR_KEY, SHOPIFY_SKUS_PREFIX, decideShopifyOrder, fetchShopifyPage, fetchShopifySkus, shopifyConfigured, type FetchShipTo, type FetchShopifyPage, type FetchShopifySkus } from './shopify'
-import { caseStuckAt, caseSummary, computeStage, courierFor, dueForStage, expectedCases, flexshipRank, sentByHand } from './stages'
+import { caseStuckAt, caseSummary, computeStage, courierFor, dueForStage, expectedCases, flexshipRank, marketplaceOrder, regionForState, sentByHand } from './stages'
 import { loadTargets } from './targets'
 import { addHoursSkippingSundays, dispatchHoursBetween, fmtDayTime } from './time'
 import { runFlexshipChase, type ChaseSummary, type SendWa } from './chase'
 import { COURIER_READ_MARKER, NO_FACTS, loadOrderFacts } from './facts'
+import { MARKET_BACKFILL_DAYS, MARKET_WINDOW_S, defaultShopeeReader, defaultTikTokReader, fmtMarketSkus, marketCursorKey, marketOrderName, marketSkusPrefix, platformScans, type MarketChannel, type MarketOrder, type MarketReader } from './marketplace'
 
 export { COURIER_READ_MARKER }
 import { CASE_TYPE_LABELS, INSTANT_ALERT_TYPES, OPEN_CASE_STATUSES, STAGE_LABELS, TRACKER_CASE_TYPES } from './types'
@@ -44,6 +45,21 @@ export interface SyncDeps {
   sendWa?: SendWa | null
   /** Ship-to for chased orders not in Flexship (read-only). null = skip. Default: Shopify when configured. */
   fetchShipTo?: FetchShipTo | null
+  /** TikTok / Shopee readers (read-only). null = not read this run. Default: the live reader when connected. */
+  tiktok?: MarketReader | null
+  shopee?: MarketReader | null
+}
+
+/** One marketplace channel's read this run. */
+export interface MarketSummary {
+  read: boolean; pages: number; tracked: number; ended: number; skipped: Record<string, number>
+  /** Platform tracking pages read (picked up / in transit / delivered). */
+  trackingReads: number
+  /** Still backfilling the first 30 days. */
+  backfill?: boolean
+  /** The channel's slice of the run ran out: a clean stop, the next run continues. */
+  outOfTime?: boolean
+  error?: string
 }
 
 export interface SyncSummary {
@@ -52,6 +68,8 @@ export interface SyncSummary {
   /** The Vercel region the function ran in (VERCEL_REGION; null locally). */
   region: string | null
   shopify: { read: boolean; pages: number; tracked: number; skipped: Record<string, number>; ended: number; error?: string }
+  tiktok?: MarketSummary
+  shopee?: MarketSummary
   flexship: {
     connected: boolean; ok: boolean; ordersRead: number; requests: number; refused: number; error?: string
     /** The run's time ran out: Flexship reads stopped cleanly (not an error); `due` orders were waiting. */
@@ -153,6 +171,169 @@ async function shopifyPass(db: Db, fetchPage: FetchShopifyPage, now: Date, deadl
   }
 }
 
+// ── 1b. TikTok Shop / Shopee ────────────────────────────────────────────────────────────────
+
+/**
+ * Read checkpoint (hr_secrets, service role only). First run: backfill orders CREATED in the last
+ * 30 days, one ≤15-day window at a time; then incremental by UPDATE time. `cursor` is the page
+ * token inside the current window, so a stopped run resumes on the same page.
+ */
+interface MarketCheckpoint { phase: 'backfill' | 'update'; from: number; end?: number; cursor: string | null }
+
+function parseCheckpoint(raw: string | null | undefined): MarketCheckpoint | null {
+  try {
+    const j = JSON.parse(raw ?? '') as MarketCheckpoint
+    if ((j.phase === 'backfill' || j.phase === 'update') && Number.isFinite(j.from)) return { phase: j.phase, from: j.from, end: j.end, cursor: j.cursor ?? null }
+  } catch { /* fresh start */ }
+  return null
+}
+
+/** Platform statuses after which the order no longer needs a tracking read. */
+const MARKET_TRACK_STAGES = ['in_flexship', 'label', 'picked_up', 'in_transit', 'out_for_delivery']
+/** Most open orders whose platform tracking one run re-reads (stalest first). */
+const MARKET_TRACK_MAX = 40
+
+/** Insert/update one platform order; cancel; platform tracking number. */
+async function saveMarketOrder(db: Db, o: MarketOrder, known: OrderRow | undefined, now: Date, s: MarketSummary): Promise<OrderRow | null> {
+  const nowIso = now.toISOString()
+  if (o.cancelled) {
+    if (known && !known.shopify_cancelled) {
+      await db.from('order_tracking').update({ shopify_cancelled: true, updated_at: nowIso }).eq('id', known.id)
+      await insertEvents(db, [{ order_tracking_id: known.id, at: new Date(o.updatedAt * 1000 || now.getTime()).toISOString(), source: o.channel, kind: 'cancelled' }])
+      s.ended++
+    } else if (!known) s.skipped.cancelled = (s.skipped.cancelled ?? 0) + 1
+    return null
+  }
+  if (!o.paid && !known) {
+    s.skipped.unpaid = (s.skipped.unpaid ?? 0) + 1
+    return null
+  }
+  const row = {
+    channel: o.channel,
+    marketplace_order_id: o.id,
+    order_name: marketOrderName(o.channel, o.id),
+    placed_at: o.placedAt,
+    paid_at: o.paidAt ?? o.placedAt,
+    // As the platform shows it (often masked). No phone, email or address is kept.
+    customer_name: o.buyerName,
+    ship_state: o.state,
+    region: regionForState(o.state) === 'east' ? 'east' : o.state ? 'peninsula' : null,
+    ship_by_at: o.shipByAt,
+    is_test: false,
+    updated_at: nowIso,
+  }
+  const { data: up, error } = await db.from('order_tracking')
+    .upsert(row, { onConflict: 'channel,marketplace_order_id' }).select('*').single()
+  if (error || !up) throw new Error(`${o.channel} order upsert: ${error?.message ?? 'no row'}`)
+  const saved = up as OrderRow
+  const skus = fmtMarketSkus(o.items)
+  const placedLabel = skus ? marketSkusPrefix(o.channel) + skus : null
+  await insertEvents(db, [
+    { order_tracking_id: saved.id, at: o.placedAt, source: o.channel, kind: 'placed', raw_label: placedLabel },
+    { order_tracking_id: saved.id, at: o.paidAt ?? o.placedAt, source: o.channel, kind: 'paid' },
+  ])
+  if (placedLabel) {
+    await db.from('order_tracking_events').update({ raw_label: placedLabel })
+      .eq('order_tracking_id', saved.id).eq('source', o.channel).eq('kind', 'placed').is('raw_label', null)
+  }
+  // The platform's own tracking number = a label was made (Flexship arranges the platform shipment).
+  if (o.trackingNo && !saved.tracking_no) {
+    const patch: Partial<OrderRow> = {
+      tracking_no: o.trackingNo.replace(/\s+/g, ''),
+      label_at: saved.label_at ?? nowIso,
+      courier: courierFor(o.trackingNo) === 'GDEX' ? 'GDEX' : o.courier || saved.courier || 'J&T Express',
+    }
+    await db.from('order_tracking').update(patch).eq('id', saved.id)
+    await insertEvents(db, [{ order_tracking_id: saved.id, at: patch.label_at!, source: o.channel, kind: 'label', raw_label: `${o.channel === 'tiktok' ? 'TikTok' : 'Shopee'} tracking ${patch.tracking_no}` }])
+    Object.assign(saved, patch)
+  }
+  s.tracked++
+  return saved
+}
+
+/** The platform's tracking → picked up / in transit / out for delivery / delivered. */
+async function applyPlatformTracking(db: Db, reader: MarketReader, row: OrderRow, o: MarketOrder, now: Date, s: MarketSummary) {
+  const events = await reader.tracking(o.id)
+  s.trackingReads++
+  const scans = platformScans(o, events)
+  const sc = applyScans(row, scans)
+  await db.from('order_tracking').update({ ...sc.patch, updated_at: now.toISOString() }).eq('id', row.id)
+  await insertEvents(db, sc.events.map((e) => ({ order_tracking_id: row.id, at: e.at, source: o.channel, kind: e.kind, place: e.place, raw_label: e.raw_label })))
+  // Read, nothing yet: remember it (the not-picked-up rules wait for a first tracking read).
+  if (!scans.length && !row.last_scan_at && !row.picked_up_at) {
+    const { data: seen } = await db.from('order_tracking_events').select('id').eq('order_tracking_id', row.id).eq('source', 'courier').limit(1)
+    if (!seen?.length) await insertEvents(db, [{ order_tracking_id: row.id, at: now.toISOString(), source: 'courier', kind: 'label', raw_label: COURIER_READ_MARKER }])
+  }
+}
+
+/**
+ * One marketplace channel: new/updated paid orders (backfill once, then by update time), then
+ * platform tracking for open orders. Stops cleanly at `deadline` (summary.outOfTime); the
+ * checkpoint is saved after every page, so the next run continues where this one stopped.
+ */
+async function marketplacePass(db: Db, reader: MarketReader, now: Date, deadline: number, s: MarketSummary) {
+  const c: MarketChannel = reader.channel
+  const key = marketCursorKey(c)
+  const nowS = Math.floor(now.getTime() / 1000)
+  const { data: cpRow } = await db.from('hr_secrets').select('value').eq('key', key).maybeSingle()
+  let cp = parseCheckpoint((cpRow as { value?: string } | null)?.value)
+    ?? { phase: 'backfill', from: nowS - MARKET_BACKFILL_DAYS * 86400, end: nowS, cursor: null }
+  const save = async () => {
+    await db.from('hr_secrets').upsert({ key, value: JSON.stringify(cp), updated_at: now.toISOString() }, { onConflict: 'key' })
+  }
+  const seenShipped = new Map<string, { row: OrderRow; o: MarketOrder }>()
+
+  // (a) Orders.
+  for (let page = 0; page < 60; page++) {
+    if (Date.now() > deadline) { s.outOfTime = true; break }
+    const field = cp.phase === 'backfill' ? 'create' : 'update'
+    const limit = cp.phase === 'backfill' ? (cp.end ?? nowS) : nowS
+    if (cp.from >= limit) {
+      if (cp.phase === 'backfill') { cp = { phase: 'update', from: cp.end ?? nowS, cursor: null }; await save(); continue }
+      break
+    }
+    const to = Math.min(cp.from + MARKET_WINDOW_S, limit)
+    const res = await reader.list(field, cp.from, to, cp.cursor)
+    s.pages++
+    const ids = res.orders.map((o) => o.id)
+    const { data: existing } = ids.length
+      ? await db.from('order_tracking').select('*').eq('channel', c).in('marketplace_order_id', ids)
+      : { data: [] }
+    const known = new Map(((existing ?? []) as OrderRow[]).map((r) => [r.marketplace_order_id!, r]))
+    for (const o of res.orders) {
+      const row = await saveMarketOrder(db, o, known.get(o.id), now, s)
+      if (row && (o.shipped || o.delivered)) seenShipped.set(o.id, { row, o })
+    }
+    if (res.next) cp = { ...cp, cursor: res.next }
+    else cp = { ...cp, from: to, cursor: null }
+    await save()
+  }
+  s.backfill = cp.phase === 'backfill'
+
+  // (b) Platform tracking: orders the platform just said shipped/delivered, then open orders, stalest first.
+  try {
+    for (const { row, o } of seenShipped.values()) {
+      if (Date.now() > deadline) { s.outOfTime = true; return }
+      await applyPlatformTracking(db, reader, row, o, now, s)
+    }
+    const { data: open } = await db.from('order_tracking').select('*').eq('channel', c).eq('shopify_cancelled', false)
+      .in('stage', MARKET_TRACK_STAGES).order('updated_at', { ascending: true }).limit(MARKET_TRACK_MAX)
+    const rows = ((open ?? []) as OrderRow[]).filter((r) => r.marketplace_order_id && !seenShipped.has(r.marketplace_order_id))
+    if (!rows.length || Date.now() > deadline) { if (rows.length) s.outOfTime = true; return }
+    const current = new Map((await reader.get(rows.map((r) => r.marketplace_order_id!))).map((o) => [o.id, o]))
+    for (const row of rows) {
+      if (Date.now() > deadline) { s.outOfTime = true; return }
+      const o = current.get(row.marketplace_order_id!)
+      if (!o) continue
+      if (o.cancelled) { await saveMarketOrder(db, o, row, now, s); continue }
+      const fresh = o.trackingNo && !row.tracking_no ? (await saveMarketOrder(db, o, row, now, s)) ?? row : row
+      await applyPlatformTracking(db, reader, fresh, o, now, s)
+    }
+  } finally {
+    s.backfill = cp.phase === 'backfill'
+  }
+}
+
 // ── 2. Flexship ─────────────────────────────────────────────────────────────────────────────
 
 /** Fields to write from one Flexship order-list row, and the timeline events it adds. */
@@ -231,6 +412,9 @@ export function applyScans(o: OrderRow, scans: Scan[]): { patch: Partial<OrderRo
 /** Most orders one run picks to read (it reads as many as its time allows, in this order). */
 const FLEXSHIP_PICK_BY_DUE = 30
 const FLEXSHIP_PICK_STALEST = 60
+/** TikTok / Shopee orders one run picks (their own share, after web orders). */
+const FLEXSHIP_PICK_MARKET_BY_DUE = 15
+const FLEXSHIP_PICK_MARKET_STALEST = 30
 
 /**
  * The orders to read this run, in order: the most overdue and the longest unread, taken in turn.
@@ -239,23 +423,38 @@ const FLEXSHIP_PICK_STALEST = 60
  * through every open order, never-read ones first.
  */
 async function pickDue(db: Db, cutoff: string): Promise<OrderRow[]> {
-  const base = () => db
-    .from('order_tracking')
-    .select('*')
-    .not('stage', 'in', `(${NO_FLEXSHIP_READ.join(',')})`)
-    .eq('is_test', false)
-    .eq('shopify_cancelled', false)
-    .or(`flexship_read_at.is.null,flexship_read_at.lt.${cutoff}`)
-  const [byDue, stalest] = await Promise.all([
-    base().order('due_at', { ascending: true, nullsFirst: false }).order('paid_at', { ascending: true }).limit(FLEXSHIP_PICK_BY_DUE),
-    base().order('flexship_read_at', { ascending: true, nullsFirst: true }).order('paid_at', { ascending: true }).limit(FLEXSHIP_PICK_STALEST),
+  const base = (web: boolean) => {
+    const q = db
+      .from('order_tracking')
+      .select('*')
+      .not('stage', 'in', `(${NO_FLEXSHIP_READ.join(',')})`)
+      .eq('is_test', false)
+      .eq('shopify_cancelled', false)
+      .or(`flexship_read_at.is.null,flexship_read_at.lt.${cutoff}`)
+    return web ? q.eq('channel', 'web') : q.in('channel', ['tiktok', 'shopee'])
+  }
+  const [byDue, stalest, mByDue, mStalest] = await Promise.all([
+    base(true).order('due_at', { ascending: true, nullsFirst: false }).order('paid_at', { ascending: true }).limit(FLEXSHIP_PICK_BY_DUE),
+    base(true).order('flexship_read_at', { ascending: true, nullsFirst: true }).order('paid_at', { ascending: true }).limit(FLEXSHIP_PICK_STALEST),
+    base(false).order('due_at', { ascending: true, nullsFirst: false }).order('paid_at', { ascending: true }).limit(FLEXSHIP_PICK_MARKET_BY_DUE),
+    base(false).order('flexship_read_at', { ascending: true, nullsFirst: true }).order('paid_at', { ascending: true }).limit(FLEXSHIP_PICK_MARKET_STALEST),
   ])
-  const a = (byDue.data ?? []) as OrderRow[]
-  const b = (stalest.data ?? []) as OrderRow[]
   const seen = new Set<string>()
+  const interleave = (a: OrderRow[], b: OrderRow[]) => {
+    const out: OrderRow[] = []
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      for (const o of [a[i], b[i]]) if (o && !seen.has(o.id)) { seen.add(o.id); out.push(o) }
+    }
+    return out
+  }
+  const web = interleave((byDue.data ?? []) as OrderRow[], (stalest.data ?? []) as OrderRow[])
+  const market = interleave((mByDue.data ?? []) as OrderRow[], (mStalest.data ?? []) as OrderRow[])
+  // Two web orders, then one TikTok/Shopee order: marketplace reads never starve web orders.
   const out: OrderRow[] = []
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    for (const o of [a[i], b[i]]) if (o && !seen.has(o.id)) { seen.add(o.id); out.push(o) }
+  let w = 0, m = 0
+  while (w < web.length || m < market.length) {
+    for (let k = 0; k < 2 && w < web.length; k++) out.push(web[w++])
+    if (m < market.length) out.push(market[m++])
   }
   return out
 }
@@ -297,6 +496,8 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
   // (a) + (c) One order: its Delivery Order row, then its tracking page. 'stop' = stop the run.
   const readOne = async (o: OrderRow, at: number): Promise<'next' | 'stop'> => {
     const ref = o.order_name.replace(/^#/, '')
+    // TikTok / Shopee orders: found in Flexship by their marketplace order ID.
+    const market = marketplaceOrder(o) && !!o.marketplace_order_id
     let patch: Partial<OrderRow> = {}
     let labels: Partial<Record<'imported' | 'insufficient_stock', string>> = {}
     let markRead = false
@@ -305,7 +506,9 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
     const byHand = sentByHand(o)
     const shipped = byHand || (o.tracking_no && flexshipRank(o.flexship_status) >= flexshipRank('Stock Out'))
     if (!shipped) {
-      const found = await reader.findOrder(ref)
+      const found = market
+        ? (reader.findMarketplaceOrder ? await reader.findMarketplaceOrder(o.marketplace_order_id!) : { ok: true as const, data: null })
+        : await reader.findOrder(ref)
       if (!found.ok) {
         fail(at, found.reason)
         // Only this order is unclear: skip it, keep its last good data, read the others.
@@ -320,7 +523,7 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
       labels = a.labels
       // (b) Not in Flexship (no Delivery Order) and not known refused yet: this order's own rows
       // of the Marketplace Order Error Log (the whole log is mostly POS sales; 21 Dec 2026).
-      const numericId = shopifyNumericId(o.shopify_order_id)
+      const numericId = market ? o.marketplace_order_id : shopifyNumericId(o.shopify_order_id)
       if (!found.data && !o.flexship_refused_reason && numericId) {
         const log = await reader.readOrderErrorLog(numericId)
         s.errorLogReads = (s.errorLogReads ?? 0) + 1
@@ -346,7 +549,14 @@ async function flexshipPass(db: Db, reader: FlexshipReader, now: Date, deadline:
       patch.flexship_read_at = now.toISOString()
     }
     // (Also when this read is what showed it: Flexship says Insufficient Stock, Shopify has the number.)
-    const trackingNo = byHand || sentByHand({ ...o, ...patch }) ? o.shopify_tracking_no : patch.tracking_no ?? o.tracking_no
+    let trackingNo = byHand || sentByHand({ ...o, ...patch }) ? o.shopify_tracking_no : patch.tracking_no ?? o.tracking_no
+    // TikTok / Shopee: the platform's own tracking is read in the marketplace pass. The J&T page
+    // only when the platform gave a J&T number and no tracking events of its own.
+    if (market && trackingNo) {
+      const { data: own } = await db.from('order_tracking_events').select('id').eq('order_tracking_id', o.id).eq('source', o.channel)
+        .in('kind', ['picked_up', 'departed', 'arrived', 'out_for_delivery', 'delivered', 'problem']).limit(1)
+      if (own?.length || courierFor(trackingNo) !== 'J&T Express') trackingNo = null
+    }
     if (trackingNo) {
       const tr = await reader.readTracking(trackingNo)
       if (!tr.ok) {
@@ -629,7 +839,7 @@ export function linkMissing(cands: OrderRow[], now: Date, oldCaseOrderIds: Set<s
 export async function checkFlexshipLink(db: Db, now: Date, s: NonNullable<SyncSummary['link']>) {
   const nowMs = now.getTime()
   const recentFrom = new Date(nowMs - LINK_RECENT_HOURS * 3600_000).toISOString()
-  const { data: cand } = await db.from('order_tracking').select('*')
+  const { data: cand } = await db.from('order_tracking').select('*').eq('channel', 'web')
     .is('flexship_status', null).not('flexship_read_at', 'is', null).is('flexship_refused_reason', null)
     .eq('shopify_cancelled', false).eq('is_test', false).not('stage', 'in', `(${FINISHED.join(',')})`)
     .gte('paid_at', recentFrom)
@@ -643,9 +853,15 @@ export async function checkFlexshipLink(db: Db, now: Date, s: NonNullable<SyncSu
     for (const c of (own ?? []) as { order_tracking_id: string | null }[]) if (c.order_tracking_id) oldCaseOrderIds.add(c.order_tracking_id)
   }
   const { missing, enough } = linkMissing(cands, now, oldCaseOrderIds)
-  const { data: last } = await db.from('order_tracking_events').select('at').eq('source', 'flexship').eq('kind', 'imported')
-    .lte('at', now.toISOString()).order('at', { ascending: false }).limit(1)
-  const lastImportAt = ((last ?? []) as { at: string }[])[0]?.at ?? null
+  // The last Shopify (web) order Flexship pulled in: TikTok / Shopee imports say nothing about the Shopify link.
+  const { data: last } = await db.from('order_tracking_events').select('at, order_tracking_id').eq('source', 'flexship').eq('kind', 'imported')
+    .lte('at', now.toISOString()).order('at', { ascending: false }).limit(50)
+  const lastRows = (last ?? []) as { at: string; order_tracking_id: string }[]
+  const { data: webIds } = lastRows.length
+    ? await db.from('order_tracking').select('id').eq('channel', 'web').in('id', [...new Set(lastRows.map((e) => e.order_tracking_id))])
+    : { data: [] }
+  const web = new Set(((webIds ?? []) as { id: string }[]).map((r) => r.id))
+  const lastImportAt = lastRows.find((e) => web.has(e.order_tracking_id))?.at ?? null
   const quiet = !lastImportAt || addHoursSkippingSundays(new Date(lastImportAt), LINK_DOWN_HOURS).getTime() < nowMs
   s.down = enough && quiet
   s.missing = missing.length
@@ -721,7 +937,7 @@ const SKU_BACKFILL_MAX = 20
  * says what to pack (21 Dec 2026: #28083 was tracked before SKUs were kept).
  */
 export async function backfillRefusedSkus(db: Db, fetchSkus: FetchShopifySkus): Promise<number> {
-  const { data: refused } = await db.from('order_tracking').select('id, shopify_order_id')
+  const { data: refused } = await db.from('order_tracking').select('id, shopify_order_id').eq('channel', 'web')
     .is('flexship_status', null).eq('shopify_cancelled', false).eq('is_test', false)
     .in('stage', ['placed_paid', 'refused']).order('paid_at', { ascending: true }).limit(200)
   const rows = (refused ?? []) as { id: string; shopify_order_id: string }[]
@@ -749,6 +965,11 @@ export async function backfillRefusedSkus(db: Db, fetchSkus: FetchShopifySkus): 
 /** How long before the function limit Flexship stops reading new orders: 30 s at 300 s (10 s at the old 50 s). */
 export function flexshipReserveMs(budgetMs: number): number {
   return Math.round(Math.min(30_000, Math.max(10_000, budgetMs * 0.2)))
+}
+
+/** Each marketplace channel's slice of the run: 15 s at 300 s (5 s at the old 50 s). */
+export function marketSliceMs(budgetMs: number): number {
+  return Math.round(Math.min(15_000, Math.max(5_000, budgetMs * 0.1)))
 }
 
 export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promise<SyncSummary> {
@@ -788,6 +1009,27 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
         summary.shopify.error = (e instanceof Error ? e.message : String(e)).slice(0, 300)
         console.error('[order-tracker] Shopify read failed:', summary.shopify.error)
       }
+    }
+
+    // TikTok Shop, then Shopee: each its own slice of the run (never the web orders' time).
+    for (const c of ['tiktok', 'shopee'] as const) {
+      const s: MarketSummary = { read: false, pages: 0, tracked: 0, ended: 0, skipped: {}, trackingReads: 0 }
+      let reader: MarketReader | null = null
+      try {
+        reader = deps[c] === undefined ? await (c === 'tiktok' ? defaultTikTokReader(db) : defaultShopeeReader(db)) : deps[c]!
+      } catch { reader = null }
+      if (!reader) continue
+      summary[c] = s
+      s.read = true
+      const slice = marketSliceMs(budget)
+      const deadline = Math.min(Date.now() + slice, started + budget * 0.6)
+      try {
+        await marketplacePass(db, reader, now, deadline, s)
+      } catch (e) {
+        s.error = redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 300)
+        console.error(`[order-tracker] ${c} read failed:`, s.error)
+      }
+      console.info(`[order-tracker] ${c}: ${s.pages} pages, ${s.tracked} orders, ${s.ended} cancelled, ${s.trackingReads} tracking reads${s.backfill ? ' (backfilling)' : ''}${s.outOfTime ? ' (out of time, continues next run)' : ''}`)
     }
 
     const makeReader = deps.flexship === undefined
@@ -853,7 +1095,7 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
         flexship_connected: summary.flexship.connected,
         flexship_ok: summary.flexship.connected ? summary.flexship.ok : null,
         flexship_error: summary.flexship.error ?? null,
-        summary: { region: summary.region, shopify: summary.shopify, flexship: summary.flexship, recompute: summary.recompute, link: summary.link, chase: summary.chase },
+        summary: { region: summary.region, shopify: summary.shopify, tiktok: summary.tiktok, shopee: summary.shopee, flexship: summary.flexship, recompute: summary.recompute, link: summary.link, chase: summary.chase },
       }).eq('id', summary.runId)
     }
   }

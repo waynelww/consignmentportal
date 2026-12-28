@@ -245,7 +245,7 @@ export function orderLine(item: ChaseItem, now: Date): string {
   if (item.skus) parts.push(item.skus)
   else if (!item.flexshipStatus) {
     const sku = skuLine(item)
-    if (sku) parts.push(`Shopify SKUs ${sku}`)
+    if (sku) parts.push(`${item.channel === 'tiktok' ? 'TikTok' : item.channel === 'shopee' ? 'Shopee' : 'Shopify'} SKUs ${sku}`)
   }
   if (item.since) parts.push(`since ${fmtDayTime(item.since)} (stuck ${fmtStuck(now.getTime() - new Date(item.since).getTime())})`)
   return parts.join(' · ')
@@ -289,6 +289,7 @@ export async function loadChaseData(db: Db): Promise<ChaseData> {
     const item: ChaseItem = {
       orderId: o.id,
       orderName: o.order_name,
+      channel: o.channel,
       caseId: c.id,
       caseNo: c.case_no,
       stuckAt: st.stuckAt,
@@ -653,6 +654,7 @@ export async function loadFlexshipCard(db: Db, orderName: string, deps: { fetchS
   const item: ChaseItem = {
     orderId: o.id,
     orderName: o.order_name,
+    channel: o.channel,
     caseId: best.c?.id ?? '',
     caseNo: best.c?.case_no ?? '',
     stuckAt: best.stuckAt,

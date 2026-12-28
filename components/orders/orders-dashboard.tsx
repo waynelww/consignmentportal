@@ -14,7 +14,7 @@ import { AlertTriangle, BarChart3, CheckCircle2, ChevronDown, ChevronRight, Load
 import { cn } from '@/lib/utils'
 import { MobileCard, MobileCardList, Modal, ResponsiveTable, StickyActionBar } from '@/components/shared/mobile'
 import { fmtDay, fmtDayTime, fmtDuration, fmtTime } from '@/lib/orders/time'
-import type { Targets } from '@/lib/orders/types'
+import { CHANNEL_LABELS, type Channel, type Targets } from '@/lib/orders/types'
 import { FlexshipChaseDialog, readyChaseOrders, useChaseView } from './flexship-chase'
 
 interface Metrics {
@@ -41,10 +41,13 @@ interface NeedsItem {
   promised_update_at: string | null
   promised_overdue: boolean
   customer_name: string | null
+  channel?: string
 }
 
 interface OrderItem {
   order_name: string
+  channel?: string
+  marketplace_order_id?: string | null
   stage: string
   stage_label: string
   paid_at: string | null
@@ -87,6 +90,17 @@ interface Data {
 }
 
 const orderHref = (name: string | null) => `/admin/orders/${encodeURIComponent((name ?? '').replace(/^#/, ''))}`
+
+/** Small sales-channel tag: Web (Shopify) / TikTok / Shopee. */
+export function ChannelTag({ channel, className }: { channel: string | null | undefined; className?: string }) {
+  const c = channel === 'tiktok' || channel === 'shopee' ? channel : 'web'
+  const tone = c === 'tiktok' ? 'bg-gray-900 text-white' : c === 'shopee' ? 'bg-orange-50 text-orange-700 border border-orange-200' : 'bg-gray-100 text-gray-600'
+  return (
+    <span className={cn('inline-block px-1.5 py-0.5 rounded text-[11px] font-medium whitespace-nowrap', tone, className)} data-testid="channel-tag" data-channel={c}>
+      {CHANNEL_LABELS[c]}
+    </span>
+  )
+}
 
 export function StagePill({ stage, label }: { stage: string; label: string }) {
   const tone =
@@ -332,6 +346,7 @@ function FlexshipTestDialog({ onClose, notConnected }: { onClose: () => void; no
 
 /** "Flexship" / "Courier" / "Us": who to chase, from the problem's "· Chase: …" (by type if absent). */
 function whoToChase(summary: string, type: string): 'Flexship' | 'Courier' | 'Us' {
+  if (type === 'missed_ship_by') return 'Flexship'
   const m = summary.match(/ · Chase: (Flexship|Courier|Office)\b/)
   if (m) return m[1] === 'Office' ? 'Us' : (m[1] as 'Flexship' | 'Courier')
   return ['not_picked_up', 'stuck', 'problem_scan', 'late_delivery'].includes(type) ? 'Courier' : 'Flexship'
@@ -346,11 +361,18 @@ function groupByOrder(items: NeedsItem[]): NeedsRow[] {
   for (const c of items) {
     const key = c.order_name ?? c.case_no
     const r = rows.get(key) ?? { key, order_name: c.order_name, customer_name: c.customer_name, items: [] }
-    r.items.push(c)
+    // A missed platform ship-by leads its order's line: it names the TikTok / Shopee deadline (the
+    // label-late case of the same order falls due at that same moment).
+    if (c.type === 'missed_ship_by') r.items.unshift(c)
+    else r.items.push(c)
     rows.set(key, r)
   }
   return [...rows.values()]
 }
+
+const CHANNEL_CHIPS: { channel: '' | Channel; label: string }[] = [
+  { channel: '', label: 'All' }, { channel: 'web', label: 'Web' }, { channel: 'tiktok', label: 'TikTok' }, { channel: 'shopee', label: 'Shopee' },
+]
 
 const CHIPS: { show: Show; label: string }[] = [
   { show: '', label: 'All' }, { show: 'not_shipped', label: 'Not shipped' }, { show: 'on_the_way', label: 'On the way' },
@@ -430,7 +452,7 @@ export function OrdersDashboard() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
-  const [filters, setFilters] = useState<{ show: Show; late: boolean; region: string; from: string; to: string; q: string }>({ show: '', late: false, region: '', from: '', to: '', q: '' })
+  const [filters, setFilters] = useState<{ show: Show; channel: '' | Channel; late: boolean; region: string; from: string; to: string; q: string }>({ show: '', channel: '', late: false, region: '', from: '', to: '', q: '' })
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(0)
   const [moreOpen, setMoreOpen] = useState(false)
@@ -439,6 +461,7 @@ export function OrdersDashboard() {
   const qs = useMemo(() => {
     const p = new URLSearchParams()
     if (filters.show) p.set('show', filters.show)
+    if (filters.channel) p.set('channel', filters.channel)
     if (filters.late) p.set('late', '1')
     if (filters.region) p.set('region', filters.region)
     if (filters.from) p.set('from', filters.from)
@@ -573,6 +596,7 @@ export function OrdersDashboard() {
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <span className="font-semibold text-[#0A0A0A]">{r.order_name ?? first.case_no}</span>
+                        <ChannelTag channel={first.channel} />
                         {r.customer_name && <span className="text-sm text-gray-600 truncate max-w-[12rem]">{r.customer_name}</span>}
                         <span className={cn('text-[11px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-600')} data-testid="who-tag">{who}</span>
                         {seen && <span className="text-[11px] px-1.5 py-0.5 rounded bg-gray-50 text-gray-500" data-testid="seen-tag">Seen</span>}
@@ -607,12 +631,30 @@ export function OrdersDashboard() {
         >
           <div className="relative flex-1 min-w-0">
             <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-            <input aria-label="Search orders" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search order no, name, phone or email" className={cn(input, 'pl-9 min-h-11!')} data-testid="order-search" />
+            <input aria-label="Search orders" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search order no (web, TikTok, Shopee), name, phone or email" className={cn(input, 'pl-9 min-h-11!')} data-testid="order-search" />
           </div>
           <button type="submit" className={btnDark} data-testid="order-search-go">Search</button>
           {filters.q && <button type="button" className={btnLight} onClick={() => { setSearch(''); setPage(0); setFilters({ ...filters, q: '' }) }}>Clear</button>}
         </form>
         <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Channel">
+            {CHANNEL_CHIPS.map((c) => {
+              const on = filters.channel === c.channel
+              return (
+                <button
+                  key={c.label}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => { setPage(0); setFilters({ ...filters, channel: c.channel }) }}
+                  className={cn('min-h-11! px-3 rounded-full border text-sm font-medium', on ? 'bg-[#0A0A0A] text-[#FFD700] border-[#0A0A0A]' : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50')}
+                  data-testid={`channel-chip-${c.channel || 'all'}`}
+                >
+                  {c.label}
+                </button>
+              )
+            })}
+          </div>
+          <span className="hidden sm:inline-block h-6 w-px bg-gray-200" aria-hidden="true" />
           <div className="flex flex-wrap gap-1.5" role="group" aria-label="Status">
             {CHIPS.map((c) => {
               const on = filters.show === c.show
@@ -672,7 +714,7 @@ export function OrdersDashboard() {
                 {data.orders.map((o) => (
                   <Link key={o.order_name} href={orderHref(o.order_name)} className="block min-h-11!" data-testid="order-card">
                     <MobileCard
-                      title={<span>{o.order_name}{o.is_test && <span className="ml-1 text-xs text-gray-400">(test)</span>}</span>}
+                      title={<span className="inline-flex flex-wrap items-center gap-1.5">{o.order_name}<ChannelTag channel={o.channel} />{o.is_test && <span className="text-xs text-gray-400">(test)</span>}</span>}
                       subtitle={o.customer_name ?? undefined}
                       badge={<StagePill stage={o.stage} label={o.stage_label} />}
                       fields={[
@@ -695,7 +737,7 @@ export function OrdersDashboard() {
                 {data.orders.length === 0 && <tr><td colSpan={4} className="px-3 py-6 text-center text-gray-500">No orders match.</td></tr>}
                 {data.orders.map((o) => (
                   <tr key={o.order_name} className="border-t border-gray-100 hover:bg-gray-50">
-                    <td className="px-3 py-2 font-semibold"><Link href={orderHref(o.order_name)} className="inline-flex items-center min-h-11! hover:underline">{o.order_name}</Link>{o.is_test && <span className="ml-1 text-xs text-gray-400">(test)</span>}</td>
+                    <td className="px-3 py-2 font-semibold"><Link href={orderHref(o.order_name)} className="inline-flex items-center min-h-11! hover:underline">{o.order_name}</Link> <ChannelTag channel={o.channel} className="ml-1" />{o.is_test && <span className="ml-1 text-xs text-gray-400">(test)</span>}</td>
                     <td className="px-3 py-2 max-w-[16rem] truncate">{o.customer_name ?? '–'}</td>
                     <td className="px-3 py-2"><StatusCell o={o} /></td>
                     <td className="px-3 py-2 whitespace-nowrap text-gray-600">{o.last_update_at ? fmtDayTime(o.last_update_at) : '–'}</td>
