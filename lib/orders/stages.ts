@@ -236,6 +236,11 @@ const FLEXSHIP_SHIPPED_STATUSES = ['Complete Distribution', 'Stock Out', 'Delive
 export type CaseFacts = StageFacts & {
   order_name?: string
   courier_read?: boolean
+  /**
+   * TikTok / Shopee: the platform's status or tracking has been read at least once, or the
+   * platform says shipped / delivered. Missing = known from the row alone (a scan was read).
+   */
+  platform_read?: boolean
   /** "KB-8B ×1" from the Delivery Order row */
   skus?: string | null
   /** "PKOLO MEE ×1" from the Shopify order's line items */
@@ -276,6 +281,33 @@ export function courierRead(o: CaseFacts): boolean {
 }
 
 /**
+ * TikTok / Shopee: the platform has been read for this order (its status, or its tracking), or
+ * it says shipped / delivered. The J&T page read alone does not count (28 Dec 2026: month-old
+ * TikTok orders read only on the J&T page looked "not picked up", "late" and "missed ship-by").
+ */
+export function platformRead(o: CaseFacts): boolean {
+  return o.platform_read ?? !!(o.last_scan_at || o.picked_up_at || o.delivered_at)
+}
+
+/**
+ * Quiet backfill: while a channel's first 30-day backfill is still running, its orders get stages
+ * but no case, alert or chase. Problems start once the backfill has finished, and only for orders
+ * still open by then. `backfilling` = channels whose checkpoint is in phase 'backfill'.
+ */
+export function quietBackfill(o: Partial<Pick<OrderRow, 'channel'>>, backfilling: ReadonlySet<string>): boolean {
+  return isMarketplace(o.channel) && backfilling.has(o.channel)
+}
+
+/**
+ * Never chase Flexship about a TikTok / Shopee order the platform says has shipped or been
+ * delivered (Flexship has done its part), nor while its channel is still backfilling.
+ */
+export function marketChaseBlocked(o: Partial<Pick<OrderRow, 'channel' | 'picked_up_at' | 'delivered_at' | 'out_for_delivery_at'>>, platformShipped: boolean, backfilling: ReadonlySet<string>): boolean {
+  if (!isMarketplace(o.channel)) return false
+  return platformShipped || !!(o.picked_up_at || o.out_for_delivery_at || o.delivered_at) || quietBackfill(o, backfilling)
+}
+
+/**
  * Shipped but not in Shopify: Flexship has a tracking number (or says Complete Distribution,
  * Stock Out or Delivered) but Shopify has no fulfillment 6 h after the label (or after payment
  * when Flexship gave no number). Flexship's push to Shopify failed, so the customer got no
@@ -310,7 +342,10 @@ export function trackingNotInShopifyDue(o: StageFacts): Date | null {
  * order would look late while Flexship is not connected), nor for cancelled or test orders.
  * not_picked_up, stuck and late_delivery also wait until the courier page has been read at least
  * once (18 Dec 2026: the first live run opened 51 cases on November orders whose courier pages
- * had not been read yet, so they looked "not picked up" and "late").
+ * had not been read yet, so they looked "not picked up" and "late"). For TikTok / Shopee orders
+ * missed_ship_by, not_picked_up, stuck and late_delivery wait instead for the platform: its
+ * status or tracking read at least once, or it says shipped / delivered (platformRead; 28 Dec
+ * 2026: 30 missed ship-by + 30 late cases on month-old, delivered TikTok orders).
  */
 export function expectedCases(o: CaseFacts, now: Date, t: Targets): ExpectedCase[] {
   if (o.shopify_cancelled || o.is_test || !o.flexship_read_at) return []
@@ -323,7 +358,8 @@ export function expectedCases(o: CaseFacts, now: Date, t: Targets): ExpectedCase
   const delivered = !!o.delivered_at
   const lDue = labelDue(o, t)
   const byHand = sentByHand(o)
-  const cRead = courierRead(o)
+  // Courier cases wait for a first read: the courier page (web), the platform (TikTok / Shopee).
+  const cRead = marketplaceOrder(o) ? platformRead(o) : courierRead(o)
 
   if (stage === 'refused') {
     out.push({ type: 'refused_by_flexship', summary: refusedSummary(o.flexship_refused_reason, o.shopify_skus, o.channel), lateMs: 0 })
@@ -358,7 +394,7 @@ export function expectedCases(o: CaseFacts, now: Date, t: Targets): ExpectedCase
     out.push({ type: 'tracking_not_in_shopify', summary: `Flexship shipped it (${what}) but Shopify has no fulfillment after ${TRACKING_NOT_IN_SHOPIFY_HOURS} h: the customer got no shipping email`, lateMs: late(tDue) })
   }
   const mDue = missedShipByDue(o)
-  if (mDue && late(mDue) > 0) {
+  if (mDue && cRead && late(mDue) > 0) {
     const platform = o.channel === 'tiktok' ? 'TikTok' : 'Shopee'
     const what = hasLabel ? 'label made, not picked up' : 'no label yet'
     out.push({ type: 'missed_ship_by', summary: `Missed ${platform} ship-by ${fmtDayTime(mDue)} (${fmtDuration(late(mDue))} late): ${what}`, lateMs: late(mDue) })
