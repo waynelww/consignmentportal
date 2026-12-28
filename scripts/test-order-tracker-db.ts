@@ -14,7 +14,7 @@ import { parseOrderErrorLog, parseOrderList, parseTracking, pickOrderRow, type F
 import { FlexshipOutOfTime, type FlexshipReader } from '../lib/flexship/client'
 import { COURIER_READ_MARKER, runOrderTracker } from '../lib/orders/sync'
 import { PLATFORM_READ_MARKER } from '../lib/orders/facts'
-import { marketCursorKey, type MarketOrder, type MarketReader, type MarketTrackingEvent, type MarketChannel } from '../lib/orders/marketplace'
+import { marketCursorKey, shopeeReader, type MarketOrder, type MarketReader, type MarketTrackingEvent, type MarketChannel } from '../lib/orders/marketplace'
 import { loadOpenCases, openByChannel } from '../lib/orders/reports'
 import { loadTargets } from '../lib/orders/targets'
 import type { OrderRow } from '../lib/orders/types'
@@ -24,6 +24,7 @@ import type { FetchShipTo } from '../lib/orders/shopify'
 import { getOrderStatus } from '../lib/orders/status'
 import { loadStuckOnStock, runReport } from '../lib/orders/reports'
 import type { ShopifyOrderNode, ShopifyOrdersPage } from '../lib/orders/shopify'
+import { PATHS as SP_PATHS, type ShopeeClient } from '../lib/shopee/client'
 
 const URL_ = process.env.NEXT_PUBLIC_SUPABASE_URL ?? ''
 if (!/^http:\/\/(127\.0\.0\.1|localhost):/.test(URL_)) {
@@ -1513,6 +1514,82 @@ async function main() {
     assert.deepEqual(await openCaseTypes(`TikTok ${B}`), [])
     assert.ok((await liveNotes()) > notesBefore, 'the missed ship-by alert now')
     await clearTikTok()
+  })
+
+  await step('Shopee live shape (28 Dec): 93 orders at label with an SPX tracking no, Shopee says COMPLETED / TO_CONFIRM_RECEIVE / SHIPPED → delivered/done and picked up; the status read is applied even when the read itself is slow', async () => {
+    const clearShopee = async () => {
+      const { data: ids } = await db.from('order_tracking').select('id').eq('channel', 'shopee')
+      const list = ((ids ?? []) as { id: string }[]).map((x) => x.id)
+      if (list.length) {
+        const { data: cs } = await db.from('cases').select('id').in('order_tracking_id', list)
+        const cids = ((cs ?? []) as { id: string }[]).map((x) => x.id)
+        if (cids.length) { await db.from('case_events').delete().in('case_id', cids); await db.from('cases').delete().in('id', cids) }
+        await db.from('order_tracking').delete().in('id', list)
+      }
+    }
+    await clearShopee()
+    await db.from('hr_secrets').upsert({ key: marketCursorKey('shopee'), value: JSON.stringify({ phase: 'update', from: u('2026-12-28T04:37:00Z'), cursor: null }), updated_at: '2026-12-28T04:37:00Z' }, { onConflict: 'key' })
+    const SN = (n: number) => `261211JQ${String(n).padStart(6, '0')}`
+    const statusOf = (n: number) => (n <= 89 ? 'COMPLETED' : n <= 91 ? 'TO_CONFIRM_RECEIVE' : 'SHIPPED')
+    const DONE_AT = u('2026-12-13T10:41:17Z')
+    for (let n = 1; n <= 93; n++) {
+      const placed = `2026-12-${String(10 + (n % 4)).padStart(2, '0')}T23:06:29Z`
+      const { error } = await db.from('order_tracking').insert({
+        channel: 'shopee', marketplace_order_id: SN(n), order_name: `Shopee ${SN(n)}`, shopify_order_id: null, placed_at: placed, paid_at: placed,
+        stage: 'label', tracking_no: `SPXMY0628824${String(n).padStart(4, '0')}C`, label_at: '2026-12-28T04:07:00.671Z', courier: 'SPX Express (West Malaysia)',
+        ship_by_at: '2026-12-15T04:00:00Z', flexship_status: null, region: 'peninsula', ship_state: 'Selangor', is_test: false, updated_at: '2026-12-28T04:08:51.691Z',
+      })
+      assert.equal(error, null, error?.message)
+      marketRows[SN(n)] = { deliveryOrderId: `DO-SP-${n}`, status: 'Stock Out', statusText: 'Stock Out' }
+    }
+    // A fake Shopee API behind the real reader: get_order_detail as Shopee returns it (order_status
+    // and update_time are default fields); get_tracking_number takes ~45 ms a call, as live.
+    const calls: string[] = []
+    const client = {
+      async shopGet(path: string, params: Record<string, string | number> = {}) {
+        calls.push(path)
+        if (path === SP_PATHS.orderList) return { response: { order_list: [], more: false } }
+        if (path === SP_PATHS.orderDetail) {
+          const sns = String(params.order_sn_list).split(',')
+          return { response: { order_list: sns.map((sn) => {
+            const n = Number(sn.slice(8))
+            return { order_sn: sn, order_status: statusOf(n), create_time: u('2026-12-10T23:06:29Z'), update_time: statusOf(n) === 'COMPLETED' ? DONE_AT : u('2026-12-27T02:00:00Z'), pay_time: u('2026-12-13T10:41:17Z'), ship_by_date: u('2026-12-15T04:00:00Z'), shipping_carrier: 'SPX Express (West Malaysia)', item_list: [{ model_sku: 'M4', model_quantity_purchased: 1 }], recipient_address: { name: 'a***', state: 'Selangor' } }
+          }) } }
+        }
+        if (path === SP_PATHS.trackingNumber) {
+          await new Promise((res) => setTimeout(res, 45))
+          return { response: { tracking_number: `SPXMY0628824${String(params.order_sn).slice(-4)}C` } }
+        }
+        if (path === SP_PATHS.trackingInfo) return { response: { tracking_info: [] } }
+        throw new Error(`not allowed: ${path}`)
+      },
+    } as unknown as ShopeeClient
+    const r = await run('sync', '2026-12-28T05:07:00Z', { shopee: shopeeReader(client), tiktok: null, fetchShopifyPage: null })
+    assert.equal(r.shopee?.error, undefined)
+    assert.equal(r.shopee?.statusReads, 93)
+    assert.equal(calls.filter((p) => p === SP_PATHS.trackingNumber).length, 0, 'tracking numbers we already hold are not read again')
+    for (let n = 1; n <= 93; n++) {
+      const o = await rowBy(`Shopee ${SN(n)}`)
+      if (n <= 89) {
+        assert.equal(o.delivered_at && new Date(o.delivered_at).toISOString(), '2026-12-13T10:41:17.000Z', `${SN(n)} delivered_at`)
+        assert.equal(o.stage, 'done', `${SN(n)}: ${o.stage}`)
+        assert.deepEqual(await openCaseTypes(`Shopee ${SN(n)}`), [])
+      } else {
+        assert.equal(o.delivered_at, null)
+        assert.ok(o.picked_up_at, `${SN(n)} picked up`)
+        assert.ok(['picked_up', 'in_transit'].includes(o.stage), `${SN(n)}: ${o.stage}`)
+      }
+    }
+    // Still applied when the read itself outlasts the open-order share (as live: one call per order).
+    await clearShopee()
+    for (let n = 1; n <= 3; n++) {
+      await db.from('order_tracking').insert({ channel: 'shopee', marketplace_order_id: SN(n), order_name: `Shopee ${SN(n)}`, shopify_order_id: null, placed_at: '2026-12-10T23:06:29Z', paid_at: '2026-12-10T23:06:29Z', stage: 'label', tracking_no: null, label_at: '2026-12-28T04:07:00Z', courier: 'SPX Express (West Malaysia)', is_test: false, region: 'peninsula', ship_state: 'Selangor' })
+    }
+    const slow: MarketReader = { ...shopeeReader(client), async get(ids, opts) { await new Promise((res) => setTimeout(res, 3500)); return shopeeReader(client).get(ids, opts) } }
+    await run('sync', '2026-12-28T05:37:00Z', { shopee: slow, tiktok: null, fetchShopifyPage: null })
+    for (let n = 1; n <= 3; n++) assert.equal((await rowBy(`Shopee ${SN(n)}`)).stage, 'done', 'applied although the read took longer than the share')
+    await clearShopee()
+    await db.from('hr_secrets').delete().eq('key', marketCursorKey('shopee'))
   })
 
   await step('marketplace: checkpoints and orders are service-role only (anon reads nothing)', async () => {

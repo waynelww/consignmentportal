@@ -1406,6 +1406,19 @@ and Shopee orders. Migration `20261228_order_tracker_marketplace.sql` (apply bef
      (its own events, or picked up / delivered on the row), nor any order of a channel still
      backfilling (`marketChaseBlocked`).
   No new calls (same allow-listed reads), no migration, RLS / grants unchanged.
+- **Shopee follow-up (28 Dec 2026, no migration).** After the fix above, TikTok orders moved
+  to Done, but all 93 Shopee orders stayed at "label" although every run logged
+  `shopee statusReads = 93`. The cause: the Shopee re-read made one `get_tracking_number` call per
+  shipped order, one after another (≈ 93 calls). That outlasted the open-order share of the slice,
+  and the loop checked the time **before** applying anything, so the status was counted but never
+  applied. Now:
+  - the status just read is always applied (database writes only);
+  - the time limit only stops platform tracking pages;
+  - the Shopee re-read skips `get_tracking_number` for orders whose tracking number the tracker
+    already holds (`get(ids, { haveTracking })`).
+
+  COMPLETED → delivered at the order's `update_time`, then Done as web.
+  SHIPPED / TO_CONFIRM_RECEIVE → picked up (in transit).
 
 ## Customer service (email)
 
