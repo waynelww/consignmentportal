@@ -1,4 +1,4 @@
-Shopee orders E2E — 2026-12-28T03:09:00.905Z — 233/233 passed, 104 clicks
+Shopee orders E2E — 2026-12-28T03:17:15.881Z — 233/233 passed, 104 clicks
 PASS | access | signed-out: /admin/shopee → /login
 PASS | access | event PT (POS cookie): /admin/shopee → /login
 PASS | access | store owner: /admin/shopee redirected away

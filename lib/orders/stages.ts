@@ -262,11 +262,13 @@ export function isProductNotFound(reason: string | null | undefined): boolean {
 /** What the team does about a "Product not found" refusal. */
 export const PRODUCT_NOT_FOUND_ADVICE = 'SKU not in Flexship — place by hand or fix the SKU'
 
-/** Refused-case summary; for "Product not found" it names the Shopify SKUs and what to do. */
-export function refusedSummary(reason: string | null | undefined, shopifySkus: string | null | undefined): string {
+/** Refused-case summary; for "Product not found" it names the order's own SKUs (Shopify / TikTok /
+ *  Shopee, by channel) and what to do. */
+export function refusedSummary(reason: string | null | undefined, shopifySkus: string | null | undefined, channel?: string | null): string {
   const base = `Flexship refused the order: ${reason}`
   if (!isProductNotFound(reason)) return base
-  return `${base} · Shopify SKUs: ${shopifySkus || 'not known yet'} · ${PRODUCT_NOT_FOUND_ADVICE}`
+  const who = channel === 'tiktok' ? 'TikTok' : channel === 'shopee' ? 'Shopee' : 'Shopify'
+  return `${base} · ${who} SKUs: ${shopifySkus || 'not known yet'} · ${PRODUCT_NOT_FOUND_ADVICE}`
 }
 
 export function courierRead(o: CaseFacts): boolean {
@@ -324,7 +326,7 @@ export function expectedCases(o: CaseFacts, now: Date, t: Targets): ExpectedCase
   const cRead = courierRead(o)
 
   if (stage === 'refused') {
-    out.push({ type: 'refused_by_flexship', summary: refusedSummary(o.flexship_refused_reason, o.shopify_skus), lateMs: 0 })
+    out.push({ type: 'refused_by_flexship', summary: refusedSummary(o.flexship_refused_reason, o.shopify_skus, o.channel), lateMs: 0 })
   }
   if (o.flexship_stock_issue && !byHand && !hasLabel && !delivered) {
     out.push({ type: 'insufficient_stock', summary: `Flexship says insufficient stock${o.skus ? `: ${o.skus}` : ''}`, lateMs: 0 })

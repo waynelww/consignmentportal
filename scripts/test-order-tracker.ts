@@ -1299,6 +1299,9 @@ test('refused "Product not found": the case names the Shopify SKUs and what to d
   assert.equal(PRODUCT_NOT_FOUND_ADVICE, 'SKU not in Flexship — place by hand or fix the SKU')
   // SKUs not read yet: still the advice.
   assert.match(expectedCases(refused, new Date(now), tOff)[0].summary, /Shopify SKUs: not known yet · SKU not in Flexship/)
+  // A TikTok / Shopee order names its own platform's SKUs.
+  assert.match(expectedCases({ ...refused, channel: 'shopee', shopify_skus: 'GX-NOPE ×1' }, new Date(now), tOff)[0].summary, / · Shopee SKUs: GX-NOPE ×1 · SKU not in Flexship/)
+  assert.match(expectedCases({ ...refused, channel: 'tiktok', shopify_skus: 'H6 ×2' }, new Date(now), tOff)[0].summary, / · TikTok SKUs: H6 ×2 · /)
   // Another refusal reason: unchanged.
   assert.equal(refusedSummary('Address too long', 'X ×1'), 'Flexship refused the order: Address too long')
   // The chase line names the SKUs.

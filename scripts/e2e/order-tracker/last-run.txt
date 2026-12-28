@@ -1,4 +1,4 @@
-Order tracker E2E — 2026-12-28T02:59:50.921Z — 264/264 passed
+Order tracker E2E — 2026-12-28T03:11:33.025Z — 264/264 passed
 PASS | access | signed-out: /admin/orders goes to /login
 PASS | access | signed-out: /api/admin/orders is 401
 PASS | access | signed-out: /api/orders/status is 401
@@ -35,8 +35,8 @@ PASS | super_admin @ 1280 | search by email
 PASS | super_admin @ 1280 | search by customer name
 PASS | super_admin @ 1280 | search: Clear
 PASS | super_admin @ 1280 | list shows Order · Customer · Status · Last update
-PASS | super_admin @ 1280 | "Seen" (order page) marks a problem seen; kept after reload; the list row says Seen | C-0001 on #27801
-PASS | super_admin @ 1280 | "Mark as handled" needs a note; the problem leaves Needs action after reload | C-0005
+PASS | super_admin @ 1280 | "Seen" (order page) marks a problem seen; kept after reload; the list row says Seen | C-0009 on #27806
+PASS | super_admin @ 1280 | "Mark as handled" needs a note; the problem leaves Needs action after reload | C-0002
 PASS | super_admin @ 1280 | problem dialog closes with ×
 PASS | super_admin @ 1280 | Targets (⚙ menu): edit, save, logged, kept after reload
 PASS | super_admin @ 1280 | Targets: a bad value is refused
@@ -97,8 +97,8 @@ PASS | super_admin @ 390 | search by customer name
 PASS | super_admin @ 390 | search: Clear
 PASS | super_admin @ 390 | list shows Order · Customer · Status · Last update
 PASS | super_admin @ 390 | orders page fits a 390px screen
-PASS | super_admin @ 390 | "Seen" (order page) marks a problem seen; kept after reload; the list row says Seen | C-0004 on #27802
-PASS | super_admin @ 390 | "Mark as handled" needs a note; the problem leaves Needs action after reload | C-0001
+PASS | super_admin @ 390 | "Seen" (order page) marks a problem seen; kept after reload; the list row says Seen | C-0001 on #27802
+PASS | super_admin @ 390 | "Mark as handled" needs a note; the problem leaves Needs action after reload | C-0004
 PASS | super_admin @ 390 | problem dialog closes with ×
 PASS | super_admin @ 390 | Targets (⚙ menu): edit, save, logged, kept after reload
 PASS | super_admin @ 390 | Targets: a bad value is refused
@@ -141,7 +141,7 @@ PASS | ops_manager @ 390 | Targets panel opens for ops
 PASS | ops_manager @ 390 | fits a 390px screen
 PASS | ops_manager @ 390 | ops: no console errors
 PASS | ops_manager @ 390 | ops: no unexpected 4xx/5xx
-PASS | Flexship problems @ 1280 | changed page layout: one red line "Flexship couldn't be read at <time> — showing the last good data", reason kept, last good data kept | Flexship couldn't be read at 11am — showing the last good data [delivery order page: column "Shipping Note" not found (headers: Delivery Order ID | AWB | Date Added]
+PASS | Flexship problems @ 1280 | changed page layout: one red line "Flexship couldn't be read at <time> — showing the last good data", reason kept, last good data kept | Flexship couldn't be read at 11:12am — showing the last good data [delivery order page: column "Shipping Note" not found (headers: Delivery Order ID | AWB | Date Added]
 PASS | Flexship problems @ 1280 | captcha at sign-in: stops and says so
 PASS | Flexship problems @ 1280 | sign-in that silently bounces back to the sign-in page is caught; no cases opened or closed
 PASS | Flexship problems @ 1280 | an order not in Flexship (no results table, "You have not made any previous orders!") is "not in Flexship yet"; the run reads on | 7 searched, #27805 first
@@ -159,8 +159,8 @@ PASS | api + safety | cron sync with the cron secret runs and returns a summary
 PASS | api + safety | daily digest via cron: no email key locally, error recorded, nothing sent
 PASS | api + safety | re-running the sync added no duplicate events or cases
 PASS | api + safety | customer tables unreadable with the anon key and a signed-in user
-PASS | api + safety | read-only: Flexship got only sign-in, searches, page opens and sign-out | 91 requests, 5 sign-ins
-PASS | api + safety | read-only: Shopify got no mutation | 81 queries
+PASS | api + safety | read-only: Flexship got only sign-in, searches, page opens and sign-out | 85 requests, 5 sign-ins
+PASS | api + safety | read-only: Shopify got no mutation | 85 queries
 PASS | api + safety | no Flexship password or username in app logs or API answers
 PASS | api + safety | in-app alerts: one per role per instant case, each logged as alert_sent
 PASS | Message customer, every stage @ 1280 | placed_paid | WebPaid
@@ -205,7 +205,7 @@ PASS | Flexship not connected (no env vars) @ 390 | not connected: no unexpected
 PASS | marketplace sync | the 30-min job reads TikTok and Shopee (backfill, then incremental) | 1 run(s); {}
 PASS | marketplace sync | paid orders tracked, unpaid skipped, names "TikTok …" / "Shopee …"
 PASS | marketplace sync | TikTok order found in Flexship by its marketplace ID; missed ship-by case | in_flexship
-PASS | marketplace sync | Shopee order refused by Flexship for SKU GX-NOPE | refused: Flexship refused the order: Product not found: GX-NOPE · Shopify SKUs: GX-NOPE ×1 · SKU not in Flexship — place by hand or fix the SKU · Stuck at: Shopee → Flexship since 27 Dec, 11:04am (stuck 23 h) · Chase: Flexship
+PASS | marketplace sync | Shopee order refused by Flexship for SKU GX-NOPE | refused: Flexship refused the order: Product not found: GX-NOPE · Shopee SKUs: GX-NOPE ×1 · SKU not in Flexship — place by hand or fix the SKU · Stuck at: Shopee → Flexship since 27 Dec, 11:16am (stuck 23 h) · Chase: Flexship
 PASS | marketplace sync | TikTok order delivered by TikTok's own tracking; Shopee order in transit | delivered; in_transit
 PASS | marketplace sync | no buyer phone or address stored; no tokens in the run log
 PASS | marketplace sync | API: channel filter, search by marketplace ID, boxes and Needs action cover every channel | needs action 6

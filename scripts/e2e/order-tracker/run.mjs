@@ -1538,7 +1538,7 @@ async function marketSyncChecks(cookies) {
     const o = by(SP_REFUSED)
     const cs = await rest(`cases?select=type,summary&order_tracking_id=eq.${o.id}`)
     const c = cs.find((x) => x.type === 'refused_by_flexship')
-    ok(c && /GX-NOPE/.test(c.summary ?? ''), JSON.stringify(cs))
+    ok(c && / · Shopee SKUs: GX-NOPE ×1 · /.test(c.summary ?? '') && !/Shopify/.test(c.summary ?? ''), JSON.stringify(cs))
     return `${o.stage}: ${c.summary}`
   })
   await check(S, 'TikTok order delivered by TikTok\'s own tracking; Shopee order in transit', async () => {

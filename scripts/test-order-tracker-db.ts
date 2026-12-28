@@ -1346,7 +1346,7 @@ async function main() {
     assert.equal(refused.region, 'east')
     const { data: rc } = await db.from('cases').select('summary').eq('order_name', `Shopee ${SP_REFUSED}`).eq('type', 'refused_by_flexship').eq('status', 'open')
     assert.equal((rc ?? []).length, 1)
-    assert.match((rc as { summary: string }[])[0].summary, /GX-NOPE/)
+    assert.match((rc as { summary: string }[])[0].summary, / · Shopee SKUs: GX-NOPE ×1 · /)
     // Delivered via TikTok's own tracking (no J&T page read for it).
     const deliv = await rowBy(`TikTok ${TT_DELIV}`)
     assert.ok(['delivered', 'check_in_due', 'done'].includes(deliv.stage), deliv.stage)
