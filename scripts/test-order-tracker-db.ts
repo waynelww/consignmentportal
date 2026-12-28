@@ -13,6 +13,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { parseOrderErrorLog, parseOrderList, parseTracking, pickOrderRow, type FlexshipOrderRow, type Parsed } from '../lib/flexship/parse'
 import { FlexshipOutOfTime, type FlexshipReader } from '../lib/flexship/client'
 import { COURIER_READ_MARKER, runOrderTracker } from '../lib/orders/sync'
+import { PLATFORM_READ_MARKER } from '../lib/orders/facts'
 import { marketCursorKey, type MarketOrder, type MarketReader, type MarketTrackingEvent, type MarketChannel } from '../lib/orders/marketplace'
 import { loadOpenCases, openByChannel } from '../lib/orders/reports'
 import { loadTargets } from '../lib/orders/targets'
@@ -1383,6 +1384,135 @@ async function main() {
     const c = await rowBy(`TikTok ${TT_FOUND}`)
     assert.equal(c.stage, 'cancelled')
     assert.deepEqual(await openCaseTypes(`TikTok ${TT_FOUND}`), [])
+  })
+
+  // ── 28 Dec 2026 fix: the backfill flood ────────────────────────────────────────────────────
+  const LIVE = (n: number) => `5764614139${String(n).padStart(8, '0')}`
+  const LIVE_NOW = '2026-12-28T04:07:00Z'
+  const liveNotes = async () => {
+    const { count: c } = await db.from('notifications').select('id', { count: 'exact', head: true }).like('title', '%TikTok 5764614139%')
+    return c ?? 0
+  }
+  const clearTikTok = async () => {
+    const { data: ids } = await db.from('order_tracking').select('id').eq('channel', 'tiktok')
+    const list = ((ids ?? []) as { id: string }[]).map((x) => x.id)
+    if (list.length) {
+      const { data: cs } = await db.from('cases').select('id').in('order_tracking_id', list)
+      const cids = ((cs ?? []) as { id: string }[]).map((x) => x.id)
+      if (cids.length) { await db.from('case_events').delete().in('case_id', cids); await db.from('cases').delete().in('id', cids) }
+      await db.from('order_tracking').delete().in('id', list)
+    }
+  }
+
+  await step('live shape (28 Dec 11:37): 30 month-old TikTok orders at label + 60 open missed_ship_by/late_delivery cases → delivered/done, all 60 auto_resolved, no new case, alert or chase', async () => {
+    await clearTikTok()
+    await db.from('hr_secrets').upsert({ key: marketCursorKey('tiktok'), value: JSON.stringify({ phase: 'update', from: u('2026-12-28T03:37:00Z'), cursor: null }), updated_at: LIVE_NOW }, { onConflict: 'key' })
+    const live = fakeMarket('tiktok')
+    const caseIds: string[] = []
+    for (let n = 1; n <= 30; n++) {
+      const id = LIVE(n)
+      const placed = `2026-11-${String(28 + (n % 3)).padStart(2, '0')}T03:00:00Z`
+      const { data: row, error } = await db.from('order_tracking').insert({
+        channel: 'tiktok', marketplace_order_id: id, order_name: `TikTok ${id}`, shopify_order_id: null, placed_at: placed, paid_at: placed,
+        stage: 'label', tracking_no: `57600${String(n).padStart(7, '0')}`, label_at: '2026-11-30T02:00:00Z', courier: 'J&T Express',
+        ship_by_at: '2026-11-30T03:00:00Z', flexship_status: 'Stock Out', flexship_read_at: '2026-12-28T03:37:00Z', region: 'peninsula', ship_state: 'Selangor', is_test: false,
+      }).select('id').single()
+      assert.equal(error, null, error?.message)
+      const oid = (row as { id: string }).id
+      // The J&T page was read with no scans (that is what let the old rules open late_delivery).
+      await db.from('order_tracking_events').insert({ order_tracking_id: oid, at: '2026-12-28T03:37:00Z', source: 'courier', kind: 'label', raw_label: COURIER_READ_MARKER })
+      for (const [k, type] of [[0, 'missed_ship_by'], [1, 'late_delivery']] as const) {
+        const { data: c, error: ce } = await db.from('cases').insert({
+          case_no: `C-${8000 + n * 2 + k}`, order_tracking_id: oid, order_name: `TikTok ${id}`, channel: 'tiktok', type, status: 'open', source: 'tracker',
+          summary: type === 'missed_ship_by' ? 'Missed TikTok ship-by 30 Nov, 11am: label made, not picked up' : 'Not delivered; due by 2 Dec (Peninsula)', opened_at: '2026-12-28T03:37:00Z', updated_at: '2026-12-28T03:37:00Z',
+        }).select('id').single()
+        assert.equal(ce, null, ce?.message)
+        caseIds.push((c as { id: string }).id)
+      }
+      marketRows[id] = { deliveryOrderId: `DO-LIVE-${n}`, status: 'Stock Out', statusText: 'Stock Out' }
+      // TikTok says delivered (29) / completed; order 30 is not returned by TikTok this run.
+      if (n < 30) live.orders.set(id, mo('tiktok', id, { status: n % 2 ? 'DELIVERED' : 'COMPLETED', shipped: true, delivered: true, trackingNo: `57600${String(n).padStart(7, '0')}`, placedAt: placed, paidAt: placed, updatedAt: u('2026-12-01T08:00:00Z') }))
+    }
+    assert.equal(caseIds.length, 60)
+    const notesBefore = await liveNotes()
+    const r = await run('sync', LIVE_NOW, { tiktok: live.r, shopee: null, fetchShopifyPage: null })
+    assert.equal(r.tiktok?.error, undefined)
+    assert.equal(r.tiktok?.statusReads, 29, 'status of every open order asked; 29 returned')
+    // Stage from TikTok's status: delivered (1 Dec) → done (check-in off / older than the window).
+    for (let n = 1; n < 30; n++) {
+      const o = await rowBy(`TikTok ${LIVE(n)}`)
+      assert.equal(o.stage, 'done', `${n}: ${o.stage}`)
+      assert.equal(new Date(o.delivered_at!).toISOString(), '2026-12-01T08:00:00.000Z')
+    }
+    // Not read on TikTok: still at label, but its cases no longer qualify either (no platform read).
+    assert.equal((await rowBy(`TikTok ${LIVE(30)}`)).stage, 'label')
+    const { data: after } = await db.from('cases').select('status, resolved_by').in('id', caseIds)
+    const st = ((after ?? []) as { status: string; resolved_by: string | null }[])
+    assert.equal(st.filter((c) => c.status === 'auto_resolved' && c.resolved_by === 'system').length, 60, JSON.stringify(st.filter((c) => c.status !== 'auto_resolved').length))
+    const { count: ev } = await db.from('case_events').select('id', { count: 'exact', head: true }).in('case_id', caseIds).eq('kind', 'auto_resolved')
+    assert.equal(ev, 60)
+    const { data: opened } = await db.from('cases').select('type').like('order_name', 'TikTok 5764614139%').in('status', ['open', 'acknowledged'])
+    assert.deepEqual(opened, [], 'no new case on them')
+    assert.equal(await liveNotes(), notesBefore, 'no new alert')
+    const chase = await loadChaseData(db)
+    assert.ok(!chase.items.some((i) => i.orderName.startsWith('TikTok 5764614139')), 'never in a Flexship chase')
+    // A second run: still nothing (no flip-flop).
+    await run('sync', '2026-12-28T04:37:00Z', { tiktok: live.r, shopee: null, fetchShopifyPage: null })
+    const { data: again } = await db.from('cases').select('id').like('order_name', 'TikTok 5764614139%').in('status', ['open', 'acknowledged'])
+    assert.deepEqual(again, [])
+    assert.equal(await liveNotes(), notesBefore)
+  })
+
+  await step('quiet backfill + run budget: open orders read before backfill pages (trackingReads > 0 while out of time); no case/alert/chase until the backfill ends, then only for orders still open', async () => {
+    await clearTikTok()
+    await db.from('hr_secrets').delete().eq('key', marketCursorKey('tiktok'))
+    const A = LIVE(101) // to ship, ship-by passed, no label
+    const B = LIVE(102) // label made (TikTok tracking no), awaiting collection
+    const q = fakeMarket('tiktok')
+    q.orders.set(A, mo('tiktok', A, { placedAt: '2026-12-20T01:00:00Z', paidAt: '2026-12-20T01:01:00Z', updatedAt: u('2026-12-20T01:02:00Z'), shipByAt: '2026-12-21T04:00:00Z' }))
+    q.orders.set(B, mo('tiktok', B, { status: 'AWAITING_COLLECTION', trackingNo: '576000999102', placedAt: '2026-12-20T02:00:00Z', paidAt: '2026-12-20T02:01:00Z', updatedAt: u('2026-12-20T02:02:00Z'), shipByAt: '2026-12-21T04:00:00Z' }))
+    marketRows[A] = { status: 'Pending', statusText: 'Pending' }
+    marketRows[B] = { status: 'Pending', statusText: 'Pending' }
+    // A long backfill: every page is slow and there is always a next page.
+    let slow = true
+    const reader: MarketReader = {
+      ...q.r,
+      async list(field, from, to, cursor) {
+        if (!slow) return q.r.list(field, from, to, cursor)
+        await new Promise((res) => setTimeout(res, 250))
+        q.calls.push(field)
+        return { orders: [...q.orders.values()], next: 'more' }
+      },
+    }
+    const notesBefore = await liveNotes()
+    const r1 = await run('sync', '2026-12-28T05:00:00Z', { tiktok: reader, shopee: null, fetchShopifyPage: null })
+    assert.equal(r1.tiktok?.backfill, true)
+    assert.equal(r1.tiktok?.outOfTime, true)
+    assert.equal(r1.tiktok?.tracked && r1.tiktok.tracked > 0, true)
+    const r2 = await run('sync', '2026-12-28T05:30:00Z', { tiktok: reader, shopee: null, fetchShopifyPage: null })
+    assert.equal(r2.tiktok?.backfill, true, 'still backfilling')
+    assert.equal(r2.tiktok?.outOfTime, true, 'pages ran out of time again')
+    assert.ok((r2.tiktok?.trackingReads ?? 0) >= 1, `tracking read before more pages (got ${r2.tiktok?.trackingReads})`)
+    assert.ok((r2.tiktok?.statusReads ?? 0) >= 2, `status reads ${r2.tiktok?.statusReads}`)
+    assert.ok(q.calls.includes(`tracking:${B}`))
+    const { data: mk } = await db.from('order_tracking_events').select('id').eq('order_tracking_id', (await rowBy(`TikTok ${A}`)).id).eq('raw_label', PLATFORM_READ_MARKER)
+    assert.equal((mk ?? []).length, 1, 'A: platform status read (no tracking number yet), marked once')
+    // Quiet: A would be a missed ship-by, but its channel is backfilling.
+    assert.deepEqual(await openCaseTypes(`TikTok ${A}`), [])
+    assert.deepEqual(await openCaseTypes(`TikTok ${B}`), [])
+    assert.ok((r2.recompute.quietBackfill ?? 0) >= 1, JSON.stringify(r2.recompute))
+    assert.equal(await liveNotes(), notesBefore, 'no alert while backfilling')
+    assert.ok(!(await loadChaseData(db)).items.some((i) => i.orderName === `TikTok ${A}` || i.orderName === `TikTok ${B}`), 'no chase while backfilling')
+    // The backfill ends; B was delivered meanwhile → only A (still open) gets its case.
+    slow = false
+    q.orders.set(B, { ...q.orders.get(B)!, status: 'DELIVERED', shipped: true, delivered: true, updatedAt: u('2026-12-27T08:00:00Z') })
+    const r3 = await run('sync', '2026-12-28T06:00:00Z', { tiktok: reader, shopee: null, fetchShopifyPage: null })
+    assert.equal(r3.tiktok?.backfill, false, 'backfill finished')
+    assert.ok((await openCaseTypes(`TikTok ${A}`)).includes('missed_ship_by'), (await openCaseTypes(`TikTok ${A}`)).join(','))
+    assert.equal((await rowBy(`TikTok ${B}`)).stage, 'done')
+    assert.deepEqual(await openCaseTypes(`TikTok ${B}`), [])
+    assert.ok((await liveNotes()) > notesBefore, 'the missed ship-by alert now')
+    await clearTikTok()
   })
 
   await step('marketplace: checkpoints and orders are service-role only (anon reads nothing)', async () => {

@@ -28,6 +28,43 @@ export const marketSkusPrefix = (c: MarketChannel) => `${MARKET_LABEL[c]} SKUs: 
 /** The read checkpoint in hr_secrets (service role only). */
 export const marketCursorKey = (c: MarketChannel) => `order_tracker_${c}_cursor`
 
+/**
+ * Read checkpoint (hr_secrets, service role only). First run: backfill orders CREATED in the last
+ * 30 days, one ≤15-day window at a time; then incremental by UPDATE time. `cursor` is the page
+ * token inside the current window, so a stopped run resumes on the same page.
+ */
+export interface MarketCheckpoint { phase: 'backfill' | 'update'; from: number; end?: number; cursor: string | null }
+
+export function parseCheckpoint(raw: string | null | undefined): MarketCheckpoint | null {
+  try {
+    const j = JSON.parse(raw ?? '') as MarketCheckpoint
+    if ((j.phase === 'backfill' || j.phase === 'update') && Number.isFinite(j.from)) return { phase: j.phase, from: j.from, end: j.end, cursor: j.cursor ?? null }
+  } catch { /* fresh start */ }
+  return null
+}
+
+/** Channels whose checkpoint is still in phase 'backfill' (quiet: no case, alert or chase). */
+export async function backfillingChannels(db: SupabaseClient): Promise<Set<MarketChannel>> {
+  const { data } = await db.from('hr_secrets').select('key, value').in('key', MARKET_CHANNELS.map(marketCursorKey))
+  const out = new Set<MarketChannel>()
+  for (const r of (data ?? []) as { key: string; value: string | null }[]) {
+    const c = MARKET_CHANNELS.find((x) => marketCursorKey(x) === r.key)
+    if (c && parseCheckpoint(r.value)?.phase === 'backfill') out.add(c)
+  }
+  return out
+}
+
+/**
+ * The platform's own order status as the tracker's scans, with no tracking read: TikTok
+ * IN_TRANSIT / Shopee SHIPPED, TO_CONFIRM_RECEIVE → picked up; TikTok DELIVERED, COMPLETED /
+ * Shopee COMPLETED → delivered (at the order's update time). Empty when the row already shows it.
+ */
+export function statusScans(o: Pick<MarketOrder, 'shipped' | 'delivered' | 'updatedAt' | 'channel'>, row: { picked_up_at?: string | null; delivered_at?: string | null }): Scan[] {
+  if (row.delivered_at) return []
+  if (o.delivered || (o.shipped && !row.picked_up_at)) return platformScans(o, [])
+  return []
+}
+
 export const MARKET_BACKFILL_DAYS = 30
 /** Both platforms take at most 15 days per list window. */
 export const MARKET_WINDOW_S = 15 * 86400

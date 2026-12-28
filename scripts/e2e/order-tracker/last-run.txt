@@ -1,4 +1,4 @@
-Order tracker E2E — 2026-12-28T03:11:33.025Z — 264/264 passed
+Order tracker E2E — 2026-12-28T04:20:00.096Z — 264/264 passed
 PASS | access | signed-out: /admin/orders goes to /login
 PASS | access | signed-out: /api/admin/orders is 401
 PASS | access | signed-out: /api/orders/status is 401
@@ -61,7 +61,7 @@ PASS | super_admin @ 1280 | Message Flexship: hidden for a delivered order
 PASS | super_admin @ 1280 | Message Flexship: not-in-Flexship order (tags, ask, block, ship-to from Shopify, edit, Copy, Open in WhatsApp)
 PASS | super_admin @ 1280 | refused #28083-like order (#27812): case lists the refused SKUs; Message Flexship SKU line lists all 11 items, 7 marked
 PASS | super_admin @ 1280 | POS-only error log (#27813, "Location ID not match orders"): not refused, no case from it
-PASS | super_admin @ 1280 | Message Flexship: once chased, the grey line reads "Already chased N time(s), last <day time>" (from the history, read only) | Already chased 3 times, last 30 Dec, 12:30pm
+PASS | super_admin @ 1280 | Message Flexship: once chased, the grey line reads "Already chased N time(s), last <day time>" (from the history, read only) | Already chased 3 times, last 30 Dec, 1:30pm
 PASS | super_admin @ 1280 | order page: a "Product not found" refusal names the Shopify SKUs and what to do
 PASS | super_admin @ 1280 | order page: add a note to a case (kept after reload)
 PASS | super_admin @ 1280 | order page: Seen and Mark as handled buttons
@@ -121,7 +121,7 @@ PASS | super_admin @ 390 | Message Flexship: hidden for a delivered order
 PASS | super_admin @ 390 | Message Flexship: not-in-Flexship order (tags, ask, block, ship-to from Shopify, edit, Copy, Open in WhatsApp)
 PASS | super_admin @ 390 | refused #28083-like order (#27812): case lists the refused SKUs; Message Flexship SKU line lists all 11 items, 7 marked
 PASS | super_admin @ 390 | POS-only error log (#27813, "Location ID not match orders"): not refused, no case from it
-PASS | super_admin @ 390 | Message Flexship: once chased, the grey line reads "Already chased N time(s), last <day time>" (from the history, read only) | Already chased 3 times, last 30 Dec, 12:30pm
+PASS | super_admin @ 390 | Message Flexship: once chased, the grey line reads "Already chased N time(s), last <day time>" (from the history, read only) | Already chased 3 times, last 30 Dec, 1:30pm
 PASS | super_admin @ 390 | order page: a "Product not found" refusal names the Shopify SKUs and what to do
 PASS | super_admin @ 390 | order page: add a note to a case (kept after reload)
 PASS | super_admin @ 390 | order page: Seen and Mark as handled buttons
@@ -141,7 +141,7 @@ PASS | ops_manager @ 390 | Targets panel opens for ops
 PASS | ops_manager @ 390 | fits a 390px screen
 PASS | ops_manager @ 390 | ops: no console errors
 PASS | ops_manager @ 390 | ops: no unexpected 4xx/5xx
-PASS | Flexship problems @ 1280 | changed page layout: one red line "Flexship couldn't be read at <time> — showing the last good data", reason kept, last good data kept | Flexship couldn't be read at 11:12am — showing the last good data [delivery order page: column "Shipping Note" not found (headers: Delivery Order ID | AWB | Date Added]
+PASS | Flexship problems @ 1280 | changed page layout: one red line "Flexship couldn't be read at <time> — showing the last good data", reason kept, last good data kept | Flexship couldn't be read at 12:21pm — showing the last good data [delivery order page: column "Shipping Note" not found (headers: Delivery Order ID | AWB | Date Added]
 PASS | Flexship problems @ 1280 | captcha at sign-in: stops and says so
 PASS | Flexship problems @ 1280 | sign-in that silently bounces back to the sign-in page is caught; no cases opened or closed
 PASS | Flexship problems @ 1280 | an order not in Flexship (no results table, "You have not made any previous orders!") is "not in Flexship yet"; the run reads on | 7 searched, #27805 first
@@ -205,7 +205,7 @@ PASS | Flexship not connected (no env vars) @ 390 | not connected: no unexpected
 PASS | marketplace sync | the 30-min job reads TikTok and Shopee (backfill, then incremental) | 1 run(s); {}
 PASS | marketplace sync | paid orders tracked, unpaid skipped, names "TikTok …" / "Shopee …"
 PASS | marketplace sync | TikTok order found in Flexship by its marketplace ID; missed ship-by case | in_flexship
-PASS | marketplace sync | Shopee order refused by Flexship for SKU GX-NOPE | refused: Flexship refused the order: Product not found: GX-NOPE · Shopee SKUs: GX-NOPE ×1 · SKU not in Flexship — place by hand or fix the SKU · Stuck at: Shopee → Flexship since 27 Dec, 11:16am (stuck 23 h) · Chase: Flexship
+PASS | marketplace sync | Shopee order refused by Flexship for SKU GX-NOPE | refused: Flexship refused the order: Product not found: GX-NOPE · Shopee SKUs: GX-NOPE ×1 · SKU not in Flexship — place by hand or fix the SKU · Stuck at: Shopee → Flexship since 27 Dec, 12:24pm (stuck 23 h) · Chase: Flexship
 PASS | marketplace sync | TikTok order delivered by TikTok's own tracking; Shopee order in transit | delivered; in_transit
 PASS | marketplace sync | no buyer phone or address stored; no tokens in the run log
 PASS | marketplace sync | API: channel filter, search by marketplace ID, boxes and Needs action cover every channel | needs action 6
@@ -260,6 +260,6 @@ PASS | marketplace 390 | /admin/tiktok/576461413000007001: "Tracker: <status> ·
 PASS | marketplace 390 | /admin/shopee/251226TRK0001: "Tracker: <status> · open in Orders"
 PASS | marketplace 390 | platform pages: no console errors
 PASS | marketplace 390 | platform pages: no unexpected 4xx/5xx
-PASS | marketplace read-only | TikTok: only allow-listed read calls | POST /order/202309/orders/search ×2, GET /fulfillment/202309/orders/{id}/tracking ×1, GET /order/202309/orders ×2
-PASS | marketplace read-only | Shopee: only allow-listed read calls | /api/v2/order/get_order_list ×2, /api/v2/order/get_order_detail ×3, /api/v2/logistics/get_tracking_number ×1, /api/v2/logistics/get_tracking_info ×1
+PASS | marketplace read-only | TikTok: only allow-listed read calls | POST /order/202309/orders/search ×2, GET /order/202309/orders ×3
+PASS | marketplace read-only | Shopee: only allow-listed read calls | /api/v2/order/get_order_list ×2, /api/v2/order/get_order_detail ×4, /api/v2/logistics/get_tracking_number ×2, /api/v2/logistics/get_tracking_info ×1
 PASS | marketplace read-only | Flexship: GET only after sign-in | 7 requests

@@ -14,12 +14,12 @@ import { flexshipConcurrency, flexshipConfigured, redactSecrets, shopifyNumericI
 import { errorLogVerdict, fmtSkus, type FlexshipOrderRow, type Scan } from '@/lib/flexship/parse'
 import { notifyCaseInApp } from '@/lib/notify'
 import { BACKFILL_DAYS, SHOPIFY_CURSOR_KEY, SHOPIFY_SKUS_PREFIX, decideShopifyOrder, fetchShopifyPage, fetchShopifySkus, shopifyConfigured, type FetchShipTo, type FetchShopifyPage, type FetchShopifySkus } from './shopify'
-import { caseStuckAt, caseSummary, computeStage, courierFor, dueForStage, expectedCases, flexshipRank, marketplaceOrder, regionForState, sentByHand } from './stages'
+import { caseStuckAt, caseSummary, computeStage, courierFor, dueForStage, expectedCases, flexshipRank, marketplaceOrder, quietBackfill, regionForState, sentByHand } from './stages'
 import { loadTargets } from './targets'
 import { addHoursSkippingSundays, dispatchHoursBetween, fmtDayTime } from './time'
 import { runFlexshipChase, type ChaseSummary, type SendWa } from './chase'
-import { COURIER_READ_MARKER, NO_FACTS, loadOrderFacts } from './facts'
-import { MARKET_BACKFILL_DAYS, MARKET_WINDOW_S, defaultShopeeReader, defaultTikTokReader, fmtMarketSkus, marketCursorKey, marketOrderName, marketSkusPrefix, platformScans, type MarketChannel, type MarketOrder, type MarketReader } from './marketplace'
+import { COURIER_READ_MARKER, NO_FACTS, PLATFORM_READ_MARKER, loadOrderFacts } from './facts'
+import { MARKET_BACKFILL_DAYS, MARKET_WINDOW_S, backfillingChannels, defaultShopeeReader, defaultTikTokReader, fmtMarketSkus, marketCursorKey, marketOrderName, marketSkusPrefix, parseCheckpoint, platformScans, statusScans, type MarketChannel, type MarketCheckpoint, type MarketOrder, type MarketReader } from './marketplace'
 
 export { COURIER_READ_MARKER }
 import { CASE_TYPE_LABELS, INSTANT_ALERT_TYPES, OPEN_CASE_STATUSES, STAGE_LABELS, TRACKER_CASE_TYPES } from './types'
@@ -55,6 +55,10 @@ export interface MarketSummary {
   read: boolean; pages: number; tracked: number; ended: number; skipped: Record<string, number>
   /** Platform tracking pages read (picked up / in transit / delivered). */
   trackingReads: number
+  /** Open orders whose current platform status was re-read. */
+  statusReads?: number
+  /** Platform tracking reads that failed (the others were still read). */
+  trackingFailed?: number
   /** Still backfilling the first 30 days. */
   backfill?: boolean
   /** The channel's slice of the run ran out: a clean stop, the next run continues. */
@@ -85,7 +89,9 @@ export interface SyncSummary {
     /** The saved session was reused (no sign-in at the start); fresh sign-ins this run. */
     sessionReused?: boolean; signIns?: number
   }
-  recompute: { orders: number; stageChanges: number; casesOpened: number; casesAutoResolved: number; alerts: number; casesHeld?: boolean; error?: string }
+  recompute: { orders: number; stageChanges: number; casesOpened: number; casesAutoResolved: number; alerts: number; casesHeld?: boolean; error?: string
+    /** TikTok / Shopee orders that would have opened a case but their channel is still backfilling. */
+    quietBackfill?: number }
   /** Flexship stopped pulling Shopify orders (one shop-wide case). */
   link?: { down: boolean; missing: number; lastImportAt: string | null; caseOpened?: boolean; alerted?: boolean; recovered?: boolean; refusedNotLink?: boolean }
   /** The Flexship chase (sync runs only). */
@@ -173,25 +179,14 @@ async function shopifyPass(db: Db, fetchPage: FetchShopifyPage, now: Date, deadl
 
 // ── 1b. TikTok Shop / Shopee ────────────────────────────────────────────────────────────────
 
-/**
- * Read checkpoint (hr_secrets, service role only). First run: backfill orders CREATED in the last
- * 30 days, one ≤15-day window at a time; then incremental by UPDATE time. `cursor` is the page
- * token inside the current window, so a stopped run resumes on the same page.
- */
-interface MarketCheckpoint { phase: 'backfill' | 'update'; from: number; end?: number; cursor: string | null }
-
-function parseCheckpoint(raw: string | null | undefined): MarketCheckpoint | null {
-  try {
-    const j = JSON.parse(raw ?? '') as MarketCheckpoint
-    if ((j.phase === 'backfill' || j.phase === 'update') && Number.isFinite(j.from)) return { phase: j.phase, from: j.from, end: j.end, cursor: j.cursor ?? null }
-  } catch { /* fresh start */ }
-  return null
-}
-
-/** Platform statuses after which the order no longer needs a tracking read. */
-const MARKET_TRACK_STAGES = ['in_flexship', 'label', 'picked_up', 'in_transit', 'out_for_delivery']
-/** Most open orders whose platform tracking one run re-reads (stalest first). */
+/** Open stages whose platform status (and tracking) the run re-reads. */
+const MARKET_TRACK_STAGES = ['placed_paid', 'refused', 'in_flexship', 'label', 'picked_up', 'in_transit', 'out_for_delivery']
+/** Most open orders whose platform status one run re-reads (stalest first; 50 per call). */
+const MARKET_STATUS_MAX = 200
+/** Most platform tracking pages one run reads per channel. */
 const MARKET_TRACK_MAX = 40
+/** Share of a channel's slice for open orders before reading more order pages (backfill or new). */
+const MARKET_OPEN_SHARE = 0.6
 
 /** Insert/update one platform order; cancel; platform tracking number. */
 async function saveMarketOrder(db: Db, o: MarketOrder, known: OrderRow | undefined, now: Date, s: MarketSummary): Promise<OrderRow | null> {
@@ -247,8 +242,27 @@ async function saveMarketOrder(db: Db, o: MarketOrder, known: OrderRow | undefin
     await insertEvents(db, [{ order_tracking_id: saved.id, at: patch.label_at!, source: o.channel, kind: 'label', raw_label: `${o.channel === 'tiktok' ? 'TikTok' : 'Shopee'} tracking ${patch.tracking_no}` }])
     Object.assign(saved, patch)
   }
+  await applyPlatformStatus(db, saved, o, now)
   s.tracked++
   return saved
+}
+
+/** The platform's order status → picked up / delivered, with no tracking read (see statusScans). */
+async function applyPlatformStatus(db: Db, row: OrderRow, o: MarketOrder, now: Date): Promise<boolean> {
+  const scans = statusScans(o, row)
+  if (!scans.length) return false
+  const sc = applyScans(row, scans)
+  await db.from('order_tracking').update({ ...sc.patch, updated_at: now.toISOString() }).eq('id', row.id)
+  await insertEvents(db, sc.events.map((e) => ({ order_tracking_id: row.id, at: e.at, source: o.channel, kind: e.kind, place: e.place, raw_label: e.raw_label })))
+  Object.assign(row, sc.patch)
+  return true
+}
+
+/** Remember that the platform was read for this order (once; see PLATFORM_READ_MARKER). */
+async function markPlatformRead(db: Db, row: OrderRow, c: MarketChannel, now: Date) {
+  const { data: seen } = await db.from('order_tracking_events').select('id').eq('order_tracking_id', row.id)
+    .eq('source', c).eq('kind', 'label').eq('raw_label', PLATFORM_READ_MARKER).limit(1)
+  if (!seen?.length) await insertEvents(db, [{ order_tracking_id: row.id, at: now.toISOString(), source: c, kind: 'label', raw_label: PLATFORM_READ_MARKER }])
 }
 
 /** The platform's tracking → picked up / in transit / out for delivery / delivered. */
@@ -259,76 +273,105 @@ async function applyPlatformTracking(db: Db, reader: MarketReader, row: OrderRow
   const sc = applyScans(row, scans)
   await db.from('order_tracking').update({ ...sc.patch, updated_at: now.toISOString() }).eq('id', row.id)
   await insertEvents(db, sc.events.map((e) => ({ order_tracking_id: row.id, at: e.at, source: o.channel, kind: e.kind, place: e.place, raw_label: e.raw_label })))
-  // Read, nothing yet: remember it (the not-picked-up rules wait for a first tracking read).
-  if (!scans.length && !row.last_scan_at && !row.picked_up_at) {
-    const { data: seen } = await db.from('order_tracking_events').select('id').eq('order_tracking_id', row.id).eq('source', 'courier').limit(1)
-    if (!seen?.length) await insertEvents(db, [{ order_tracking_id: row.id, at: now.toISOString(), source: 'courier', kind: 'label', raw_label: COURIER_READ_MARKER }])
-  }
+  Object.assign(row, sc.patch)
+  // Read: the courier cases may now open for it (they wait for a first platform read).
+  await markPlatformRead(db, row, o.channel, now)
 }
 
 /**
- * One marketplace channel: new/updated paid orders (backfill once, then by update time), then
- * platform tracking for open orders. Stops cleanly at `deadline` (summary.outOfTime); the
- * checkpoint is saved after every page, so the next run continues where this one stopped.
+ * One marketplace channel, in this order (the open orders come first, so a long backfill never
+ * leaves them unread: 28 Dec 2026 the backfill took the whole slice, 0 tracking reads):
+ *   1. open orders: current status (50 per call) → stage; platform tracking for those with a
+ *      tracking number (at most MARKET_TRACK_MAX), until MARKET_OPEN_SHARE of the slice;
+ *   2. new/updated paid orders (backfill once, then by update time), status → stage;
+ *   3. open orders not read yet this run (e.g. just found), until the deadline.
+ * Stops cleanly at `deadline` (summary.outOfTime); the checkpoint is saved after every page, so
+ * the next run continues where this one stopped.
  */
 async function marketplacePass(db: Db, reader: MarketReader, now: Date, deadline: number, s: MarketSummary) {
   const c: MarketChannel = reader.channel
   const key = marketCursorKey(c)
   const nowS = Math.floor(now.getTime() / 1000)
   const { data: cpRow } = await db.from('hr_secrets').select('value').eq('key', key).maybeSingle()
-  let cp = parseCheckpoint((cpRow as { value?: string } | null)?.value)
+  let cp: MarketCheckpoint = parseCheckpoint((cpRow as { value?: string } | null)?.value)
     ?? { phase: 'backfill', from: nowS - MARKET_BACKFILL_DAYS * 86400, end: nowS, cursor: null }
   const save = async () => {
     await db.from('hr_secrets').upsert({ key, value: JSON.stringify(cp), updated_at: now.toISOString() }, { onConflict: 'key' })
   }
-  const seenShipped = new Map<string, { row: OrderRow; o: MarketOrder }>()
+  s.statusReads ??= 0
+  const readThisRun = new Set<string>()
+  let trackFails = 0
 
-  // (a) Orders.
-  for (let page = 0; page < 60; page++) {
-    if (Date.now() > deadline) { s.outOfTime = true; break }
-    const field = cp.phase === 'backfill' ? 'create' : 'update'
-    const limit = cp.phase === 'backfill' ? (cp.end ?? nowS) : nowS
-    if (cp.from >= limit) {
-      if (cp.phase === 'backfill') { cp = { phase: 'update', from: cp.end ?? nowS, cursor: null }; await save(); continue }
-      break
-    }
-    const to = Math.min(cp.from + MARKET_WINDOW_S, limit)
-    const res = await reader.list(field, cp.from, to, cp.cursor)
-    s.pages++
-    const ids = res.orders.map((o) => o.id)
-    const { data: existing } = ids.length
-      ? await db.from('order_tracking').select('*').eq('channel', c).in('marketplace_order_id', ids)
-      : { data: [] }
-    const known = new Map(((existing ?? []) as OrderRow[]).map((r) => [r.marketplace_order_id!, r]))
-    for (const o of res.orders) {
-      const row = await saveMarketOrder(db, o, known.get(o.id), now, s)
-      if (row && (o.shipped || o.delivered)) seenShipped.set(o.id, { row, o })
-    }
-    if (res.next) cp = { ...cp, cursor: res.next }
-    else cp = { ...cp, from: to, cursor: null }
-    await save()
-  }
-  s.backfill = cp.phase === 'backfill'
-
-  // (b) Platform tracking: orders the platform just said shipped/delivered, then open orders, stalest first.
-  try {
-    for (const { row, o } of seenShipped.values()) {
-      if (Date.now() > deadline) { s.outOfTime = true; return }
-      await applyPlatformTracking(db, reader, row, o, now, s)
-    }
+  /** Open orders' status (and tracking). Returns false when it stopped at `until` with work left. */
+  const readOpen = async (until: number): Promise<boolean> => {
     const { data: open } = await db.from('order_tracking').select('*').eq('channel', c).eq('shopify_cancelled', false)
-      .in('stage', MARKET_TRACK_STAGES).order('updated_at', { ascending: true }).limit(MARKET_TRACK_MAX)
-    const rows = ((open ?? []) as OrderRow[]).filter((r) => r.marketplace_order_id && !seenShipped.has(r.marketplace_order_id))
-    if (!rows.length || Date.now() > deadline) { if (rows.length) s.outOfTime = true; return }
+      .in('stage', MARKET_TRACK_STAGES).order('updated_at', { ascending: true }).limit(MARKET_STATUS_MAX)
+    const rows = ((open ?? []) as OrderRow[]).filter((r) => r.marketplace_order_id && !readThisRun.has(r.marketplace_order_id))
+    if (!rows.length) return true
+    if (Date.now() > until) return false
     const current = new Map((await reader.get(rows.map((r) => r.marketplace_order_id!))).map((o) => [o.id, o]))
+    s.statusReads! += current.size
     for (const row of rows) {
-      if (Date.now() > deadline) { s.outOfTime = true; return }
+      if (Date.now() > until) return false
+      readThisRun.add(row.marketplace_order_id!)
       const o = current.get(row.marketplace_order_id!)
       if (!o) continue
       if (o.cancelled) { await saveMarketOrder(db, o, row, now, s); continue }
       const fresh = o.trackingNo && !row.tracking_no ? (await saveMarketOrder(db, o, row, now, s)) ?? row : row
-      await applyPlatformTracking(db, reader, fresh, o, now, s)
+      if (fresh === row) await applyPlatformStatus(db, fresh, o, now)
+      if (fresh.delivered_at) continue
+      if (!fresh.tracking_no && !o.trackingNo) {
+        // No tracking number yet: the status read is the platform read (still to ship).
+        await markPlatformRead(db, fresh, c, now)
+        await db.from('order_tracking').update({ updated_at: now.toISOString() }).eq('id', fresh.id)
+        continue
+      }
+      if (s.trackingReads >= MARKET_TRACK_MAX || trackFails >= 3) {
+        await db.from('order_tracking').update({ updated_at: now.toISOString() }).eq('id', fresh.id)
+        continue
+      }
+      try {
+        await applyPlatformTracking(db, reader, fresh, o, now, s)
+      } catch (e) {
+        // One bad tracking page never stops the others (three in a row: the rest wait a run).
+        trackFails++
+        s.trackingFailed = (s.trackingFailed ?? 0) + 1
+        console.error(`[order-tracker] ${c} tracking ${row.order_name} failed:`, redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 200))
+      }
     }
+    return true
+  }
+
+  try {
+    // 1. Open orders first (their own share of the slice).
+    const started = Date.now()
+    await readOpen(started + (deadline - started) * MARKET_OPEN_SHARE)
+
+    // 2. Orders.
+    for (let page = 0; page < 60; page++) {
+      if (Date.now() > deadline) { s.outOfTime = true; break }
+      const field = cp.phase === 'backfill' ? 'create' : 'update'
+      const limit = cp.phase === 'backfill' ? (cp.end ?? nowS) : nowS
+      if (cp.from >= limit) {
+        if (cp.phase === 'backfill') { cp = { phase: 'update', from: cp.end ?? nowS, cursor: null }; await save(); continue }
+        break
+      }
+      const to = Math.min(cp.from + MARKET_WINDOW_S, limit)
+      const res = await reader.list(field, cp.from, to, cp.cursor)
+      s.pages++
+      const ids = res.orders.map((o) => o.id)
+      const { data: existing } = ids.length
+        ? await db.from('order_tracking').select('*').eq('channel', c).in('marketplace_order_id', ids)
+        : { data: [] }
+      const known = new Map(((existing ?? []) as OrderRow[]).map((r) => [r.marketplace_order_id!, r]))
+      for (const o of res.orders) await saveMarketOrder(db, o, known.get(o.id), now, s)
+      if (res.next) cp = { ...cp, cursor: res.next }
+      else cp = { ...cp, from: to, cursor: null }
+      await save()
+    }
+
+    // 3. Open orders not read yet this run (just found, or left from step 1).
+    if (!s.outOfTime && !(await readOpen(deadline))) s.outOfTime = true
   } finally {
     s.backfill = cp.phase === 'backfill'
   }
@@ -718,6 +761,8 @@ export async function recomputeOrders(db: Db, now: Date, t: Targets, s: SyncSumm
   }
 
   const facts = await loadOrderFacts(db, ids)
+  // TikTok / Shopee channels still backfilling: stages only, no case opens (quiet backfill).
+  const backfilling = await backfillingChannels(db)
   const summaryUpdates: { id: string; summary: string }[] = []
 
   for (const raw of orders) {
@@ -747,8 +792,10 @@ export async function recomputeOrders(db: Db, now: Date, t: Targets, s: SyncSumm
 
     const f = facts.get(o.id) ?? NO_FACTS
     const courierRead = f.courierMarker || !!(o.last_scan_at || o.picked_up_at || o.delivered_at)
+    // TikTok / Shopee: the platform read (status or tracking), or it says shipped/delivered.
+    const platformRead = f.platformMarker || f.platformShipped || !!(o.last_scan_at || o.picked_up_at || o.delivered_at)
     // Every case says where the parcel is stuck, since when, and who to chase.
-    const expected = expectedCases({ ...o, courier_read: courierRead, skus: f.skus, shopify_skus: f.shopifySkus }, now, t)
+    const expected = expectedCases({ ...o, courier_read: courierRead, platform_read: platformRead, skus: f.skus, shopify_skus: f.shopifySkus }, now, t)
       .map((e) => ({ ...e, summary: caseSummary(e.summary, caseStuckAt(e.type, o, { importedAt: f.importedAt }), now) }))
     const open = casesByOrder.get(o.id) ?? []
     for (const c of open) {
@@ -756,7 +803,10 @@ export async function recomputeOrders(db: Db, now: Date, t: Targets, s: SyncSumm
       if (e && c.source === 'tracker' && c.summary !== e.summary) summaryUpdates.push({ id: c.id, summary: e.summary })
     }
     const hold = !!opts.holdCases && !o.shopify_cancelled
-    for (const e of hold ? [] : expected) {
+    // Quiet backfill: no new case (so no alert, email or chase); open ones still auto-resolve.
+    const quiet = quietBackfill(o, backfilling)
+    if (quiet && !hold && expected.some((e) => !open.some((c) => c.type === e.type))) s.quietBackfill = (s.quietBackfill ?? 0) + 1
+    for (const e of hold || quiet ? [] : expected) {
       if (open.some((c) => c.type === e.type)) continue
       const resolvedByPerson = (personResolved.get(o.id) ?? []).filter((c) => c.type === e.type)
       const suppressed = resolvedByPerson.some((c) =>
@@ -1029,7 +1079,7 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
         s.error = redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 300)
         console.error(`[order-tracker] ${c} read failed:`, s.error)
       }
-      console.info(`[order-tracker] ${c}: ${s.pages} pages, ${s.tracked} orders, ${s.ended} cancelled, ${s.trackingReads} tracking reads${s.backfill ? ' (backfilling)' : ''}${s.outOfTime ? ' (out of time, continues next run)' : ''}`)
+      console.info(`[order-tracker] ${c}: ${s.pages} pages, ${s.tracked} orders, ${s.ended} cancelled, ${s.statusReads ?? 0} status reads, ${s.trackingReads} tracking reads${s.backfill ? ' (backfilling)' : ''}${s.outOfTime ? ' (out of time, continues next run)' : ''}`)
     }
 
     const makeReader = deps.flexship === undefined

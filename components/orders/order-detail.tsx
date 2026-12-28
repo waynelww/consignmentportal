@@ -87,6 +87,8 @@ const KIND_LABELS: Record<string, string> = {
 }
 /** Same text as lib/orders/facts.ts COURIER_READ_MARKER (kept here: a client file). */
 const COURIER_READ_MARKER = 'Courier page read (no scans yet)'
+/** Same text as lib/orders/facts.ts PLATFORM_READ_MARKER. */
+const PLATFORM_READ_MARKER = 'Platform status read'
 const SOURCE_LABELS: Record<string, string> = { shopify: 'Shopify', flexship: 'Flexship', courier: 'J&T', tiktok: 'TikTok', shopee: 'Shopee' }
 
 /** TikTok / Shopee buyers are only ever contacted in the platform chat (handbook). */
@@ -450,7 +452,10 @@ export function OrderDetail({ orderName }: { orderName: string }) {
                   <li key={i} className="flex gap-3 text-sm">
                     <span className="text-gray-400 whitespace-nowrap w-28 shrink-0">{fmtDayTime(e.at)}</span>
                     <span className="min-w-0 break-words">
-                      {e.source === 'courier' && e.raw_label === COURIER_READ_MARKER ? (
+                      {(e.source === 'tiktok' || e.source === 'shopee') && e.raw_label === PLATFORM_READ_MARKER ? (
+                        // Not a scan: the tracker read the order's status / tracking on the platform.
+                        <span className="text-gray-500" data-testid="platform-read-marker">{e.source === 'tiktok' ? 'TikTok' : 'Shopee'} status read (first time)</span>
+                      ) : e.source === 'courier' && e.raw_label === COURIER_READ_MARKER ? (
                         // Not a scan: the courier page was read and had none yet.
                         <span className="text-gray-500" data-testid="courier-read-marker">{e.raw_label} · {market ? (s.courier ?? 'Courier') : s.courier === 'GDEX' ? 'GDEX' : 'J&T'}</span>
                       ) : (<>

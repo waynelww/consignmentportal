@@ -1370,6 +1370,42 @@ and Shopee orders. Migration `20261228_order_tracker_marketplace.sql` (apply bef
   order is tracked (`GET /api/admin/orders/tracked`, admin + ops only).
 - **Reports.** The daily digest has "By channel: Web n · TikTok n · Shopee n" (open cases); the
   Monday report has orders paid and open cases per channel.
+- **Fix after the first live run (28 Dec 2026, no migration).** The 11:37 run backfilled oldest
+  first and tracked 144 TikTok orders (28 Nov–1 Dec) + 46 Shopee, all at "label", with 0
+  tracking reads (out of time). Recompute then opened 30 missed ship-by + 30 late delivery cases
+  on month-old, almost surely delivered orders: 66 in-app alerts, team emails, a 30-order chase
+  draft. The rules now:
+  1. **The platform's own order status sets the stage, with no tracking read.** TikTok
+     `IN_TRANSIT` and Shopee `SHIPPED` / `TO_CONFIRM_RECEIVE` → picked up (in transit);
+     TikTok `DELIVERED` / `COMPLETED` and Shopee `COMPLETED` → delivered, at the order's update
+     time (`statusScans` in `lib/orders/marketplace.ts`; events source `tiktok` / `shopee`,
+     labels "TikTok: shipped/delivered"). Delivered orders then follow the web rule: straight to
+     Done when older than the check-in window (or when check-ins are off).
+  2. **No missed_ship_by, not_picked_up, stuck or late_delivery on a TikTok / Shopee order** until
+     the platform has been read for it (the event "Platform status read", written once, source
+     the channel, kind `label`, shown on the timeline as "TikTok/Shopee status read (first
+     time)") or the platform says shipped / delivered. A J&T page read alone does **not** count
+     for these orders (`platformRead` in `lib/orders/stages.ts`; web keeps `courierRead`). The
+     marker is written after a platform tracking read, or after a status read when the order has
+     no tracking number yet.
+  3. **Quiet backfill.** While a channel's checkpoint is in phase `backfill`, its orders get stages
+     and due times but no new case, so no alert, email or chase (`quietBackfill`;
+     `summary.recompute.quietBackfill` counts the orders held back). Open cases still
+     auto-resolve. Problems start on the first run after the backfill ends, and only for orders
+     still open by then.
+  4. **Run budget: open orders first.** Each channel's slice: (1) open orders (stages Placed &
+     paid … Out for delivery, stalest first, up to 200): current status in batches of 50
+     (`orders?ids=` / `get_order_detail`), then platform tracking for those with a tracking number
+     (≤ 40 a run; one failed page never stops the others, three in a row stop the rest for this
+     run), until 60% of the slice; (2) order pages (backfill or new/updated); (3) any open order
+     not read yet this run, until the deadline. `summary.tiktok|shopee.statusReads` and
+     `trackingReads` show it in every run row.
+  5. **Existing false cases close on their own** on the next run (the usual auto_resolved path):
+     their facts no longer qualify (delivered/done by status, or no platform read yet).
+  6. **Chase.** Never includes a TikTok / Shopee order the platform says shipped or delivered
+     (its own events, or picked up / delivered on the row), nor any order of a channel still
+     backfilling (`marketChaseBlocked`).
+  No new calls (same allow-listed reads), no migration, RLS / grants unchanged.
 
 ## Customer service (email)
 

@@ -31,7 +31,8 @@ import { sendText, waConfigured } from '@/lib/wa/client'
 import { loadOrderFacts, NO_FACTS } from './facts'
 import { chaseMessage, FLEXSHIP_ASKS, followUpMessage, needsShipTo, skuLine, waMeLink, type ChaseItem, type ShipTo } from './flexship-message'
 import { fetchShopifyShipTo, shopifyConfigured, type FetchShipTo } from './shopify'
-import { caseStuckAt, fmtStuck, orderStuckAt, sentByHand } from './stages'
+import { caseStuckAt, fmtStuck, marketChaseBlocked, orderStuckAt, sentByHand } from './stages'
+import { backfillingChannels } from './marketplace'
 import { DEFAULT_CHASE, loadChaseSettings, type ChaseSettings } from './targets'
 import { fmtDayTime, mytDayStart, mytDow } from './time'
 import { OPEN_CASE_STATUSES, type CaseRow, type OrderRow, type StuckAt } from './types'
@@ -277,6 +278,7 @@ export async function loadChaseData(db: Db): Promise<ChaseData> {
     for (const o of (data ?? []) as OrderRow[]) orders.set(o.id, o)
   }
   const facts = await loadOrderFacts(db, ids)
+  const backfilling = await backfillingChannels(db)
   const out: ChaseData = { items: [], cases: [], history: new Map() }
   const best = new Map<string, ChaseItem>()
   for (const c of cases.sort((a, b) => a.opened_at.localeCompare(b.opened_at))) {
@@ -284,6 +286,8 @@ export async function loadChaseData(db: Db): Promise<ChaseData> {
     if (!o || o.is_test || o.shopify_cancelled || sentByHand(o)) continue
     const f = facts.get(o.id) ?? NO_FACTS
     if (!chaseable(c.type, o, f.deliveryOrderId)) continue
+    // TikTok / Shopee: never when the platform says shipped/delivered, nor while backfilling.
+    if (marketChaseBlocked(o, f.platformShipped, backfilling)) continue
     const st = flexshipStuck(c, o, f.importedAt)
     if (!st) continue
     const item: ChaseItem = {
