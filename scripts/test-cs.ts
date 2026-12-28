@@ -21,13 +21,14 @@ import { fmtAddress, missingParts, myState } from '../lib/cs/address'
 import { csSettingsFromRows, BANK_PLACEHOLDER } from '../lib/cs/settings'
 import { topicStats } from '../lib/cs/stats'
 import { addWorkingHours, nextBatches } from '../lib/cs/time'
-import { overdueReason, overdueEpisodeStart, promiseInFuture } from '../lib/cs/escalate'
+import { livePromise, overdueReason, overdueEpisodeStart, promiseInFuture } from '../lib/cs/escalate'
+import { draftPromise, parsePromiseSet, promiseAfterReply, promiseFact, promiseSetBody, statedPromise, textStatesInstant } from '../lib/cs/promise'
 import { GmailError, GmailRateLimited, httpGmail, isGmailRateLimit, signState, verifyState, type GmailApi } from '../lib/cs/gmail'
 import { sendFailureKind, sendReply } from '../lib/cs/core'
 import { CS_MAILBOX, SIGN_OFF, type CsConversation, type CsMessage } from '../lib/cs/types'
 import { mytDow } from '../lib/orders/time'
 import { cleanSignedName, ensureGreeting, firstNameOf, greetingLine, namesToAvoid, pickGreetingName, signOffName, stockClaims, stripReplyWait } from '../lib/cs/greeting'
-import { sentFromDraft } from '../lib/cs/poll'
+import { sentDraftOf, sentFromDraft } from '../lib/cs/poll'
 import { ADDRESS_FIELDS, changeFlexshipAddress, changedFields, flexshipEditOrderId, matchZone, parseEditForm, type FlexshipEditClient } from '../lib/flexship/edit'
 
 let passed = 0
@@ -690,25 +691,99 @@ test('time: next batches skip Sunday; firm time is in working hours', () => {
   const f = addWorkingHours(sat5pm, 4) // 2h Sat, skip Sunday, 2h Monday → 11am Mon
   assert.equal(f.toISOString(), '2026-12-28T03:00:00.000Z')
 })
-test('escalate: overdue when the promised update time has passed', () => {
-  const r = overdueReason({ status: 'needs_person', promised_update_at: '2026-12-22T01:00:00Z', last_customer_at: '2026-12-22T00:00:00Z', last_reply_at: null }, NOW, { firstReplyHours: 4 })
-  assert.ok(r)
-  assert.equal(overdueReason({ status: 'done', promised_update_at: '2026-12-22T01:00:00Z', last_customer_at: null, last_reply_at: null }, NOW, { firstReplyHours: 4 }), null)
+// A promise counts only with the time a sent reply set it (promise_set): SET = 21 Dec 5pm MYT.
+const SET = '2026-12-21T09:00:00Z'
+test('escalate: overdue when a promise set by a sent reply has passed', () => {
+  const r = overdueReason({ status: 'needs_person', promised_update_at: '2026-12-22T01:00:00Z', last_customer_at: '2026-12-21T08:00:00Z', last_reply_at: SET }, NOW, { firstReplyHours: 4 }, SET)
+  assert.match(r!, /Promised an update/)
+  assert.equal(overdueReason({ status: 'done', promised_update_at: '2026-12-22T01:00:00Z', last_customer_at: null, last_reply_at: SET }, NOW, { firstReplyHours: 4 }, SET), null)
 })
-test('escalate: a promised update time in the future → not overdue, even past the first-reply window', () => {
-  const c = { status: 'needs_person' as const, promised_update_at: '2026-12-22T05:00:00Z', last_customer_at: '2026-12-21T01:00:00Z', last_reply_at: null }
-  assert.equal(promiseInFuture(c, NOW), true)
-  assert.equal(overdueReason(c, NOW, { firstReplyHours: 4 }), null)
+test('escalate: a live promise in the future → not overdue, even past the first-reply window', () => {
+  const c = { status: 'needs_person' as const, promised_update_at: '2026-12-22T05:00:00Z', last_customer_at: '2026-12-21T01:00:00Z', last_reply_at: SET }
+  assert.equal(promiseInFuture(c, NOW, SET), true)
+  assert.equal(overdueReason(c, NOW, { firstReplyHours: 4 }, SET), null)
   // Once the promise has passed it is overdue again.
-  assert.match(overdueReason(c, new Date('2026-12-22T05:01:00Z'), { firstReplyHours: 4 })!, /Promised an update/)
+  assert.match(overdueReason(c, new Date('2026-12-22T05:01:00Z'), { firstReplyHours: 4 }, SET)!, /Promised an update/)
 })
-test('escalate: overdue episode starts at the latest of last customer message and a PAST promise, never a future one', () => {
-  const c = { promised_update_at: '2026-12-22T05:00:00Z', last_customer_at: '2026-12-22T01:00:00Z' }
-  assert.equal(overdueEpisodeStart(c, NOW), Date.parse('2026-12-22T01:00:00Z'))
-  assert.equal(overdueEpisodeStart(c, new Date('2026-12-22T06:00:00Z')), Date.parse('2026-12-22T05:00:00Z'))
-  assert.equal(overdueEpisodeStart({ promised_update_at: '2026-12-22T05:00:00Z', last_customer_at: null }, NOW), null)
+test('escalate: overdue episode starts at the latest of last customer message and a PAST live promise, never a future one', () => {
+  const c = { promised_update_at: '2026-12-22T05:00:00Z', last_customer_at: '2026-12-22T01:00:00Z', last_reply_at: SET }
+  assert.equal(overdueEpisodeStart(c, NOW, SET), Date.parse('2026-12-22T01:00:00Z'))
+  assert.equal(overdueEpisodeStart(c, new Date('2026-12-22T06:00:00Z'), SET), Date.parse('2026-12-22T05:00:00Z'))
+  assert.equal(overdueEpisodeStart({ promised_update_at: '2026-12-22T05:00:00Z', last_customer_at: null, last_reply_at: SET }, NOW, SET), null)
   // Different timestamp formats compare as times, not strings.
-  assert.equal(overdueEpisodeStart({ promised_update_at: '2026-12-22T01:30:00+00:00', last_customer_at: '2026-12-22T01:00:00.000Z' }, NOW), Date.parse('2026-12-22T01:30:00Z'))
+  assert.equal(overdueEpisodeStart({ promised_update_at: '2026-12-22T01:30:00+00:00', last_customer_at: '2026-12-22T01:00:00.000Z', last_reply_at: SET }, NOW, SET), Date.parse('2026-12-22T01:30:00Z'))
+  // A draft-time promise (no promise_set) never starts an episode.
+  assert.equal(overdueEpisodeStart({ promised_update_at: '2026-12-22T01:30:00Z', last_customer_at: '2026-12-22T01:00:00Z', last_reply_at: null }, NOW, null), Date.parse('2026-12-22T01:00:00Z'))
+})
+
+// ---------- promises (#28148 fix, 28 Dec 2026) ----------
+// #28148 timeline, 24 Dec 2026 MYT: draft v1 08:16 (13:00 time on the draft only), hand reply 09:55.
+const T = (hhmm: string, day = '24') => new Date(`2026-12-${day}T${hhmm}:00+08:00`)
+test('promise rule 1: a draft keeps its time as a fact; it counts only if the SENT text names it', () => {
+  const facts = promiseFact(T('13:00').toISOString())
+  assert.equal(draftPromise(facts)!.toISOString(), T('13:00').toISOString())
+  assert.equal(draftPromise([]), null)
+  // Holding reply that names the time → the draft's time becomes the promise.
+  const holding = 'Hi Ms Loh,\n\nThanks for waiting. We\u2019re checking this and will update you by Thu 24 Dec, 1pm.\n\n— Xocks Team'
+  assert.deepEqual(promiseAfterReply(holding, T('08:30'), T('13:00')), { at: T('13:00'), how: 'draft' })
+  // Since PR 138 a reply draft never tells the customer the time: nothing is promised.
+  const v1 = 'Hi Ms Loh,\n\nNo problem, we can change your order #28148 to black.\n\n— Xocks Team'
+  assert.deepEqual(promiseAfterReply(v1, T('08:30'), T('13:00')), { at: null, how: 'none' })
+  // A person edited the time out in Gmail before sending → not a promise.
+  assert.equal(promiseAfterReply(holding.replace('by Thu 24 Dec, 1pm', 'soon'), T('08:30'), T('13:00')).at, null)
+  // Other day, same clock time → not the same promise.
+  assert.equal(textStatesInstant('We will update you by Fri 25 Dec, 1pm.', T('13:00'), T('08:30')), false)
+  assert.equal(textStatesInstant('We will update you by 1pm today.', T('13:00'), T('08:30')), true)
+  assert.equal(textStatesInstant('We will update you by 1pm.', T('13:00'), T('08:30')), true, 'no day named = the send day')
+  assert.equal(textStatesInstant('Kami akan maklumkan sebelum Khamis 24 Dis, 1 petang.', T('13:00'), T('08:30')), true)
+  assert.equal(textStatesInstant('我们会在12月24日下午1点前回复您。', T('13:00'), T('08:30')), true)
+})
+test('promise rule 2: any reply clears the promise unless it states a new update time', () => {
+  // The 09:55 hand reply in #28148 gives no time → cleared.
+  assert.equal(promiseAfterReply('Hi Ms Loh, sure, we can change it to black. Please send it back to us.\n\nRegards', T('09:55'), null).at, null)
+  // A hand reply that promises a time → that time is the promise.
+  assert.equal(statedPromise("I'll get back to you by Thu 2pm with the tracking.", T('10:00', '22'))!.toISOString(), T('14:00').toISOString())
+  assert.equal(statedPromise('Kami akan maklumkan esok sebelum 3 petang.', T('10:00', '22'))!.toISOString(), T('15:00', '23').toISOString())
+  assert.equal(statedPromise('我们会在明天下午3点前回复您。', T('10:00', '22'))!.toISOString(), T('15:00', '23').toISOString())
+  // A time that isn't an update promise (no update word), or is in the past, is not a promise.
+  assert.equal(statedPromise('Your parcel went out with the 2pm batch.', T('15:00')), null)
+  assert.equal(statedPromise('We replied to you at 9am yesterday.', T('15:00')), null)
+  // Times in the quoted history (the customer's or our older message) don't count.
+  const quoted = 'Noted with thanks.\n\nOn Wed, 24 Dec 2026 at 08:16, Ms Loh <x@example.test> wrote:\n> We will update you by 1pm today.'
+  assert.equal(promiseAfterReply(quoted, T('09:55'), null).at, null)
+})
+test('promise rule 4: overdue only for a promise a sent reply set, with no reply after it', () => {
+  // #28148: promised_update_at 13:00 written by the draft (no promise_set), hand reply 09:55 → at 13:01 not overdue.
+  const loh = { status: 'replied' as const, promised_update_at: T('13:00').toISOString(), last_customer_at: T('08:10').toISOString(), last_reply_at: T('09:55').toISOString() }
+  assert.equal(overdueReason({ ...loh, status: 'needs_person' }, T('13:01'), { firstReplyHours: 4 }, null), null)
+  assert.equal(livePromise(loh, null), null)
+  // The same promise set by a reply at 08:30, but answered again at 09:55 → no longer live.
+  assert.equal(livePromise(loh, T('08:30').toISOString()), null)
+  // Set by the 09:55 reply itself, nothing after → live.
+  assert.equal(livePromise(loh, T('09:55').toISOString()), T('13:00').getTime())
+  // promise_set body round-trip.
+  assert.deepEqual(parsePromiseSet(promiseSetBody(T('13:00'), T('09:55'), 'stated in the reply typed in Gmail')), { promise: T('13:00').toISOString(), setAt: T('09:55').toISOString() })
+})
+test('promise rule 3: a new customer message after our reply restarts the first-reply clock; no old promise comes back', () => {
+  const c = { status: 'new' as const, promised_update_at: null, last_customer_at: T('12:25').toISOString(), last_reply_at: T('09:55').toISOString() }
+  assert.equal(overdueReason(c, T('13:01'), { firstReplyHours: 4 }, null), null)
+  assert.equal(overdueReason(c, T('16:24'), { firstReplyHours: 4 }, null), null)
+  assert.match(overdueReason(c, T('17:01'), { firstReplyHours: 4 }, null)!, /No reply within 4 working hours/)
+})
+test('promise: a SENT holding reply "by Thu 2pm" still alerts if nothing follows by Thu 2pm', () => {
+  const sentAt = T('10:00', '22') // Tue 22 Dec
+  const body = 'Hi Amy,\n\nSorry for the wait. We\u2019ll update you by Thu 2pm.\n\n— Xocks Team'
+  const r = promiseAfterReply(body, sentAt, T('14:00'))
+  assert.equal(r.how, 'draft')
+  const c = { status: 'needs_person' as const, promised_update_at: r.at!.toISOString(), last_customer_at: T('09:00', '22').toISOString(), last_reply_at: sentAt.toISOString() }
+  assert.equal(overdueReason(c, T('13:59'), { firstReplyHours: 4 }, sentAt.toISOString()), null)
+  assert.match(overdueReason(c, T('14:01'), { firstReplyHours: 4 }, sentAt.toISOString())!, /Promised an update by 24 Dec, 2pm/)
+})
+test('hand reply: sentDraftOf returns the newest approved draft the sent text came from', () => {
+  const a = { status: 'approved' as const, version: 1, body: 'Hi Amy,\n\nYour order #28123 is packed and goes out with the 2pm batch.\n\n— Xocks Team' }
+  const b = { ...a, version: 2 }
+  assert.equal(sentDraftOf(a.body, [a, b])!.version, 2)
+  assert.equal(sentDraftOf('Totally different text', [a]), null)
 })
 test('stats: ready for auto = ≥20 decided, ≥95% unchanged, 0 blocked in 7 days', () => {
   const row = (status: string, edited = false, ok = true, daysAgo = 1) => ({ topic: 'where_is_my_order', kind: 'reply', status, edited, checker_ok: ok, created_at: new Date(NOW.getTime() - daysAgo * 86400_000).toISOString() })

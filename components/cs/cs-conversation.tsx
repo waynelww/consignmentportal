@@ -8,7 +8,7 @@ import { toast } from 'sonner'
 import { ArrowLeft, Check, ExternalLink, Loader2, Mail, MessageCircle, Paperclip } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { fmtDayTime } from '@/lib/orders/time'
-import { STATUS_LABELS, type CsConversation, type CsDraft, type CsMessage } from '@/lib/cs/types'
+import { PROMISE_FACT, STATUS_LABELS, type CsConversation, type CsDraft, type CsMessage } from '@/lib/cs/types'
 import { Modal, StickyActionBar } from '@/components/shared/mobile'
 import { GdexCard } from '@/components/gdex/gdex-card'
 import { api, Badge, btnDark, btnLight, btnRed, input, LANG, topicLabel } from './shared'
@@ -237,7 +237,7 @@ export function CsConversationPage({ id }: { id: string }) {
             <section className="rounded-xl border bg-white p-3 space-y-2" data-testid="cs-facts">
               {draft.facts.length > 0 && (<>
                 <h2 className="font-semibold">Facts the reply used</h2>
-                <dl className="text-sm space-y-1">{draft.facts.map((f, i) => <div key={i} className="flex gap-2"><dt className="text-gray-500 shrink-0">{f.label}:</dt><dd className="break-words min-w-0">{f.value}</dd></div>)}</dl>
+                <dl className="text-sm space-y-1">{draft.facts.map((f, i) => <div key={i} className="flex gap-2"><dt className="text-gray-500 shrink-0">{f.label}:</dt><dd className="break-words min-w-0">{f.label === PROMISE_FACT && Number.isFinite(Date.parse(f.value)) ? fmtDayTime(f.value) : f.value}</dd></div>)}</dl>
               </>)}
               {draft.actions.length > 0 && (<>
                 <h2 className="font-semibold pt-1">Checklist for a person</h2>

@@ -3,7 +3,8 @@
 // Order number + topic + time only: no names, emails, addresses or phones.
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { fmtDayTime } from '@/lib/orders/time'
-import { overdueReason } from './escalate'
+import { livePromise, overdueReason } from './escalate'
+import { promiseSetTimes } from './promise'
 import { loadCsSettings } from './settings'
 import type { CsConversation } from './types'
 
@@ -18,7 +19,9 @@ export async function csDigestSection(db: SupabaseClient, now: Date): Promise<st
   const s = await loadCsSettings(db)
   const convs = (data ?? []) as CsConversation[]
   const person = convs.filter((c) => c.status === 'needs_person' || c.status === 'new')
-  const overdue = convs.filter((c) => overdueReason(c, now, s))
+  const setAt = await promiseSetTimes(db, convs)
+  const why = (c: CsConversation) => overdueReason(c, now, s, setAt.get(c.id) ?? null)
+  const overdue = convs.filter((c) => why(c))
   const since = new Date(now.getTime() - 24 * 3600_000).toISOString()
   const { data: sent } = await db.from('cs_events').select('conversation_id, at').eq('kind', 'auto_sent').gte('at', since).order('at')
   const sentIds = [...new Set((sent ?? []).map((r) => r.conversation_id as string))]
@@ -37,12 +40,12 @@ export async function csDigestSection(db: SupabaseClient, now: Date): Promise<st
   const parts: string[] = [`<h2 style="margin:28px 0 8px;font-size:20px;color:#111;">Customer service (email)</h2>`]
   if (overdue.length) {
     parts.push(`<h3 style="margin:12px 0 6px;font-size:16px;color:#b91c1c;">Overdue (${overdue.length})</h3>`)
-    parts.push(table(overdue.map((c) => row(c, overdueReason(c, now, s) ?? '', true)).join('')))
+    parts.push(table(overdue.map((c) => row(c, why(c) ?? '', true)).join('')))
   }
   const personOnly = person.filter((c) => !overdue.includes(c))
   if (personOnly.length) {
     parts.push(`<h3 style="margin:16px 0 6px;font-size:16px;color:#111;">Needs a person (${personOnly.length})</h3>`)
-    parts.push(table(personOnly.map((c) => row(c, c.promised_update_at ? `update due ${fmtDayTime(c.promised_update_at)}` : 'waiting')).join('')))
+    parts.push(table(personOnly.map((c) => row(c, livePromise(c, setAt.get(c.id)) !== null ? `update due ${fmtDayTime(c.promised_update_at!)}` : 'waiting')).join('')))
   }
   if ((sent ?? []).length) {
     parts.push(`<h3 style="margin:16px 0 6px;font-size:16px;color:#111;">Sent automatically, last 24 h (${(sent ?? []).length})</h3>`)
