@@ -1,0 +1,253 @@
+GDEX pickups E2E — 2026-12-28T03:46:11.079Z — 150/150 passed, 100 clicks
+PASS | desktop 1280 | card (sizes topic): collapsed "GDEX return pickup" button only
+PASS | desktop 1280 | Open card → form, "No linked order" prefill, test banner
+PASS | desktop 1280 | card (opened): no sideways scroll
+PASS | desktop 1280 | card (opened): taps ≥40px
+PASS | desktop 1280 | conversation 3: no console errors
+PASS | desktop 1280 | conversation 3: no unexpected 4xx/5xx
+PASS | desktop 1280 | conversation 3: no GDEX token/key (or address on list pages) reached the browser
+PASS | desktop 1280 | card (change_design): suggested, prefilled from the order, RM5.30 note
+PASS | desktop 1280 | Check postcode 00000 → GDEX says invalid (shown in words)
+PASS | desktop 1280 | Check postcode 47301 → GDEX picks up here
+PASS | desktop 1280 | Get pickup dates → max 5 dates, pick the 2nd
+PASS | desktop 1280 | Save with a missing address → refused with the problem named
+PASS | desktop 1280 | Fill address/city/state → Save → pickup prepared (draft)
+PASS | desktop 1280 | Book is blocked until "Payment proof seen" is ticked
+PASS | desktop 1280 | Tick payment proof → who/when shown, Book enabled
+PASS | desktop 1280 | Untick then tick again (the tick can be taken back)
+PASS | desktop 1280 | book confirm dialog: no sideways scroll
+PASS | desktop 1280 | book confirm dialog: taps ≥40px
+PASS | desktop 1280 | Book pickup → confirm dialog (name, phone, address, date, TEST) → Back books nothing
+PASS | desktop 1280 | GDEX refuses the booking → shown in words, "did not book" note, nothing locked
+PASS | desktop 1280 | Book again → booked: CN, date, consignment note link, tracking link
+PASS | desktop 1280 | Consignment note: opens (admins), is a PDF; signed-out gets 401
+PASS | desktop 1280 | Make reply with consignment note → CS draft with CN, date and pack line (checker passed)
+PASS | desktop 1280 | Approve → Gmail draft in the thread with the consignment note PDF attached (nothing sent)
+PASS | desktop 1280 | Refresh status (GDEX: Pending) → no change
+PASS | desktop 1280 | cancel dialog: no sideways scroll
+PASS | desktop 1280 | cancel dialog: taps ≥40px
+PASS | desktop 1280 | Cancel pickup → reason required → Back → Cancel with reason → cancelled at GDEX
+PASS | desktop 1280 | Second pickup on the same order: save → proof → book
+PASS | desktop 1280 | GDEX says Picked Up → Refresh → Picked up, Cancel gone
+PASS | desktop 1280 | card (booked): no sideways scroll
+PASS | desktop 1280 | card (booked): taps ≥40px
+PASS | desktop 1280 | conversation 1: no console errors
+PASS | desktop 1280 | conversation 1: no unexpected 4xx/5xx
+PASS | desktop 1280 | conversation 1: no GDEX token/key (or address on list pages) reached the browser
+PASS | desktop 1280 | unclear booking: warning shown, Book blocked until Look up
+PASS | desktop 1280 | Look up booking → GDEX has none → Book allowed → booked (return within 7 days = free)
+PASS | desktop 1280 | conversation 2: no console errors
+PASS | desktop 1280 | conversation 2: no unexpected 4xx/5xx
+PASS | desktop 1280 | conversation 2: no GDEX token/key (or address on list pages) reached the browser
+PASS | desktop 1280 | /admin/gdex: test banner, Open shows the 2 open pickups, no address/phone
+PASS | desktop 1280 | nav: "GDEX pickups" in the admin menu
+PASS | desktop 1280 | filters: Picked up / Cancelled / All / Open
+PASS | desktop 1280 | search by order no and by CN; nothing found → empty note
+PASS | desktop 1280 | row links: Conversation, GDEX tracking, Note
+PASS | desktop 1280 | row Refresh status → toast, last check shown
+PASS | desktop 1280 | list cancel dialog: no sideways scroll
+PASS | desktop 1280 | list cancel dialog: taps ≥40px
+PASS | desktop 1280 | row Cancel → reason required → Back → cancel with reason → moves to Cancelled
+PASS | desktop 1280 | /admin/gdex: no sideways scroll
+PASS | desktop 1280 | /admin/gdex: taps ≥40px
+PASS | desktop 1280 | /admin/gdex: no console errors
+PASS | desktop 1280 | /admin/gdex: no unexpected 4xx/5xx
+PASS | desktop 1280 | /admin/gdex: no GDEX token/key (or address on list pages) reached the browser
+PASS | desktop 1280 | Test report link → every GDEX test call listed; Copy as text
+PASS | desktop 1280 | test report: no sideways scroll
+PASS | desktop 1280 | test report: taps ≥40px
+PASS | desktop 1280 | test report: no console errors
+PASS | desktop 1280 | test report: no unexpected 4xx/5xx
+PASS | desktop 1280 | test report: no GDEX token/key (or address on list pages) reached the browser
+PASS | desktop 1280 · LIVE app | /admin/gdex: live banner "Live — real pickups, GDEX charges apply"
+PASS | desktop 1280 · LIVE app | card on LIVE: live banner; test pickups are not offered for booking
+PASS | desktop 1280 · LIVE app | live app: no console errors
+PASS | desktop 1280 · LIVE app | live app: no unexpected 4xx/5xx
+PASS | desktop 1280 · LIVE app | live app: no GDEX token/key (or address on list pages) reached the browser
+PASS | phone 390 | card (sizes topic): collapsed "GDEX return pickup" button only
+PASS | phone 390 | Open card → form, "No linked order" prefill, test banner
+PASS | phone 390 | card (opened): no sideways scroll
+PASS | phone 390 | card (opened): taps ≥40px
+PASS | phone 390 | conversation 3: no console errors
+PASS | phone 390 | conversation 3: no unexpected 4xx/5xx
+PASS | phone 390 | conversation 3: no GDEX token/key (or address on list pages) reached the browser
+PASS | phone 390 | card (change_design): suggested, prefilled from the order, RM5.30 note
+PASS | phone 390 | Check postcode 00000 → GDEX says invalid (shown in words)
+PASS | phone 390 | Check postcode 47301 → GDEX picks up here
+PASS | phone 390 | Get pickup dates → max 5 dates, pick the 2nd
+PASS | phone 390 | Save with a missing address → refused with the problem named
+PASS | phone 390 | Fill address/city/state → Save → pickup prepared (draft)
+PASS | phone 390 | Book is blocked until "Payment proof seen" is ticked
+PASS | phone 390 | Tick payment proof → who/when shown, Book enabled
+PASS | phone 390 | Untick then tick again (the tick can be taken back)
+PASS | phone 390 | book confirm dialog: no sideways scroll
+PASS | phone 390 | book confirm dialog: taps ≥40px
+PASS | phone 390 | Book pickup → confirm dialog (name, phone, address, date, TEST) → Back books nothing
+PASS | phone 390 | GDEX refuses the booking → shown in words, "did not book" note, nothing locked
+PASS | phone 390 | Book again → booked: CN, date, consignment note link, tracking link
+PASS | phone 390 | Consignment note: opens (admins), is a PDF; signed-out gets 401
+PASS | phone 390 | Make reply with consignment note → CS draft with CN, date and pack line (checker passed)
+PASS | phone 390 | Approve → Gmail draft in the thread with the consignment note PDF attached (nothing sent)
+PASS | phone 390 | Refresh status (GDEX: Pending) → no change
+PASS | phone 390 | cancel dialog: no sideways scroll
+PASS | phone 390 | cancel dialog: taps ≥40px
+PASS | phone 390 | Cancel pickup → reason required → Back → Cancel with reason → cancelled at GDEX
+PASS | phone 390 | Second pickup on the same order: save → proof → book
+PASS | phone 390 | GDEX says Picked Up → Refresh → Picked up, Cancel gone
+PASS | phone 390 | card (booked): no sideways scroll
+PASS | phone 390 | card (booked): taps ≥40px
+PASS | phone 390 | conversation 1: no console errors
+PASS | phone 390 | conversation 1: no unexpected 4xx/5xx
+PASS | phone 390 | conversation 1: no GDEX token/key (or address on list pages) reached the browser
+PASS | phone 390 | unclear booking: warning shown, Book blocked until Look up
+PASS | phone 390 | Look up booking → GDEX has none → Book allowed → booked (return within 7 days = free)
+PASS | phone 390 | conversation 2: no console errors
+PASS | phone 390 | conversation 2: no unexpected 4xx/5xx
+PASS | phone 390 | conversation 2: no GDEX token/key (or address on list pages) reached the browser
+PASS | phone 390 | /admin/gdex: test banner, Open shows the 2 open pickups, no address/phone
+PASS | phone 390 | nav: "GDEX pickups" in the admin menu | menu is a drawer on phone (checked on desktop)
+PASS | phone 390 | filters: Picked up / Cancelled / All / Open
+PASS | phone 390 | search by order no and by CN; nothing found → empty note
+PASS | phone 390 | row links: Conversation, GDEX tracking, Note
+PASS | phone 390 | row Refresh status → toast, last check shown
+PASS | phone 390 | list cancel dialog: no sideways scroll
+PASS | phone 390 | list cancel dialog: taps ≥40px
+PASS | phone 390 | row Cancel → reason required → Back → cancel with reason → moves to Cancelled
+PASS | phone 390 | /admin/gdex: no sideways scroll
+PASS | phone 390 | /admin/gdex: taps ≥40px
+PASS | phone 390 | /admin/gdex: no console errors
+PASS | phone 390 | /admin/gdex: no unexpected 4xx/5xx
+PASS | phone 390 | /admin/gdex: no GDEX token/key (or address on list pages) reached the browser
+PASS | phone 390 | Test report link → every GDEX test call listed; Copy as text
+PASS | phone 390 | test report: no sideways scroll
+PASS | phone 390 | test report: taps ≥40px
+PASS | phone 390 | test report: no console errors
+PASS | phone 390 | test report: no unexpected 4xx/5xx
+PASS | phone 390 | test report: no GDEX token/key (or address on list pages) reached the browser
+PASS | phone 390 · LIVE app | /admin/gdex: live banner "Live — real pickups, GDEX charges apply"
+PASS | phone 390 · LIVE app | card on LIVE: live banner; test pickups are not offered for booking
+PASS | phone 390 · LIVE app | live app: no console errors
+PASS | phone 390 · LIVE app | live app: no unexpected 4xx/5xx
+PASS | phone 390 · LIVE app | live app: no GDEX token/key (or address on list pages) reached the browser
+PASS | access | signed-out: /admin/gdex → /login
+PASS | access | store owner: /admin/gdex redirected away
+PASS | access | ops manager: /admin/gdex is 200
+PASS | access | signed-out: /admin/gdex/test-report → /login
+PASS | access | store owner: /admin/gdex/test-report redirected away
+PASS | access | ops manager: /admin/gdex/test-report is 200
+PASS | access | signed-out: /api/gdex is 401
+PASS | access | store owner: /api/gdex is 403
+PASS | access | signed-out: /api/gdex/test-report is 401
+PASS | access | store owner: /api/gdex/test-report is 403
+PASS | access | signed-out: /api/cs/conversations/53a2eb63-56de-4989-ab35-096d77c98753/gdex is 401
+PASS | access | store owner: /api/cs/conversations/53a2eb63-56de-4989-ab35-096d77c98753/gdex is 403
+PASS | access | signed-out: /api/gdex/397e444a-d3a2-4f15-b908-44822ffa0428/pdf is 401
+PASS | access | store owner: /api/gdex/397e444a-d3a2-4f15-b908-44822ffa0428/pdf is 403
+PASS | access | POST book/cancel/refresh: signed-out 401, store owner 403, nothing reaches GDEX
+PASS | access | anon key reads no GDEX table
+PASS | sync | order-tracker sync slice: Delivered → status delivered + one "Return arrived" alert | 2 notification(s)
+PASS | mock | every GDEX call carried both headers; only allow-listed operations used | GetPostcodeValidity, GetPickupDateListing, CreateRCShipment, GetConsignmentNotePDF, GetShipmentStatusDetail, CancelConsignment, CancelPickUp
+PASS | logs | app logs hold no GDEX token/key, customer address or phone
+PASS | db | events and call log hold no token/key, address or phone
+
+Clicks:
+desktop 1280 · GDEX return pickup (open)
+desktop 1280 · Check postcode (bad)
+desktop 1280 · Check postcode
+desktop 1280 · Get pickup dates
+desktop 1280 · Save details (no address)
+desktop 1280 · Save details
+desktop 1280 · Payment proof seen (tick)
+desktop 1280 · Payment proof seen (untick)
+desktop 1280 · Payment proof seen (tick again)
+desktop 1280 · Book pickup (open confirm)
+desktop 1280 · Back (confirm)
+desktop 1280 · Book pickup (refused)
+desktop 1280 · Book pickup (TEST) refused
+desktop 1280 · Book pickup (again)
+desktop 1280 · Book pickup (TEST)
+desktop 1280 · Consignment note (open)
+desktop 1280 · Make reply with consignment note
+desktop 1280 · Approve (GDEX reply)
+desktop 1280 · Refresh status (pending)
+desktop 1280 · Cancel pickup (open)
+desktop 1280 · Back (cancel)
+desktop 1280 · Cancel pickup (open again)
+desktop 1280 · Cancel pickup (confirm)
+desktop 1280 · Earlier pickups (open)
+desktop 1280 · Get pickup dates (2nd)
+desktop 1280 · Save details (2nd)
+desktop 1280 · Book pickup (2nd)
+desktop 1280 · Book pickup (TEST) 2nd
+desktop 1280 · Refresh status (picked up)
+desktop 1280 · Look up booking
+desktop 1280 · Book pickup (after look-up)
+desktop 1280 · Book pickup (TEST) after look-up
+desktop 1280 · Filter Picked up
+desktop 1280 · Filter Cancelled
+desktop 1280 · Filter All
+desktop 1280 · Filter Open
+desktop 1280 · Filter All (search)
+desktop 1280 · Search order
+desktop 1280 · Search CN
+desktop 1280 · Search nothing
+desktop 1280 · Search cleared
+desktop 1280 · Filter Open (after search)
+desktop 1280 · Conversation (row link)
+desktop 1280 · Refresh status (row)
+desktop 1280 · Cancel (row, open)
+desktop 1280 · Back (row cancel)
+desktop 1280 · Cancel (row, open again)
+desktop 1280 · Cancel pickup (row)
+desktop 1280 · Test report (link)
+desktop 1280 · Copy as text
+phone 390 · GDEX return pickup (open)
+phone 390 · Check postcode (bad)
+phone 390 · Check postcode
+phone 390 · Get pickup dates
+phone 390 · Save details (no address)
+phone 390 · Save details
+phone 390 · Payment proof seen (tick)
+phone 390 · Payment proof seen (untick)
+phone 390 · Payment proof seen (tick again)
+phone 390 · Book pickup (open confirm)
+phone 390 · Back (confirm)
+phone 390 · Book pickup (refused)
+phone 390 · Book pickup (TEST) refused
+phone 390 · Book pickup (again)
+phone 390 · Book pickup (TEST)
+phone 390 · Consignment note (open)
+phone 390 · Make reply with consignment note
+phone 390 · Approve (GDEX reply)
+phone 390 · Refresh status (pending)
+phone 390 · Cancel pickup (open)
+phone 390 · Back (cancel)
+phone 390 · Cancel pickup (open again)
+phone 390 · Cancel pickup (confirm)
+phone 390 · Earlier pickups (open)
+phone 390 · Get pickup dates (2nd)
+phone 390 · Save details (2nd)
+phone 390 · Book pickup (2nd)
+phone 390 · Book pickup (TEST) 2nd
+phone 390 · Refresh status (picked up)
+phone 390 · Look up booking
+phone 390 · Book pickup (after look-up)
+phone 390 · Book pickup (TEST) after look-up
+phone 390 · Filter Picked up
+phone 390 · Filter Cancelled
+phone 390 · Filter All
+phone 390 · Filter Open
+phone 390 · Filter All (search)
+phone 390 · Search order
+phone 390 · Search CN
+phone 390 · Search nothing
+phone 390 · Search cleared
+phone 390 · Filter Open (after search)
+phone 390 · Conversation (row link)
+phone 390 · Refresh status (row)
+phone 390 · Cancel (row, open)
+phone 390 · Back (row cancel)
+phone 390 · Cancel (row, open again)
+phone 390 · Cancel pickup (row)
+phone 390 · Test report (link)
+phone 390 · Copy as text

@@ -126,6 +126,8 @@ export default function AdminNotificationsPage() {
                   <Link href="/admin/tiktok/settings" className="inline-block text-xs font-medium text-blue-700 hover:underline mt-1">Open TikTok settings</Link>
                 ) : n.type === 'order_case' && n.reference_type === 'cm_pt_pay' ? (
                   <Link href="/admin/central-market/pt-pay/history" className="inline-block text-xs font-medium text-blue-700 hover:underline mt-1">Open PT pay</Link>
+                ) : n.type === 'order_case' && n.reference_type === 'gdex_pickup' ? (
+                  <Link href="/admin/gdex" className="inline-block text-xs font-medium text-blue-700 hover:underline mt-1">Open GDEX pickups</Link>
                 ) : n.type === 'order_case' && n.reference_type === 'cs_settings' ? (
                   <Link href="/admin/cs/settings" className="inline-block text-xs font-medium text-blue-700 hover:underline mt-1">Open Customer service settings</Link>
                 ) : n.type === 'order_case' && (

@@ -7,7 +7,7 @@ import type { CsAi } from './ai'
 import type { AddressDeps } from './address'
 import { ensureLabels, setThreadLabel, type GmailApi, GmailError } from './gmail'
 import type { ShopifyOrdersByEmail, ShopifyOrdersByName } from './link'
-import { buildReplyRaw, parseGmailMessage } from './mime'
+import { buildReplyRaw, parseGmailMessage, type MailAttachment } from './mime'
 import { CS_MAILBOX, type CsConversation, type CsDraft, type CsLabelKey, type CsMessage, type CsSettings, type CsSop } from './types'
 
 export interface CsDeps {
@@ -80,7 +80,7 @@ export function currentDraft(drafts: CsDraft[]): CsDraft | null {
   return live.length ? live[live.length - 1] : null
 }
 
-function replyRaw(conv: CsConversation, messages: CsMessage[], body: string, messageId: string | null = null): string {
+function replyRaw(conv: CsConversation, messages: CsMessage[], body: string, messageId: string | null = null, attachments: MailAttachment[] = []): string {
   const lastIn = [...messages].reverse().find((m) => m.direction === 'in' && m.rfc_message_id)
   const refs = messages.map((m) => m.rfc_message_id).filter(Boolean).slice(-10).join(' ')
   return buildReplyRaw({
@@ -91,12 +91,13 @@ function replyRaw(conv: CsConversation, messages: CsMessage[], body: string, mes
     references: refs || null,
     body,
     messageId,
+    attachments,
   })
 }
 
 /** Create or update the XCMS Gmail draft in the thread. Returns the draft id. */
-export async function putGmailDraft(gmail: GmailApi, conv: CsConversation, messages: CsMessage[], body: string, existingId: string | null): Promise<string> {
-  const raw = replyRaw(conv, messages, body)
+export async function putGmailDraft(gmail: GmailApi, conv: CsConversation, messages: CsMessage[], body: string, existingId: string | null, attachments: MailAttachment[] = []): Promise<string> {
+  const raw = replyRaw(conv, messages, body, null, attachments)
   if (existingId) {
     try {
       return (await gmail.updateDraft(existingId, conv.gmail_thread_id, raw)).id

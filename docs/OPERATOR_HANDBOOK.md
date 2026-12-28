@@ -1828,6 +1828,94 @@ app secret both ends; HMAC-SHA256 hex with the app secret. Shop calls add `shop_
   flags any other call; a second app on :3001 has no `TIKTOK_APP_SECRET`, like a preview). Every button
   on the three pages at 1280 and 390 px; results in `scripts/e2e/tiktok/last-run.txt`.
 
+## GDEX return pickups (CS step 2)
+
+A person books a GDEX **reverse-charge (RC) pickup** from the customer's address to our office, gets
+the consignment note (CN) PDF, sends it to the customer in the email thread (draft-first) and follows
+the status. **Nothing is booked without a person pressing Book pickup → confirm.** The CS AI may
+*suggest* the card (topics `change_design`, `return_refund`); it never books.
+
+Where: the card "GDEX return pickup" on `/admin/cs/<id>` (shown for those two topics, when a pickup
+exists, or when a person presses the collapsed "GDEX return pickup" button); `/admin/gdex` (all
+pickups: Open / Picked up / Cancelled / All, search by order no or CN, Refresh status, Cancel, links to
+the conversation and to `https://gdexpress.com/tracking/?consignmentno=<CN>`); `/admin/gdex/test-report`
+(every GDEX call in test mode + "Copy as text", for GDEX's sign-off). Admin + ops only
+(`requireOrdersPage` / `requireOrdersAdmin`); menu "GDEX pickups". The four API routes run in `sin1`.
+
+### Hard rules (code enforces them; keep them)
+- **Allow-listed GDEX operations only** (`lib/gdex/client.ts`): GetPostcodeValidity,
+  GetPickupDateListing (max 5 days ahead), GetAvailablePickUpTimeSlots, CreateRCShipment,
+  GetConsignmentNotePDF, GetShipmentStatusDetail, CancelConsignment (only while Pending), CancelPickUp.
+  No refunds, no reship orders, no stock changes.
+- **Never book twice.** CreateRCShipment is never retried automatically. Before the call the pickup is
+  locked (`booking_unclear_at`); a timeout or unclear answer keeps the lock, and Book stays blocked until
+  a person presses **Look up booking** (GetShipmentStatusDetail with our orderID = order no without `#`,
+  ≤30 chars). GDEX has it → saved as booked; GDEX has none → Book allowed again. A clear GDEX refusal
+  ("s" not "success") is not locked. The DB also allows one open pickup per order and env (unique index).
+- A booking found by **Look up** has no pickup reference in our mapping, so Cancel skips CancelPickUp
+  and says "call GDEX so no rider comes". Cancel needs a reason (also a table check).
+- GET calls: 20 s timeout, one retry. CreateRCShipment: 20 s, no retry. A 401 shows "401 Access Denied";
+  any other failure shows GDEX's `e` text.
+- **Token and key never leave the server**: not in logs, events, `gdex_calls`, browser errors or tests
+  (`redactSecrets`). **Customer address/phone go only to GDEX**: the list page, events and the call log
+  carry no address or phone (`publicPickup`); only the conversation's own card shows them.
+- `change_design` = RM5.30 bank transfer: Book stays blocked until "Payment proof seen" is ticked
+  (who/when saved; also a table check). `return_refund` within 7 days of delivery = free (suggested;
+  a person can change the rule).
+- "Make reply with consignment note" makes a normal CS draft (code template, through the checker) with
+  the CN PDF attached, the pickup date and "pack the socks unused, in the original packaging … hand it
+  to the GDEX rider". Approve puts it in Gmail as a draft; a person sends it.
+- Test and live never mix: each deployment lists, refreshes and books only pickups of its own env.
+
+### Data (migration `supabase/migrations/20261228_gdex_pickups.sql`)
+`gdex_pickups` (one row per pickup try), `gdex_pickup_events` (append-only: update/delete refused by a
+trigger except the cascade when a pickup row is deleted; kinds created/booked/pdf_fetched/status/
+cancelled/error; no tokens, no full address), `gdex_calls` (one row per GDEX call: time, operation,
+ok/fail, `e` text, CN; feeds the test report), private bucket `gdex-cn` (PDFs; admins get 5-minute
+signed links via `/api/gdex/<id>/pdf`). RLS on with no policies; revoked from public/anon/authenticated;
+service_role only. Settings: `gdex_account_no` `1323719`, `gdex_default_weight_kg` `0.3`,
+`gdex_transport` `Motorbike`, `gdex_pickups_enabled` `true`. **Apply the migration before deploying the
+code** (the pages show "not readable" until then).
+
+### Status refresh
+A slice of the order-tracker sync (every 30 min): open pickups of this env with a CN, oldest check first,
+max 20 per run, stops 25 s before the run's budget. Status only moves forward. Delivered → status
+delivered + one in-app alert "Return arrived: <order>" (link to `/admin/gdex`).
+
+### Vercel env vars
+| Var | What |
+|---|---|
+| `GDEX_ENV` | `test` → `https://myopenapi.gdexpress.com/api/demo/prime/`; `live` → `https://myopenapi.gdexpress.com/api/prime/`; anything else = not configured (card and pages say so, no calls) |
+| `GDEX_API_TOKEN` | **Secret**; sent as header `ApiToken` |
+| `GDEX_SUBSCRIPTION_KEY` | **Secret**; sent as header `Ocp-Apim-Subscription-Key` |
+| `GDEX_BASE_URL` | tests only; honoured **only for loopback** (127.0.0.1/localhost) so a mock can stand in; never set it in Vercel |
+
+Banners: test "GDEX TEST — sandbox, nothing is real"; live "Live — real pickups, GDEX charges apply".
+The confirm dialog shows name, phone, address, date and TEST/LIVE before booking.
+
+### Going live
+1. GDEX approves our test results (send them the `/admin/gdex/test-report` "Copy as text").
+2. Vaernand swaps `GDEX_API_TOKEN` to the Production User Token, `GDEX_SUBSCRIPTION_KEY` to the live
+   key, and sets `GDEX_ENV=live`.
+3. Redeploy. `/admin/gdex` should show the live banner.
+
+### Not confirmed against GDEX's docs (docs host unreachable when built)
+Subscription header name; GetConsignmentNotePDF response (binary or base64: both handled); CancelPickUp
+params (`pickupReferenceNo`, `accountNo` assumed); time-slot params; the status words (mapped loosely in
+`mapGdexStatus`); whether GetShipmentStatusDetail accepts our orderID for Look up. Check these during
+GDEX's test review and fix `lib/gdex/client.ts` if they differ.
+
+### Tests (local only; mock GDEX, no real calls)
+- Unit: `npx tsx scripts/test-gdex.ts` (env selection, headers, success/fail/401/timeout, no retry of
+  CreateRCShipment, body lengths, PDF formats, status mapping, reply text through the checker, MIME).
+- DB: local stack, then `scripts/mobile/with-local-env.sh npx tsx scripts/test-gdex-db.ts` (RLS/grants,
+  bucket, proof rule, book, double-book guards, look-up, cancel, sync max 20 + one alert, append-only
+  events, no secrets/PII in logs).
+- E2E: local stack + `scripts/mobile/with-local-env.sh npx next build`, then
+  `node scripts/e2e/gdex/run.mjs` (mock GDEX on :8603 checks both headers on every call; mock Gmail on
+  :8601; a second app on :3001 in live mode). Every button on the card, `/admin/gdex` and the test report
+  at 1280 and 390 px; results in `scripts/e2e/gdex/last-run.txt`.
+
 ## Automation inventory (GitHub Actions + webhooks)
 
 - Vercel cron `/api/cron/event-history-import` — daily 04:30 MYT (20:30 UTC): read-only Shopify import for event history (see Event history).

@@ -4,6 +4,7 @@
 //   /auth/v1/token      -> password / refresh_token grants for the local test users (users.json)
 //   /auth/v1/user       -> the user in the Bearer token
 //   /auth/v1/logout     -> 204
+//   /storage/v1/object/* -> an in-memory object store (service_role only; signed URLs for reads)
 // Everything else answers 404. Refuses to start unless every address is local.
 import http from 'node:http'
 import crypto from 'node:crypto'
@@ -45,6 +46,51 @@ const send = (res, status, body) => {
   res.writeHead(status, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' })
   res.end(body === undefined ? '' : JSON.stringify(body))
 }
+const readRaw = (req) => new Promise((r) => { const c = []; req.on('data', (x) => c.push(x)); req.on('end', () => r(Buffer.concat(c))) })
+// In-memory storage: "bucket/path" -> { bytes, type }. Reset when the gateway restarts.
+const objects = new Map()
+const signed = new Map() // token -> { key, exp }
+const isService = (req) => verifyJwt((req.headers.authorization ?? '').replace(/^Bearer /, ''))?.role === 'service_role'
+async function storage(req, res, url) {
+  const p = decodeURIComponent(url.pathname.slice('/storage/v1'.length))
+  const sign = p.match(/^\/object\/sign\/(.+)$/)
+  if (sign && req.method === 'GET') {
+    const s = signed.get(url.searchParams.get('token') ?? '')
+    const o = s && s.exp > Date.now() && s.key === sign[1] ? objects.get(s.key) : null
+    if (!o) return send(res, 400, { statusCode: '400', error: 'InvalidSignature', message: 'invalid or expired signed URL' })
+    res.writeHead(200, { 'content-type': o.type, 'content-length': o.bytes.length })
+    return res.end(o.bytes)
+  }
+  if (!isService(req)) return send(res, 403, { statusCode: '403', error: 'Unauthorized', message: 'local storage: service_role only' })
+  if (sign && req.method === 'POST') {
+    if (!objects.has(sign[1])) return send(res, 404, { statusCode: '404', error: 'not_found', message: 'Object not found' })
+    const { expiresIn } = JSON.parse((await readRaw(req)).toString() || '{}')
+    const token = crypto.randomBytes(16).toString('hex')
+    signed.set(token, { key: sign[1], exp: Date.now() + Number(expiresIn ?? 60) * 1000 })
+    return send(res, 200, { signedURL: `/object/sign/${sign[1]}?token=${token}` })
+  }
+  const obj = p.match(/^\/object\/(?:authenticated\/)?(.+)$/)
+  if (!obj) return send(res, 404, { message: 'not available in the local test gateway' })
+  const key = obj[1]
+  if (req.method === 'POST' || req.method === 'PUT') {
+    if (req.method === 'POST' && objects.has(key) && req.headers['x-upsert'] !== 'true') return send(res, 400, { statusCode: '409', error: 'Duplicate', message: 'The resource already exists' })
+    objects.set(key, { bytes: await readRaw(req), type: String(req.headers['content-type'] ?? 'application/octet-stream') })
+    return send(res, 200, { Key: key, Id: crypto.randomUUID() })
+  }
+  if (req.method === 'GET') {
+    const o = objects.get(key)
+    if (!o) return send(res, 400, { statusCode: '404', error: 'not_found', message: 'Object not found' })
+    res.writeHead(200, { 'content-type': o.type, 'content-length': o.bytes.length })
+    return res.end(o.bytes)
+  }
+  if (req.method === 'DELETE') {
+    const { prefixes = [] } = JSON.parse((await readRaw(req)).toString() || '{}')
+    const out = []
+    for (const x of prefixes) { const k = `${key}/${x}`; if (objects.delete(k)) out.push({ name: x }) }
+    return send(res, 200, out)
+  }
+  return send(res, 405, { message: 'method not allowed' })
+}
 const readBody = (req) => new Promise((r) => { let d = ''; req.on('data', (c) => (d += c)); req.on('end', () => r(d)) })
 
 http.createServer(async (req, res) => {
@@ -83,5 +129,6 @@ http.createServer(async (req, res) => {
     return send(res, 200, userJson(u))
   }
   if (url.pathname === '/auth/v1/logout') return send(res, 204)
+  if (url.pathname.startsWith('/storage/v1/')) return storage(req, res, url)
   send(res, 404, { message: 'not available in the local test gateway' })
 }).listen(PORT, '127.0.0.1', () => console.log(`local gateway on ${PORT} -> ${PGRST}`))
