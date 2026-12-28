@@ -122,15 +122,36 @@ const server = http.createServer(async (req, res) => {
   }
   if (p === '/ctl/state') {
     // The MIME message, with its base64 body decoded (headers kept as they are).
+    const part = (mime) => {
+      const cut = mime.indexOf('\r\n\r\n')
+      return { head: mime.slice(0, cut), body: mime.slice(cut + 4) }
+    }
+    const b64 = (s) => Buffer.from(s.replace(/\s+/g, ''), 'base64')
+    // multipart/mixed (a reply with attachments): the text part decoded, the files listed (name, type, size).
     const draft = (r) => {
       const mime = Buffer.from(r, 'base64url').toString('utf8')
-      const cut = mime.indexOf('\r\n\r\n')
-      const head = mime.slice(0, cut)
-      const body = mime.slice(cut + 4)
-      return /base64/i.test(head) ? `${head}\r\n\r\n${Buffer.from(body.replace(/\s+/g, ''), 'base64').toString('utf8')}` : mime
+      const { head, body } = part(mime)
+      const boundary = head.match(/boundary="?([^";\r\n]+)"?/i)?.[1]
+      if (/multipart\/mixed/i.test(head) && boundary) {
+        const parts = body.split(`--${boundary}`).slice(1).filter((x) => !x.startsWith('--')).map((x) => part(x.replace(/^\r\n/, '')))
+        const text = parts.find((x) => /text\/plain/i.test(x.head))
+        const headers = head.split('\r\n').filter((l) => !/^content-type/i.test(l) && !/^\s/.test(l)).join('\r\n')
+        const textBody = text ? (/base64/i.test(text.head) ? b64(text.body).toString('utf8') : text.body) : ''
+        return `${headers}\r\n${text?.head ?? ''}\r\n\r\n${textBody}`
+      }
+      return /base64/i.test(head) ? `${head}\r\n\r\n${b64(body).toString('utf8')}` : mime
+    }
+    const attachments = (r) => {
+      const mime = Buffer.from(r, 'base64url').toString('utf8')
+      const { head, body } = part(mime)
+      const boundary = head.match(/boundary="?([^";\r\n]+)"?/i)?.[1]
+      if (!boundary) return []
+      return body.split(`--${boundary}`).slice(1).filter((x) => !x.startsWith('--')).map((x) => part(x.replace(/^\r\n/, '')))
+        .filter((x) => /content-disposition:\s*attachment/i.test(x.head))
+        .map((x) => ({ filename: x.head.match(/filename="?([^";\r\n]+)"?/i)?.[1] ?? '', mimeType: x.head.match(/content-type:\s*([^;\r\n]+)/i)?.[1]?.trim() ?? '', size: b64(x.body).length, pdf: b64(x.body).subarray(0, 5).toString() === '%PDF-' }))
     }
     return send(res, 200, {
-      drafts: Object.entries(S.drafts).map(([id, d]) => ({ id, threadId: d.threadId, text: draft(d.raw) })),
+      drafts: Object.entries(S.drafts).map(([id, d]) => ({ id, threadId: d.threadId, text: draft(d.raw), attachments: attachments(d.raw) })),
       sent: S.sent.map((s) => ({ threadId: s.threadId, text: draft(s.raw) })),
       threadLabels: Object.fromEntries(Object.entries(S.threadLabels).map(([k, v]) => [k, v.map((id) => S.labels.find((l) => l.id === id)?.name ?? id)])),
       emails: S.emails, aiCalls: S.aiCalls, systemLabelTouched: S.systemLabelTouched,

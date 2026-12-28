@@ -1,0 +1,293 @@
+// myGDEX Prime Open API client (server only). ONLY the operations in GDEX_OPS can be called.
+//   - Every call sends ApiToken + Ocp-Apim-Subscription-Key; neither is ever logged or returned.
+//   - Every answer is {"s":"success"|"fail","r":<result>,"e":<error text>}: s !== "success" is a
+//     failure and GDEX's e is shown (with any secret removed).
+//   - 20 s timeout. GET: one retry on a timeout / network error / 5xx. Never a retry for
+//     CreateRCShipment (POST) or the PUT cancels: a timeout there is "unclear" and the caller must
+//     look the booking up before another try (lib/gdex/pickups.ts), so we never book twice.
+//   - Each call is reported to onCall (operation, ok, GDEX's e, CN) for the test report.
+import { gdexConfig, redact, type GdexConfig, type GdexEnv } from './env'
+
+export const GDEX_OPS = {
+  GetPostcodeValidity: 'GET',
+  GetPickupDateListing: 'GET',
+  GetAvailablePickUpTimeSlots: 'GET',
+  CreateRCShipment: 'POST',
+  GetConsignmentNotePDF: 'GET',
+  GetShipmentStatusDetail: 'GET',
+  CancelConsignment: 'PUT',
+  CancelPickUp: 'PUT',
+} as const
+export type GdexOp = keyof typeof GDEX_OPS
+
+export const GDEX_TIMEOUT_MS = 20_000
+
+/**
+ * 'not_configured' env missing · 'auth' 401 Access Denied · 'fail' GDEX said s:"fail" (definite)
+ * 'timeout' / 'network' / 'http' (5xx or unreadable answer): for a POST/PUT the outcome is UNCLEAR.
+ */
+export type GdexFailKind = 'not_configured' | 'auth' | 'fail' | 'timeout' | 'network' | 'http'
+export type GdexResult<T> = { ok: true; r: T; status: number } | { ok: false; kind: GdexFailKind; error: string; status: number | null }
+
+/** Did the request possibly reach GDEX and get done? (timeout, network error, 5xx, unreadable answer) */
+export const isUnclear = (res: GdexResult<unknown>) => !res.ok && (res.kind === 'timeout' || res.kind === 'network' || res.kind === 'http')
+
+export interface GdexCallLog {
+  env: GdexEnv
+  operation: GdexOp
+  ok: boolean
+  httpStatus: number | null
+  /** GDEX's e (or our plain-words reason), secrets removed, max 300 chars. */
+  error: string | null
+  consignmentNo: string | null
+  ms: number
+}
+
+export interface GdexClientOptions {
+  config?: GdexConfig
+  fetchImpl?: typeof fetch
+  timeoutMs?: number
+  onCall?: (log: GdexCallLog) => void | Promise<void>
+}
+
+export interface CreateRcBody {
+  shipmentType: 'Parcel'
+  totalPiece: number
+  shipmentContent: string
+  shipmentWeight: number
+  isDangerousGoods: false
+  IsInsurance: false
+  senderName: string
+  senderMobile: string
+  senderEmail: string
+  senderAddress1: string
+  senderAddress2: string
+  senderAddress3: string
+  senderPostcode: string
+  senderCity: string
+  senderState: string
+  senderCountry: 'Malaysia'
+  orderID: string
+  note1: string
+  havePickup: true
+  pickupDate: string
+  parcelReadyTime: string
+  officeCloseTime: string
+  transportationId: string
+  isTrolley: false
+  remarks: string
+  consignmentPrintingSize: 'A5'
+}
+export interface CreateRcResult { ConsignmentNumber: string; pickupReferenceNo: string | null; pickupDate: string | null }
+export interface StatusDetail {
+  latestConsignmentNoteStatus: string | null
+  latestEnumStatus: string | null
+  /** A consignment number GDEX returned with the status (used by the lookup after a timeout). */
+  consignmentNumber: string | null
+  scans: { status: string; at: string | null; detail: string | null }[]
+}
+
+const str = (v: unknown): string | null => (v === null || v === undefined || v === '' ? null : String(v))
+const pick = (o: Record<string, unknown> | null | undefined, ...keys: string[]): unknown => {
+  if (!o || typeof o !== 'object') return undefined
+  const lower = new Map(Object.keys(o).map((k) => [k.toLowerCase(), k]))
+  for (const k of keys) {
+    const real = lower.get(k.toLowerCase())
+    if (real !== undefined && o[real] !== undefined && o[real] !== null) return o[real]
+  }
+  return undefined
+}
+
+export class GdexClient {
+  readonly config: GdexConfig
+  private readonly fetchImpl: typeof fetch
+  private readonly timeoutMs: number
+  private readonly onCall?: GdexClientOptions['onCall']
+
+  constructor(opts: GdexClientOptions = {}) {
+    this.config = opts.config ?? gdexConfig()
+    this.fetchImpl = opts.fetchImpl ?? fetch
+    this.timeoutMs = opts.timeoutMs ?? GDEX_TIMEOUT_MS
+    this.onCall = opts.onCall
+  }
+
+  get env(): GdexEnv | null { return this.config.env }
+
+  private clean(text: string): string {
+    return redact(text, this.config).replace(/\s+/g, ' ').trim().slice(0, 300)
+  }
+
+  private async log(op: GdexOp, res: GdexResult<unknown>, cn: string | null, started: number) {
+    if (!this.onCall || !this.config.env) return
+    try {
+      await this.onCall({
+        env: this.config.env, operation: op, ok: res.ok, httpStatus: res.status,
+        error: res.ok ? null : this.clean(res.error), consignmentNo: cn, ms: Date.now() - started,
+      })
+    } catch { /* the call log never breaks the call */ }
+  }
+
+  /** One HTTP attempt. Returns the raw answer or a failure (never throws). */
+  private async attempt(op: GdexOp, query: Record<string, string>, body: unknown, binary: boolean): Promise<GdexResult<unknown>> {
+    const method = GDEX_OPS[op]
+    const qs = new URLSearchParams(query).toString()
+    const url = `${this.config.baseUrl}/${op}${qs ? `?${qs}` : ''}`
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), this.timeoutMs)
+    let res: Response
+    try {
+      res = await this.fetchImpl(url, {
+        method,
+        headers: {
+          ApiToken: this.config.token,
+          'Ocp-Apim-Subscription-Key': this.config.subscriptionKey,
+          Accept: binary ? 'application/pdf, application/json' : 'application/json',
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : method === 'PUT' ? '' : undefined,
+        signal: ctrl.signal,
+        cache: 'no-store',
+      })
+    } catch (e) {
+      clearTimeout(timer)
+      const aborted = (e as Error)?.name === 'AbortError' || ctrl.signal.aborted
+      return aborted
+        ? { ok: false, kind: 'timeout', error: `GDEX did not answer within ${this.timeoutMs >= 1000 ? `${Math.round(this.timeoutMs / 1000)} s` : `${this.timeoutMs} ms`} (timeout)`, status: null }
+        : { ok: false, kind: 'network', error: `Could not reach GDEX: ${this.clean((e as Error)?.message ?? String(e))}`, status: null }
+    }
+    try {
+      if (res.status === 401) {
+        await res.text().catch(() => '')
+        return { ok: false, kind: 'auth', error: 'GDEX refused the token (401 Access Denied): check GDEX_API_TOKEN and GDEX_SUBSCRIPTION_KEY for this GDEX_ENV', status: 401 }
+      }
+      const type = (res.headers.get('content-type') ?? '').toLowerCase()
+      if (binary && res.ok && (type.includes('application/pdf') || type.includes('octet-stream'))) {
+        const buf = Buffer.from(await res.arrayBuffer())
+        return { ok: true, r: buf, status: res.status }
+      }
+      const text = await res.text()
+      let j: { s?: unknown; r?: unknown; e?: unknown } | null = null
+      try { j = JSON.parse(text) } catch { j = null }
+      if (j && typeof j === 'object' && 's' in j) {
+        if (String(j.s).toLowerCase() === 'success') return { ok: true, r: j.r, status: res.status }
+        const e = str(j.e) ?? (typeof j.r === 'string' ? j.r : null) ?? `GDEX answered "${String(j.s)}" without a reason`
+        return { ok: false, kind: 'fail', error: this.clean(e), status: res.status }
+      }
+      if (res.status >= 500) return { ok: false, kind: 'http', error: `GDEX error ${res.status}`, status: res.status }
+      if (!res.ok) return { ok: false, kind: 'fail', error: this.clean(`GDEX error ${res.status}${text ? `: ${text.slice(0, 160)}` : ''}`), status: res.status }
+      return { ok: false, kind: 'http', error: 'GDEX gave an answer XCMS cannot read', status: res.status }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** Call an allow-listed operation. GETs get one retry on timeout / network / 5xx. */
+  async call<T = unknown>(op: GdexOp, query: Record<string, string> = {}, body?: unknown, opts: { binary?: boolean; cn?: string | null } = {}): Promise<GdexResult<T>> {
+    if (!Object.prototype.hasOwnProperty.call(GDEX_OPS, op)) throw new Error(`GDEX operation not allowed: ${op}`)
+    const started = Date.now()
+    if (!this.config.env || this.config.missing.length) {
+      const res: GdexResult<T> = { ok: false, kind: 'not_configured', error: `GDEX is not set up: missing or wrong ${this.config.missing.join(', ')} in Vercel env`, status: null }
+      return res
+    }
+    let res = await this.attempt(op, query, body, !!opts.binary)
+    if (GDEX_OPS[op] === 'GET' && isUnclear(res)) res = await this.attempt(op, query, body, !!opts.binary)
+    const cn = opts.cn ?? (res.ok ? str(pick(res.r as Record<string, unknown>, 'ConsignmentNumber', 'consignmentNumber', 'consignmentNo')) : null)
+    await this.log(op, res, cn, started)
+    return res as GdexResult<T>
+  }
+
+  // ── The allow-list, one method each ───────────────────────────────────────────────────────
+
+  /** Is this postcode served? r is GDEX's own answer (true/false or an object). */
+  async postcodeValidity(postcode: string): Promise<GdexResult<{ valid: boolean; text: string }>> {
+    const res = await this.call('GetPostcodeValidity', { postcode })
+    if (!res.ok) return res
+    const r = res.r as unknown
+    const v = typeof r === 'boolean' ? r
+      : typeof r === 'string' ? /^(true|valid|yes|ok)/i.test(r)
+      : !!(pick(r as Record<string, unknown>, 'isValid', 'valid', 'IsValidPostcode', 'status') ?? r)
+    const text = typeof r === 'string' ? r : typeof r === 'boolean' ? (r ? 'Valid postcode' : 'Not served') : JSON.stringify(r).slice(0, 120)
+    return { ok: true, r: { valid: v, text }, status: res.status }
+  }
+
+  /** Pickup dates GDEX offers (max 5 days ahead), as YYYY-MM-DD. */
+  async pickupDates(accountNo: string, postcode: string): Promise<GdexResult<string[]>> {
+    const res = await this.call('GetPickupDateListing', { accountNo, postcode })
+    if (!res.ok) return res
+    const list = Array.isArray(res.r) ? res.r : []
+    const dates = list
+      .map((d) => (typeof d === 'string' ? d : str(pick(d as Record<string, unknown>, 'pickupDate', 'date', 'value'))))
+      .map((d) => (d ? d.slice(0, 10) : null))
+      .filter((d): d is string => !!d && /^\d{4}-\d{2}-\d{2}$/.test(d))
+    return { ok: true, r: [...new Set(dates)], status: res.status }
+  }
+
+  /** Optional time slots (parameters not confirmed in GDEX's docs; not used by the UI). */
+  async timeSlots(query: Record<string, string>): Promise<GdexResult<unknown>> {
+    return this.call('GetAvailablePickUpTimeSlots', query)
+  }
+
+  /** Book the RC pickup. NEVER retried: on an unclear answer, look the booking up first. */
+  async createRcShipment(body: CreateRcBody): Promise<GdexResult<CreateRcResult>> {
+    const res = await this.call('CreateRCShipment', {}, body)
+    if (!res.ok) return res
+    const r = (Array.isArray(res.r) ? res.r[0] : res.r) as Record<string, unknown> | null
+    const cn = str(pick(r, 'ConsignmentNumber', 'consignmentNumber', 'consignmentNo'))
+    if (!cn) return { ok: false, kind: 'http', error: 'GDEX said success but gave no consignment number', status: res.status }
+    return {
+      ok: true,
+      r: { ConsignmentNumber: cn, pickupReferenceNo: str(pick(r, 'pickupReferenceNo', 'PickupReferenceNo')), pickupDate: str(pick(r, 'pickupDate', 'PickupDate'))?.slice(0, 10) ?? null },
+      status: res.status,
+    }
+  }
+
+  /** The consignment note PDF: a PDF body, or base64 in the JSON r (both handled). */
+  async consignmentNotePdf(consignmentNo: string, accountNo: string, paperPrintingSize = 'A5'): Promise<GdexResult<Buffer>> {
+    const res = await this.call<unknown>('GetConsignmentNotePDF', { consignmentNo, accountNo, paperPrintingSize }, undefined, { binary: true, cn: consignmentNo })
+    if (!res.ok) return res
+    if (Buffer.isBuffer(res.r)) return isPdf(res.r) ? { ok: true, r: res.r, status: res.status } : { ok: false, kind: 'http', error: 'GDEX sent a file that is not a PDF', status: res.status }
+    const candidates: unknown[] = [res.r]
+    if (res.r && typeof res.r === 'object') candidates.push(...Object.values(res.r as Record<string, unknown>))
+    if (Array.isArray(res.r)) candidates.push(...res.r)
+    for (const c of candidates) {
+      if (typeof c !== 'string' || c.length < 40) continue
+      const b64 = c.replace(/^data:application\/pdf;base64,/i, '').replace(/\s+/g, '')
+      const buf = Buffer.from(b64, 'base64')
+      if (isPdf(buf)) return { ok: true, r: buf, status: res.status }
+    }
+    return { ok: false, kind: 'http', error: 'GDEX did not send a readable consignment note PDF', status: res.status }
+  }
+
+  async statusDetail(consignmentNumber: string): Promise<GdexResult<StatusDetail>> {
+    const res = await this.call('GetShipmentStatusDetail', { consignmentNumber }, undefined, { cn: consignmentNumber })
+    if (!res.ok) return res
+    const r = (Array.isArray(res.r) ? res.r[0] : res.r) as Record<string, unknown> | null
+    const list = pick(r, 'cnDetailStatusList')
+    const scans = (Array.isArray(list) ? list : []).map((x) => {
+      const o = x as Record<string, unknown>
+      return { status: str(pick(o, 'consignmentNoteStatus', 'status')) ?? '', at: str(pick(o, 'dateScan')), detail: str(pick(o, 'statusDetail')) }
+    })
+    return {
+      ok: true,
+      r: {
+        latestConsignmentNoteStatus: str(pick(r, 'latestConsignmentNoteStatus')),
+        latestEnumStatus: str(pick(r, 'latestEnumStatus')),
+        consignmentNumber: str(pick(r, 'consignmentNumber', 'ConsignmentNumber', 'consignmentNo', 'cnNumber')),
+        scans,
+      },
+      status: res.status,
+    }
+  }
+
+  /** Cancel a consignment (GDEX allows it only while Pending). Never retried. */
+  async cancelConsignment(consignmentNumber: string): Promise<GdexResult<unknown>> {
+    return this.call('CancelConsignment', { consignmentNumber }, undefined, { cn: consignmentNumber })
+  }
+
+  /** Cancel the pickup booking (parameter names not confirmed in GDEX's docs). Never retried. */
+  async cancelPickup(pickupReferenceNo: string, accountNo: string, cn: string | null): Promise<GdexResult<unknown>> {
+    return this.call('CancelPickUp', { pickupReferenceNo, accountNo }, undefined, { cn })
+  }
+}
+
+export const isPdf = (b: Buffer) => b.length > 4 && b.subarray(0, 5).toString('latin1') === '%PDF-'

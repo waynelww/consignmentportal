@@ -8,7 +8,9 @@ import {
   conversationText, currentDraft, label, loadConversation, logEvent, putGmailDraft, updateConversation,
   type CsDeps, type Loaded,
 } from './core'
+import { gdexAttachments, gdexCheckExtras } from '@/lib/gdex/draft-facts'
 import { gmailThreadLink } from './gmail'
+import type { MailAttachment } from './mime'
 import { quotedOrders } from './link'
 import { allowedFactsFor, customerOrdersIn, processConversation, runAddressStep, saveDraft } from './process'
 import { firmUpdateTime, nextBatches } from './time'
@@ -61,6 +63,8 @@ export async function recheck(deps: CsDeps, L: Loaded, draft: CsDraft, body: str
   const convo = conversationText(L.messages).map((m) => `[${m.direction === 'in' ? 'CUSTOMER' : 'XOCKS'} ${m.at}]\n${m.text}`).join('\n\n')
   const firstSubject = inbound[0]?.subject ?? L.conv.subject ?? ''
   const openActions = draft.actions.some((x) => !x.done)
+  // A GDEX return pickup reply: GDEX's name, the CN and the pickup date are facts here.
+  const gdex = await gdexCheckExtras(deps.db, draft.facts)
   const promisedLater = !!L.conv.promised_update_at && Date.parse(L.conv.promised_update_at) > deps.now.getTime()
   return runChecker(
     deps.ai,
@@ -68,14 +72,17 @@ export async function recheck(deps: CsDeps, L: Loaded, draft: CsDraft, body: str
       body, language: L.conv.language, topic: draft.topic ?? L.conv.topic ?? 'other', orderName: L.conv.shopify_order_name,
       customerOrders: customerOrdersIn(firstSubject, inboundText, await quotedOrders(deps.db, L.conv.id)),
       issueOpen: draft.kind !== 'reply' || L.conv.status === 'needs_person' || openActions || promisedLater,
-      carrier: status?.tracking_no ? status.courier : null,
-      allowedFacts: allowedFactsFor({
-        firm: dayTime(firm), batches: batches.map(dayTime), status, sopSteps: sop?.steps ?? '',
-        promised: L.conv.promised_update_at ? dayTime(new Date(L.conv.promised_update_at)) : null,
-      }),
-      allowedPromises: sop?.allowed_promises ?? [], allowedInstants: instants,
-      allowedText: `${sop?.steps ?? ''}\n${inboundText}\n${draft.body}`,
-      customerEmail: L.conv.customer_email, customerPhone: status?.customer.phone ?? null, trackingNo: status?.tracking_no ?? null,
+      carrier: gdex ? gdex.carrier : status?.tracking_no ? status.courier : null,
+      allowedFacts: [
+        ...allowedFactsFor({
+          firm: dayTime(firm), batches: batches.map(dayTime), status, sopSteps: sop?.steps ?? '',
+          promised: L.conv.promised_update_at ? dayTime(new Date(L.conv.promised_update_at)) : null,
+        }),
+        ...(gdex?.facts ?? []),
+      ],
+      allowedPromises: [...(sop?.allowed_promises ?? []), ...(gdex?.promises ?? [])], allowedInstants: instants,
+      allowedText: `${sop?.steps ?? ''}\n${inboundText}\n${draft.body}\n${gdex?.text ?? ''}`,
+      customerEmail: L.conv.customer_email, customerPhone: status?.customer.phone ?? null, trackingNo: gdex ? gdex.trackingNo : status?.tracking_no ?? null,
       settings: deps.settings, now: deps.now,
     },
     convo,
@@ -136,9 +143,16 @@ export async function runAction(deps: CsDeps, id: string, a: CsAction, actor: st
         d = r.deliver
       }
       const fresh = (await loadConversation(deps.db, id))!
+      // A GDEX pickup reply carries the consignment note PDF.
+      let attachments: MailAttachment[]
+      try {
+        attachments = await gdexAttachments(deps.db, d.facts)
+      } catch (e) {
+        return fail(`Not approved: ${(e as Error).message}`)
+      }
       let gmailId: string
       try {
-        gmailId = await putGmailDraft(deps.gmail, fresh.conv, fresh.messages, d.body, d.gmail_draft_id)
+        gmailId = await putGmailDraft(deps.gmail, fresh.conv, fresh.messages, d.body, d.gmail_draft_id, attachments)
       } catch (e) {
         const msg = `Gmail draft not saved: ${(e as Error).message.slice(0, 160)}`
         await log('gmail_error', msg)
@@ -156,7 +170,7 @@ export async function runAction(deps: CsDeps, id: string, a: CsAction, actor: st
       const c = await updateConversation(deps.db, id, {
         status: holding ? 'needs_person' : 'approved_draft_in_gmail', draft_missing_since: null, last_error: null,
       })
-      await log('approved', `v${d.version}${d.edited ? ' (edited)' : ''} → Gmail draft in the thread${holding ? '; still needs a person' : ''}`)
+      await log('approved', `v${d.version}${d.edited ? ' (edited)' : ''} → Gmail draft in the thread${attachments.length ? ` with ${attachments.map((x) => x.filename).join(', ')}` : ''}${holding ? '; still needs a person' : ''}`)
       await label(deps, c, holding ? 'needsPerson' : 'draftReady')
       return { ok: true, message: 'Draft is in Gmail: open it and press Send', gmailLink: gmailThreadLink(conv.gmail_thread_id) }
     }

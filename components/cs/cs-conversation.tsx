@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils'
 import { fmtDayTime } from '@/lib/orders/time'
 import { STATUS_LABELS, type CsConversation, type CsDraft, type CsMessage } from '@/lib/cs/types'
 import { Modal, StickyActionBar } from '@/components/shared/mobile'
+import { GdexCard } from '@/components/gdex/gdex-card'
 import { api, Badge, btnDark, btnLight, btnRed, input, LANG, topicLabel } from './shared'
 
 interface Data {
@@ -214,6 +215,9 @@ export function CsConversationPage({ id }: { id: string }) {
               <button data-testid="cs-order-set" className={btnLight} disabled={!!busy || !orderPick.trim()} type="submit">Set</button>
             </form>
           </section>
+
+          {/* GDEX return pickup (a person books; the AI only suggests it for change design / return topics) */}
+          {!isNotCs && <GdexCard convId={conv.id} onChanged={() => void load()} />}
 
           {/* Flexship card (address change that Flexship still has to make) */}
           {data.flexship && (

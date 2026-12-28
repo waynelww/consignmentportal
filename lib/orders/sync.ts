@@ -18,6 +18,7 @@ import { caseStuckAt, caseSummary, computeStage, courierFor, dueForStage, expect
 import { loadTargets } from './targets'
 import { addHoursSkippingSundays, dispatchHoursBetween, fmtDayTime } from './time'
 import { runFlexshipChase, type ChaseSummary, type SendWa } from './chase'
+import { realGdexDeps, runGdexSync, type GdexDeps, type GdexSyncResult } from '@/lib/gdex/pickups'
 import { COURIER_READ_MARKER, NO_FACTS, PLATFORM_READ_MARKER, loadOrderFacts } from './facts'
 import { MARKET_BACKFILL_DAYS, MARKET_WINDOW_S, backfillingChannels, defaultShopeeReader, defaultTikTokReader, fmtMarketSkus, marketCursorKey, marketOrderName, marketSkusPrefix, parseCheckpoint, platformScans, statusScans, type MarketChannel, type MarketCheckpoint, type MarketOrder, type MarketReader } from './marketplace'
 
@@ -48,6 +49,9 @@ export interface SyncDeps {
   /** TikTok / Shopee readers (read-only). null = not read this run. Default: the live reader when connected. */
   tiktok?: MarketReader | null
   shopee?: MarketReader | null
+  /** GDEX return pickups status refresh (open pickups, max 20 per run). null = skip. Default: the
+   * real client when GDEX_ENV / GDEX_API_TOKEN / GDEX_SUBSCRIPTION_KEY are set (else it skips itself). */
+  gdex?: GdexDeps | null
 }
 
 /** One marketplace channel's read this run. */
@@ -96,6 +100,7 @@ export interface SyncSummary {
   link?: { down: boolean; missing: number; lastImportAt: string | null; caseOpened?: boolean; alerted?: boolean; recovered?: boolean; refusedNotLink?: boolean }
   /** The Flexship chase (sync runs only). */
   chase?: ChaseSummary
+  gdex?: GdexSyncResult | { error: string }
 }
 
 
@@ -1127,6 +1132,16 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
         console.error('[order-tracker] Flexship chase failed:', summary.chase.error)
       }
     }
+    // GDEX return pickups: refresh open pickups (read-only status calls; arrival → in-app alert).
+    if (kind === 'sync' && deps.gdex !== null) {
+      try {
+        // Leave room for one more 20 s GDEX call before the route's time runs out.
+        summary.gdex = await runGdexSync(deps.gdex ?? realGdexDeps(db, clock()), { deadline: started + budget - 25_000, max: 20 })
+      } catch (e) {
+        summary.gdex = { error: redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 300) }
+        console.error('[order-tracker] GDEX refresh failed:', summary.gdex.error)
+      }
+    }
   } catch (e) {
     ok = false
     const msg = redactSecrets(e instanceof Error ? e.message : String(e))
@@ -1145,7 +1160,7 @@ export async function runOrderTracker(kind: RunKind, deps: SyncDeps = {}): Promi
         flexship_connected: summary.flexship.connected,
         flexship_ok: summary.flexship.connected ? summary.flexship.ok : null,
         flexship_error: summary.flexship.error ?? null,
-        summary: { region: summary.region, shopify: summary.shopify, tiktok: summary.tiktok, shopee: summary.shopee, flexship: summary.flexship, recompute: summary.recompute, link: summary.link, chase: summary.chase },
+        summary: { region: summary.region, shopify: summary.shopify, tiktok: summary.tiktok, shopee: summary.shopee, flexship: summary.flexship, recompute: summary.recompute, link: summary.link, chase: summary.chase, gdex: summary.gdex },
       }).eq('id', summary.runId)
     }
   }

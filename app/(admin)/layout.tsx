@@ -59,6 +59,7 @@ const NAV_SECTIONS = [
       { label: 'Shopee orders', href: '/admin/shopee', icon: ShoppingBag },
       { label: 'TikTok orders', href: '/admin/tiktok', icon: Music2 },
       { label: 'Customer service', href: '/admin/cs', icon: Inbox },
+      { label: 'GDEX pickups', href: '/admin/gdex', icon: Truck },
     ],
   },
   {
@@ -174,6 +175,7 @@ function getPageTitle(pathname: string): string {
     [/^\/admin\/shopee\/[^/]+$/, 'Shopee order'],
     [/^\/admin\/tiktok\/settings$/, 'TikTok orders · Settings'],
     [/^\/admin\/tiktok\/[^/]+$/, 'TikTok order'],
+    [/^\/admin\/gdex\/test-report$/, 'GDEX pickups · Test report'],
     [/^\/admin\/cs\/settings$/, 'Customer service · Settings'],
     [/^\/admin\/cs\/sops$/, 'Customer service · SOPs'],
     [/^\/admin\/cs\/[^/]+$/, 'Customer service · Conversation'],
@@ -193,6 +195,7 @@ function getPageTitle(pathname: string): string {
     '/admin/orders': 'Orders',
     '/admin/shopee': 'Shopee orders',
     '/admin/tiktok': 'TikTok orders',
+    '/admin/gdex': 'GDEX pickups',
     '/admin/cs': 'Customer service',
     '/admin/dashboard': 'Dashboard',
     '/admin/stores': 'Stores',
