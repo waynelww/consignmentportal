@@ -5,8 +5,20 @@ import { loadCmZones } from '@/lib/cm/catalog'
 import { isCmEligible } from '@/lib/cm/eligibility'
 import { fetchAll } from '@/lib/cm/fetch-all'
 import { apiError, csvDownload, dbError, json, readBody, wantsCsv } from '@/lib/cm/admin-http'
+import { loadOpeningStatus } from '@/lib/cm/opening-db'
+import { isLineCounted, openingGroupOf } from '@/lib/cm/opening'
 
-/** Go-live opening count: every eligible zone row (listed or not), and the confirm that runs once. */
+interface DraftLine {
+  product_id: string; display: number | null; back: number | null
+  counted_by_staff: string | null; counted_by_user: string | null; counted_at: string | null; updated_at: string
+  confirmed_at: string | null; prev_display: number | null; prev_back: number | null; prev_total: number | null
+}
+
+/**
+ * Go-live opening count (admins only; PTs never see this): every eligible zone row (listed or
+ * not), the PT draft in progress on the till (who, how many), and after the confirm who did it and
+ * the opening count against the XCMS quantity it replaced (the 'opening' adjustments), with a CSV.
+ */
 export async function GET(request: NextRequest) {
   const auth = await requireCmAdmin()
   if ('error' in auth) return auth.error
@@ -28,23 +40,88 @@ export async function GET(request: NextRequest) {
         .range(a, b))
     const total = new Map(levels.map((l) => [l.product_id, Number(l.quantity)]))
 
-    const rows = zones.map((z) => ({
-      product_id: z.product_id,
-      sku: z.sku,
-      name: z.name,
-      category: z.category,
-      on_list: z.active,
-      xcms_qty: total.get(z.product_id) ?? 0,
-      display: z.display,
-      back: z.back,
-    }))
+    // The draft lines PTs typed on the till (kept after the confirm as the record).
+    const [draftRes, status] = await Promise.all([
+      db.from('cm_opening_draft_lines')
+        .select('product_id, display, back, counted_by_staff, counted_by_user, counted_at, updated_at, confirmed_at, prev_display, prev_back, prev_total'),
+      loadOpeningStatus(db),
+    ])
+    if (draftRes.error) return dbError(draftRes.error)
+    const draft = (draftRes.data ?? []) as DraftLine[]
+    const byId = new Map(draft.map((d) => [d.product_id, d]))
+    const staffIds = [...new Set(draft.map((d) => d.counted_by_staff).filter((x): x is string => Boolean(x)))]
+    const userIds = [...new Set(draft.map((d) => d.counted_by_user).filter((x): x is string => Boolean(x)))]
+    const [staffRes, userRes] = await Promise.all([
+      staffIds.length ? db.from('cm_staff').select('id, name').in('id', staffIds) : Promise.resolve({ data: [] as { id: string; name: string }[] }),
+      userIds.length ? db.from('profiles').select('id, full_name').in('id', userIds) : Promise.resolve({ data: [] as { id: string; full_name: string | null }[] }),
+    ])
+    const who = new Map<string, string>()
+    for (const r of (staffRes.data ?? []) as { id: string; name: string }[]) who.set(r.id, r.name)
+    for (const r of (userRes.data ?? []) as { id: string; full_name: string | null }[]) who.set(r.id, r.full_name || 'Admin')
+    const counter = (d: DraftLine | undefined) => (d ? who.get(d.counted_by_staff ?? '') ?? who.get(d.counted_by_user ?? '') ?? null : null)
 
-    if (wantsCsv(request.nextUrl.searchParams)) {
-      return csvDownload('cm-opening-count',
-        ['sku', 'name', 'category', 'on_list', 'xcms_qty', 'display', 'back'],
-        rows.map((r) => [r.sku, r.name, r.category, r.on_list, r.xcms_qty, r.display, r.back]))
+    const live = settings.data.baseline_at != null
+    const rows = zones.map((z) => {
+      const d = byId.get(z.product_id)
+      return {
+        product_id: z.product_id,
+        sku: z.sku,
+        name: z.name,
+        category: z.category,
+        group: openingGroupOf(z.name, z.category),
+        on_list: z.active,
+        xcms_qty: total.get(z.product_id) ?? 0,
+        display: z.display,
+        back: z.back,
+        // What PTs typed on the till (before the confirm), or what was confirmed (after).
+        pt_display: d?.display ?? null,
+        pt_back: d?.back ?? null,
+        counted_by: counter(d),
+        counted_at: d?.counted_at ?? null,
+        // After the confirm: XCMS's figures it replaced (the 'opening' adjustment).
+        prev_display: d?.confirmed_at ? d.prev_display : null,
+        prev_back: d?.confirmed_at ? d.prev_back : null,
+        prev_total: d?.confirmed_at ? d.prev_total : null,
+        difference: d?.confirmed_at && d.prev_total != null && d.display != null && d.back != null ? d.display + d.back - d.prev_total : null,
+      }
+    })
+
+    // The PT draft in progress: how many listed SKUs are counted, and by whom.
+    const listed = rows.filter((r) => r.on_list)
+    const countedRows = listed.filter((r) => isLineCounted({ display: r.pt_display, back: r.pt_back }))
+    const byWho = new Map<string, number>()
+    for (const r of countedRows) if (r.counted_by) byWho.set(r.counted_by, (byWho.get(r.counted_by) ?? 0) + 1)
+    const lastAt = draft.reduce<string | null>((m, d) => (!m || d.updated_at > m ? d.updated_at : m), null)
+    const draftSummary = {
+      counted: countedRows.length,
+      total: listed.length,
+      started: draft.length > 0,
+      last_saved_at: lastAt,
+      by: [...byWho.entries()].map(([name, skus]) => ({ name, skus })).sort((a, b) => b.skus - a.skus),
     }
-    return json({ live: settings.data.baseline_at != null, baseline_at: settings.data.baseline_at, rows })
+
+    const params = request.nextUrl.searchParams
+    if (wantsCsv(params)) {
+      if (live) {
+        const confirmedRows = rows.filter((r) => r.prev_total != null)
+        return csvDownload('cm-opening-vs-previous',
+          ['sku', 'name', 'group', 'previous_xcms_display', 'previous_xcms_back', 'previous_xcms_total',
+            'opening_display', 'opening_back', 'opening_total', 'difference', 'counted_by', 'counted_at', 'confirmed_by', 'confirmed_at'],
+          confirmedRows.map((r) => [r.sku, r.name, r.group, r.prev_display, r.prev_back, r.prev_total,
+            r.pt_display, r.pt_back, (r.pt_display ?? 0) + (r.pt_back ?? 0), r.difference, r.counted_by, r.counted_at,
+            status.by_name, status.baseline_at]))
+      }
+      return csvDownload('cm-opening-count',
+        ['sku', 'name', 'category', 'on_list', 'xcms_qty', 'display', 'back', 'pt_display', 'pt_back', 'counted_by', 'counted_at'],
+        rows.map((r) => [r.sku, r.name, r.category, r.on_list, r.xcms_qty, r.display, r.back, r.pt_display, r.pt_back, r.counted_by, r.counted_at]))
+    }
+    return json({
+      live,
+      baseline_at: settings.data.baseline_at,
+      confirmed: live ? { at: settings.data.baseline_at, by_name: status.by_name } : null,
+      draft: draftSummary,
+      rows,
+    })
   } catch (e) {
     return dbError({ message: e instanceof Error ? e.message : String(e) })
   }

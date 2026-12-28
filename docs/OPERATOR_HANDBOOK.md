@@ -2717,6 +2717,11 @@ bonuses and products-sold never read CM data, and CM never reads event data.
 - **Independence:** a test shift never blocks a real shift and a real shift never
   blocks a test shift (each mode has its own single open shift). Test mode works
   **before go-live**; it does not need the baseline count.
+- **Practice opening count:** before or after go-live, a test PT can tap **"Practise the
+  opening count"** on Home. It is the same blind screen, on `cm_test_stock_zones` and
+  `cm_test_opening_draft_lines`. Confirming it (`cm_test_confirm_opening`) sets only the sandbox
+  zones and `cm_settings.test_baseline_at`; it **never** sets `baseline_at`. It runs once until
+  Reset test data, which also clears the test draft lines and `test_baseline_*`.
 - **Mixing is refused:** a real PT and a test PT cannot be signed in on the same
   device at once (login returns 409). A PT on the wrong-mode shift gets
   `CM:MODE_MISMATCH`.
@@ -2932,6 +2937,9 @@ straight into CM **BACK** stock.
   directly. Pictures in `docs/guides/cm/screens/13-restock-count/` are from the mocked test data
   (`scripts/guides/cm-mocks.ts`: test PTs, test events, TEST sock tiles), captured with
   `ONLY=13 npx tsx scripts/guides/cm-screens.ts`.
+- **Help guide topic 14** "Opening count (first day)" / "Kiraan pembukaan (hari pertama)" (9 steps,
+  BM and EN, `docs/guides/cm/screens/14-opening-count/`, `ONLY=14`); the `?` on the opening count
+  screen opens it directly (`SCREEN_TOPIC.opening = 14`).
 - **Verified:** `supabase/tests/cm_incoming_scenario.sql` passes on scratch Postgres 16 with
   migrations 20261208–20261221 (BACK only, Office untouched, ledger, idempotent retry, every
   refusal, test sandbox only, void refused when short then reverses, reset). Not yet run in a
@@ -3012,14 +3020,75 @@ straight into CM **BACK** stock.
 3. Settings → Par: default 6, adjust per SKU if needed.
 4. Settings → Default opening float.
 5. Settings → Staff + PINs: add each CM PT and generate their PIN (shown once).
-6. Settings → Go-live opening count: count Display and Back for every SKU on the
-   list and confirm. This runs **once** (`cm_settings.baseline_at`). Differences
-   from the current XCMS quantity are logged as opening adjustments, not shift
-   variance. `/cm` refuses sales and counts until this is confirmed.
-7. Test PTs can practise any time before this step; their data never reaches real
-   reports (see Test mode).
-8. Open `/cm` on the till device, PIN login, open the first shift of the day
-   (`shift/open`, with the float). Later shifts start through the handover.
+6. Apply `20261229_cm_opening_till.sql` **before** deploying the till opening count code (the
+   till state route and `/api/cm/opening` read its columns and table). Review it in its PR first.
+7. **Go-live day (29 Dec 2026): the PT on duty does the opening count on the till.** `/cm`,
+   PIN login. While `baseline_at` is null a real PT's Home shows **"Opening count"** (first day on
+   the XCMS till) instead of Start shift; selling, refills, write-offs, exchanges, restock counts
+   and opening a shift stay blocked.
+   - **Blind:** the screen shows only SKU, name and colour/length, and two empty boxes per SKU
+     (Display, Back). Never the XCMS quantity, an expected figure, a difference, cost or value.
+     Whole numbers ≥ 0. A SKU is counted only when both boxes are filled (0 typed on purpose).
+   - Grouped by length (Ankle, Half, Crew, Kids, No Show, Raya, Special Patches), with a search
+     (SKU or name), a **"Not counted yet"** filter and a progress line ("132 of 225 counted").
+   - **Saved as it goes** to the server (`cm_opening_draft_lines`), about a second after typing.
+     Any PT signed in on any device can carry on; each line keeps who counted it and when.
+     **Online only:** offline it shows "No connection — your count is saved up to …" and queues
+     nothing.
+   - **Review:** totals per group (the PTs' own numbers) and the SKUs still empty. Then
+     **Confirm opening count** → PIN again → confirm. The confirm builds the rows from the
+     server draft (not the phone), needs every SKU on the list with both boxes filled, and runs
+     **once**: a second confirm gets "Already done by <name> at <time>".
+   - After it: **"The till is live"** → **Start shift** (the normal float flow).
+   - Differences from the previous XCMS quantity are logged as `'opening'` adjustments (and a
+     `stock_transfers` row per SKU, from or to the CM location only), not shift variance.
+     Office (HQ) stock, other locations and Shopify are never touched.
+8. **Admin fallback:** Settings → Go-live opening count still confirms it from the admin side
+   (same SQL path, `cm_confirm_opening`). The tab shows the PT draft progress (counted / total,
+   who counted how many, last save) and starts its boxes from the PTs' numbers. After the
+   confirm it shows who confirmed and when, and an **admin-only** table of the opening count vs
+   the previous XCMS quantity (with "Only differences" and a CSV,
+   `cm-opening-vs-previous.csv`). PTs never see this. The Overview shows **"Till not live —
+   opening count in progress (x/y)"** until it is confirmed.
+9. Test PTs can practise any time (see Test mode → Practice opening count); their data never
+   reaches real reports.
+10. Later shifts start through the handover.
+
+**Opening count on the till — data and code (`20261229_cm_opening_till.sql`):**
+- `cm_settings` new columns: `baseline_by_staff` (→ `cm_staff`, the PT who confirmed on the till),
+  `baseline_by_user` (→ `profiles`, the admin who confirmed in Settings), `test_baseline_at`,
+  `test_baseline_by_staff`.
+- `cm_opening_draft_lines` (one row per SKU: `display`, `back` (null = empty box),
+  `counted_by_staff`, `counted_by_user`, `counted_at`, `updated_at`, `confirmed_at`,
+  `prev_display`, `prev_back`, `prev_total`). **Kept after the confirm** and marked
+  `confirmed_at`, with the XCMS figures it replaced: it is the permanent per-SKU record behind the
+  admin vs-previous view and CSV. Lines for SKUs not on the list are deleted at the confirm.
+  `cm_test_opening_draft_lines` is the practice copy (no prev or admin columns).
+- Both tables: RLS on, **no policies**; `REVOKE ALL` from PUBLIC, anon, authenticated; service
+  role only (SELECT/INSERT/UPDATE/DELETE).
+- Functions (all `SET search_path = public`, `REVOKE ALL` from PUBLIC/anon/authenticated,
+  `EXECUTE` to service_role only):
+  - `cm_confirm_opening_apply(p_actor, p_staff, p_rows, p_listed_only)` — the **one** code path
+    (exactly one of admin or PT; `FOR UPDATE` on `cm_settings`; `CM:BASELINE_DONE`,
+    `CM:DUPLICATE_SKU`, `CM:COUNT_INCOMPLETE`, `CM:BAD_COUNT`, `CM:NOT_ELIGIBLE`,
+    `CM:NOT_ON_LIST`). Sets `baseline_at` and `baseline_by_staff` / `baseline_by_user`.
+  - `cm_confirm_opening(p_actor, p_rows)` — the admin wrapper (Settings).
+  - `cm_confirm_opening_by_staff(p_staff, p_rows)` — the till: `CM:STAFF_INACTIVE` unless the PT
+    is active, `CM:MODE_MISMATCH` for a test PT; then only SKUs on the list.
+  - `cm_opening_save_draft(p_staff, p_lines)` — saves draft lines (real or practice by the PT's
+    `is_test`); both boxes null deletes the line; who/when changes only when a value changes.
+  - `cm_test_confirm_opening(p_staff, p_rows)` — the practice confirm (sandbox only, once).
+  - `cm_test_reset()` — redefined to also clear test draft lines and `test_baseline_*`.
+- Routes (CM PT session, `xcms_cm` cookie): `GET /api/cm/opening` (the blind list: SKU, name,
+  group, what PTs typed, who and when — **no `xcms_qty` or any expected figure**),
+  `PUT /api/cm/opening` `{staff_id, lines:[{product_id, display, back}]}` (save draft),
+  `POST /api/cm/opening` `{staff_id, pin}` (confirm; a wrong PIN is 400 so the till keeps the
+  session). `GET /api/cm/state` carries `opening {needed, practice_done, counted_skus,
+  total_skus}`. Admin: `GET /api/admin/cm/opening` adds `draft` and `confirmed`, and the CSV is
+  the vs-previous CSV once live.
+- **Special Patches:** on 28 Dec 2026 the 27 Special Patches zone rows were inactive and not
+  eligible (`cm_is_eligible`), so they are not on the count. Put them on the SKU list (and make
+  them eligible) before go-live if they are to be counted.
 
 ### CM PT pay (weekly part-timer pay, `/admin/central-market/pt-pay`)
 
@@ -3059,8 +3128,9 @@ deploying the code** (the CM staff API selects the new bank columns).
   Everything in sen, rounded to 2 dp.
 
 **Sales source — chosen per day** by `CM_TILL_START` in `lib/cm/pt-pay-config.ts`
-(`'2026-12-28'`, MYT). A week that spans it mixes the two (Thu 24 – Wed 30 Dec 2026: Shopify
-24–27, till 28–30); the week page says so ("Sales: Shopify POS 24–27 Dec · XCMS till 28–30 Dec").
+(`'2026-12-29'`, MYT; moved from 28 Dec on 28 Dec 2026, when the go-live opening count moved onto
+the till). A week that spans it mixes the two (Thu 24 – Wed 30 Dec 2026: Shopify 24–28, till
+29–30); the week page says so ("Sales: Shopify POS 24–28 Dec · XCMS till 29–30 Dec").
 - **Days before the cutover: Shopify POS orders** (read-only, existing admin token, `read_orders`).
   Orders by `processed_at` for the MYT week, `test:false -status:cancelled`, paged 250 at a time;
   kept only if `retailLocation.name` is exactly "Central Market (Kiosk)" and not cancelled/test
@@ -3090,7 +3160,7 @@ deploying the code** (the CM staff API selects the new bank columns).
   `{h, s, src}`, `totals.day_sources`, `sales_fetched_at`, `sales_source_note`), so an approved
   week never changes if Shopify or the till later does.
 
-**Roster suggestions (till days).** From 28 Dec the roster shows **"Suggested from till"** per
+**Roster suggestions (till days).** From 29 Dec the roster shows **"Suggested from till"** per
 shift: the PT signed in on the till (`cm_shifts` + `cm_shift_staff`, not test) for the most
 minutes inside the shift's hours (at least 30). It is only a suggestion: **Use** saves that
 slot like picking the PT by hand; nothing is saved or approved by itself.

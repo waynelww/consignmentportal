@@ -46,10 +46,10 @@ export const PAY_WEEK_START_DOW = 4
  *    fallback when the token can't read orders but has read_reports);
  *  - days ON/AFTER CM_TILL_START: XCMS's own till (cm_sales, not test, not voided). Shopify
  *    is then only checked for the "sales still rung on Shopify" flag.
- * A week that spans the date mixes the two (e.g. Thu 24 – Wed 30 Dec 2026: Shopify 24–27,
- * till 28–30). Change the date here and every calculation follows.
+ * A week that spans the date mixes the two (e.g. Thu 24 – Wed 30 Dec 2026: Shopify 24–28,
+ * till 29–30). Change the date here and every calculation follows.
  */
-export const CM_TILL_START = '2026-12-28'
+export const CM_TILL_START = '2026-12-29'
 export type PtSalesSource = 'shopify' | 'till'
 export const salesSourceFor = (day: string): PtSalesSource => (day >= CM_TILL_START ? 'till' : 'shopify')
 export const SOURCE_LABEL: Record<PtSalesSource, string> = { shopify: 'Shopify POS', till: 'XCMS till' }

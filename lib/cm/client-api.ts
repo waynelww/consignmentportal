@@ -16,7 +16,7 @@ export function reportNet(up: boolean) {
 
 export async function cmCall<T>(
   url: string,
-  opts: { method?: 'GET' | 'POST'; body?: unknown; timeoutMs?: number } = {},
+  opts: { method?: 'GET' | 'POST' | 'PUT'; body?: unknown; timeoutMs?: number } = {},
 ): Promise<CmCall<T>> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 15000)

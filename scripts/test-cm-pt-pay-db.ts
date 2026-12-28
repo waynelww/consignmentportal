@@ -21,7 +21,7 @@ const ADMIN = '00000000-0000-4000-8000-00000000a001'
 const OPS = '00000000-0000-4000-8000-00000000a002'
 const WEEK = '2026-12-17'
 const LATE = '2026-12-31' // spans Dec → Jan 2027; fully after the till switch (XCMS till)
-const SPAN = '2026-12-24' // Thu 24 – Wed 30 Dec: Shopify 24–27, XCMS till 28–30
+const SPAN = '2026-12-24' // Thu 24 – Wed 30 Dec: Shopify 24–28, XCMS till 29–30
 
 let passed = 0
 async function step(name: string, fn: () => Promise<void>) {
@@ -308,37 +308,37 @@ async function main() {
   })
 
 
-  // ── Sales source by date (CM_TILL_START = 2026-12-28) ─────────────────────
-  await step('week spanning the switch: Shopify for 24–27 Dec, XCMS till (not test, not voided) for 28–30; flags', async () => {
+  // ── Sales source by date (CM_TILL_START = 2026-12-29; 28 Dec is still Shopify) ─────────────────────
+  await step('week spanning the switch: Shopify for 24–28 Dec, XCMS till (not test, not voided) for 29–30; flags', async () => {
     await P.saveRosterSlot(db, { business_day: '2026-12-24', shift: 'morning', staff_id: A, note: '' }, ADMIN)
-    await P.saveRosterSlot(db, { business_day: '2026-12-28', shift: 'morning', staff_id: B, note: '' }, ADMIN)
-    const sh = await tillShift('2026-12-28', B, [
+    await P.saveRosterSlot(db, { business_day: '2026-12-29', shift: 'morning', staff_id: B, note: '' }, ADMIN)
+    const sh = await tillShift('2026-12-29', B, [
       { staff: B, role: 'owner', from: [9, 55], to: [16, 5] },
       { staff: A, role: 'helper', from: [15, 0], to: [22, 0] },
     ])
-    await tillSale(sh, B, '2026-12-28', 11, 450)
-    await tillSale(sh, B, '2026-12-28', 11, 999, { voided: true })
-    await tillSale(sh, B, '2026-12-28', 12, 333, { test: true })
-    const t = await tillShift('2026-12-28', C, [{ staff: C, role: 'owner', from: [10, 0], to: [22, 0] }], true) // a test shift
-    await tillSale(t, C, '2026-12-28', 13, 50, { test: true })
+    await tillSale(sh, B, '2026-12-29', 11, 450)
+    await tillSale(sh, B, '2026-12-29', 11, 999, { voided: true })
+    await tillSale(sh, B, '2026-12-29', 12, 333, { test: true })
+    const t = await tillShift('2026-12-29', C, [{ staff: C, role: 'owner', from: [10, 0], to: [22, 0] }], true) // a test shift
+    await tillSale(t, C, '2026-12-29', 13, 50, { test: true })
     sales = [
       { h: utc('2026-12-24', 11), s: 300 }, // Shopify day: counted
-      { h: utc('2026-12-28', 12), s: 80 }, // Shopify after the switch: NOT counted, flagged
+      { h: utc('2026-12-29', 12), s: 80 }, // Shopify after the switch: NOT counted, flagged
     ]
     const { week, result } = await P.calculateWeek(db, SPAN, ADMIN, 'calculated', fakeShopify)
-    assert.ok(week.sales_source_note.startsWith('Sales: Shopify POS 24–27 Dec · XCMS till 28–30 Dec'), week.sales_source_note)
-    assert.deepEqual(week.totals.day_sources!.map((d) => d.source), ['shopify', 'shopify', 'shopify', 'shopify', 'till', 'till', 'till'])
+    assert.ok(week.sales_source_note.startsWith('Sales: Shopify POS 24–28 Dec · XCMS till 29–30 Dec'), week.sales_source_note)
+    assert.deepEqual(week.totals.day_sources!.map((d) => d.source), ['shopify', 'shopify', 'shopify', 'shopify', 'shopify', 'till', 'till'])
     assert.deepEqual((week.hourly_sales as { h: string; s: number; src: string }[]).map((h) => [h.h, h.s, h.src]),
-      [['2026-12-24T03:00:00Z', 300, 'shopify'], ['2026-12-28T03:00:00Z', 450, 'till']])
+      [['2026-12-24T03:00:00Z', 300, 'shopify'], ['2026-12-29T03:00:00Z', 450, 'till']])
     const lines = await P.loadLines(db, week.id)
     assert.deepEqual(lines.map((l) => [l.business_day, l.staff_name, Number(l.sales), l.pay === null ? null : Number(l.pay)]),
-      [['2026-12-24', 'Test PT Aina', 300, 60], ['2026-12-28', 'Test PT Badrul', 450, 80]])
+      [['2026-12-24', 'Test PT Aina', 300, 60], ['2026-12-29', 'Test PT Badrul', 450, 80]])
     assert.equal(result.total_sales, 750)
     const f = (week.totals.flags ?? []).map((x) => [x.kind, (x as { business_day?: string }).business_day, (x as { sales?: number }).sales ?? null])
-    assert.deepEqual(f.map((x) => x[0]).sort(), ['shopify_after_till', 'till_no_sales', 'till_no_sales'])
-    assert.deepEqual(f.find((x) => x[0] === 'shopify_after_till'), ['shopify_after_till', '2026-12-28', 80])
-    // Calculated mid-week (Tue 29 Dec 13:00 MYT): 29 and 30 have not ended, so no "no till sales" for them.
-    const mid = await P.calculateWeek(db, SPAN, ADMIN, 'calculated', fakeShopify, new Date('2026-12-29T05:00:00Z'))
+    assert.deepEqual(f.map((x) => x[0]).sort(), ['shopify_after_till', 'till_no_sales'])
+    assert.deepEqual(f.find((x) => x[0] === 'shopify_after_till'), ['shopify_after_till', '2026-12-29', 80])
+    // Calculated mid-week (Wed 30 Dec 13:00 MYT): 29 has sales and 30 has not ended, so no "no till sales" flag.
+    const mid = await P.calculateWeek(db, SPAN, ADMIN, 'calculated', fakeShopify, new Date('2026-12-30T05:00:00Z'))
     assert.deepEqual((mid.week.totals.flags ?? []).map((x) => x.kind), ['shopify_after_till'])
     await P.calculateWeek(db, SPAN, ADMIN, 'calculated', fakeShopify) // back to the pinned clock
   })
@@ -347,8 +347,8 @@ async function main() {
     const before = (await P.loadRoster(db, SPAN)).length
     const sug = await P.rosterSuggestions(db, SPAN, new Set())
     assert.deepEqual(sug.map((x) => [x.business_day, x.shift, x.staff_id, x.minutes, x.others.map((o) => o.staff_id)]), [
-      ['2026-12-28', 'morning', B, 360, [A]], // B 10:00–16:00, A 15:00–16:00 (60 min); test shift ignored
-      ['2026-12-28', 'evening', A, 360, []], // B's 5 min after 4pm is under 30 min
+      ['2026-12-29', 'morning', B, 360, [A]], // B 10:00–16:00, A 15:00–16:00 (60 min); test shift ignored
+      ['2026-12-29', 'evening', A, 360, []], // B's 5 min after 4pm is under 30 min
     ])
     assert.equal((await P.loadRoster(db, SPAN)).length, before, 'suggestions saved a roster slot')
     assert.deepEqual(await P.rosterSuggestions(db, WEEK, new Set()), [], 'no suggestions before the till switch')

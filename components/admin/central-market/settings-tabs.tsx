@@ -17,34 +17,44 @@ import { ResponsiveTable } from '@/components/shared/mobile'
 // ─── Opening count ──────────────────────────────────────────────────────────
 
 interface OpeningRow {
-  product_id: string; sku: string; name: string; category: string; on_list: boolean
+  product_id: string; sku: string; name: string; category: string; group: string; on_list: boolean
   xcms_qty: number; display: number; back: number
+  pt_display: number | null; pt_back: number | null; counted_by: string | null; counted_at: string | null
+  prev_display: number | null; prev_back: number | null; prev_total: number | null; difference: number | null
+}
+interface OpeningData {
+  live: boolean
+  baseline_at: string | null
+  confirmed: { at: string; by_name: string | null } | null
+  draft: { counted: number; total: number; started: boolean; last_saved_at: string | null; by: { name: string; skus: number }[] }
+  rows: OpeningRow[]
 }
 
 export function OpeningTab() {
-  const { data, error, loading, reload } = useCmData<{ live: boolean; baseline_at: string | null; rows: OpeningRow[] }>('/api/admin/cm/opening')
+  const { data, error, loading, reload } = useCmData<OpeningData>('/api/admin/cm/opening')
   const [draft, setDraft] = useState<Record<string, { display: string; back: string }>>({})
   const [busy, setBusy] = useState(false)
+  const [onlyDiff, setOnlyDiff] = useState(false)
 
   if (loading && !data) return <div className="h-40 bg-gray-100 animate-pulse rounded-lg" />
   if (!data) return <ErrorBanner message={error ?? 'Could not load the opening count'} />
 
   const onList = data.rows.filter((r) => r.on_list)
-  const filled = onList.filter((r) => {
-    const d = draft[r.product_id]
-    return d && d.display.trim() !== '' && d.back.trim() !== ''
-  }).length
+  // Admin boxes start from what the PTs typed on the till; the admin can change them.
+  const valueOf = (r: OpeningRow, key: 'display' | 'back') =>
+    draft[r.product_id]?.[key] ?? (key === 'display' ? (r.pt_display ?? '') : (r.pt_back ?? '')).toString()
+  const filled = onList.filter((r) => valueOf(r, 'display').trim() !== '' && valueOf(r, 'back').trim() !== '').length
   const allFilled = onList.length > 0 && filled === onList.length
 
-  function set(id: string, key: 'display' | 'back', value: string) {
-    setDraft((prev) => ({ ...prev, [id]: { display: prev[id]?.display ?? '', back: prev[id]?.back ?? '', [key]: value } }))
+  function set(r: OpeningRow, key: 'display' | 'back', value: string) {
+    setDraft((prev) => {
+      const cur = prev[r.product_id] ?? { display: valueOf(r, 'display'), back: valueOf(r, 'back') }
+      return { ...prev, [r.product_id]: { ...cur, [key]: value } }
+    })
   }
 
   async function confirm() {
-    const rows = onList.map((r) => {
-      const d = draft[r.product_id]
-      return { product_id: r.product_id, display: Number(d.display), back: Number(d.back) }
-    })
+    const rows = onList.map((r) => ({ product_id: r.product_id, display: Number(valueOf(r, 'display')), back: Number(valueOf(r, 'back')) }))
     if (rows.some((r) => !Number.isInteger(r.display) || !Number.isInteger(r.back) || r.display < 0 || r.back < 0)) {
       toast.error('Every count must be a whole number, 0 or more')
       return
@@ -63,29 +73,85 @@ export function OpeningTab() {
     }
   }
 
+  if (data.live) {
+    const confirmed = data.rows.filter((r) => r.prev_total != null)
+    const shown = onlyDiff ? confirmed.filter((r) => (r.difference ?? 0) !== 0) : confirmed
+    const diffs = confirmed.filter((r) => (r.difference ?? 0) !== 0).length
+    return (
+      <div className="space-y-4">
+        <ErrorBanner message={error} />
+        <div data-testid="opening-confirmed" className="rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-sm px-4 py-3">
+          Go-live opening count confirmed {fmtTime(data.baseline_at)}{data.confirmed?.by_name ? ` by ${data.confirmed.by_name}` : ''}. Central Market is live.
+          Changes now go through Stock → Manual adjustment.
+        </div>
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <p className="text-sm font-semibold text-gray-900">Opening count vs previous XCMS qty</p>
+            <p className="text-xs text-gray-500">Admins only. The difference is the &lsquo;opening&rsquo; adjustment. {diffs} of {confirmed.length} SKUs changed.</p>
+          </div>
+          <div className="flex gap-2 items-center">
+            <label className="text-xs text-gray-600 flex items-center gap-1.5 min-h-[40px]">
+              <input type="checkbox" checked={onlyDiff} onChange={(e) => setOnlyDiff(e.target.checked)} data-testid="opening-only-diff" /> Only differences
+            </label>
+            <CsvLink href="/api/admin/cm/opening?format=csv" />
+          </div>
+        </div>
+        <div className={TABLE_WRAP}>
+          <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100" data-testid="opening-vs-table">
+            <thead className="bg-gray-50">
+              <tr>
+                <th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>Previous XCMS</th>
+                <th className={TH}>Display</th><th className={TH}>Back</th><th className={TH}>Opening total</th><th className={TH}>Difference</th><th className={TH}>Counted by</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {shown.map((r) => (
+                <tr key={r.product_id}>
+                  <td className={TD + ' font-medium'}>{r.sku}</td>
+                  <td className={TD}>{r.name}</td>
+                  <td className={TD + ' tabular-nums'}>{r.prev_total}</td>
+                  <td className={TD + ' tabular-nums'}>{r.pt_display}</td>
+                  <td className={TD + ' tabular-nums'}>{r.pt_back}</td>
+                  <td className={TD + ' tabular-nums'}>{(r.pt_display ?? 0) + (r.pt_back ?? 0)}</td>
+                  <td className={cn(TD, 'tabular-nums font-semibold', (r.difference ?? 0) > 0 ? 'text-emerald-700' : (r.difference ?? 0) < 0 ? 'text-red-700' : 'text-gray-400')}>
+                    {(r.difference ?? 0) > 0 ? `+${r.difference}` : r.difference}
+                  </td>
+                  <td className={TD + ' text-xs text-gray-500'}>{r.counted_by ?? '—'}{r.counted_at ? ` · ${fmtTime(r.counted_at)}` : ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table></ResponsiveTable>
+        </div>
+        {confirmed.length === 0 && <Empty>No per-SKU record for this opening count (it was confirmed before the till count shipped).</Empty>}
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-4">
       <ErrorBanner message={error} />
-      {data.live ? (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-sm px-4 py-3">
-          Go-live opening count confirmed {fmtTime(data.baseline_at)}. Central Market is live. Changes now go through Stock → Manual adjustment.
-        </div>
-      ) : (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 text-amber-800 text-sm px-4 py-3">
-          <p className="font-medium">Run this once, when the shop stock is counted.</p>
-          <p className="mt-1">Count every listed SKU into Display and Back. Confirming sets both zones and makes the shop live. It cannot be run again.</p>
-        </div>
-      )}
+      <div className="rounded-lg border border-amber-200 bg-amber-50 text-amber-800 text-sm px-4 py-3">
+        <p className="font-medium">The PT on duty does this on the till (/cm) on the first day.</p>
+        <p className="mt-1">They count every listed SKU into Display and Back, blind, then confirm with their PIN. You can also confirm it here. It runs once.</p>
+      </div>
+
+      <div data-testid="opening-draft-progress" className="rounded-lg border border-gray-200 bg-white text-sm px-4 py-3">
+        <p className="font-semibold text-gray-900">PT count on the till: {data.draft.counted} of {data.draft.total} counted</p>
+        {data.draft.started ? (
+          <p className="text-gray-600 mt-1">
+            {data.draft.by.length ? data.draft.by.map((b) => `${b.name} (${b.skus})`).join(', ') : 'No SKU finished yet'}
+            {data.draft.last_saved_at ? ` · last saved ${fmtTime(data.draft.last_saved_at)}` : ''}
+          </p>
+        ) : <p className="text-gray-500 mt-1">Not started yet.</p>}
+      </div>
 
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <p className="text-sm text-gray-600">{data.live ? 'Opening counts as confirmed.' : `Counted ${filled} of ${onList.length} listed SKUs`}</p>
+        <p className="text-sm text-gray-600">{`Ready to confirm: ${filled} of ${onList.length} listed SKUs`}</p>
         <div className="flex gap-2">
           <CsvLink href="/api/admin/cm/opening?format=csv" />
-          {!data.live && (
-            <button onClick={confirm} disabled={!allFilled || busy} className={BTN_DARK}>
-              {busy ? 'Confirming…' : 'Confirm opening count'}
-            </button>
-          )}
+          <button onClick={confirm} disabled={!allFilled || busy} className={BTN_DARK}>
+            {busy ? 'Confirming…' : 'Confirm opening count'}
+          </button>
         </div>
       </div>
 
@@ -94,28 +160,25 @@ export function OpeningTab() {
           <thead className="bg-gray-50">
             <tr>
               <th className={TH}>SKU</th><th className={TH}>Name</th><th className={TH}>On list</th>
-              <th className={TH}>XCMS qty</th><th className={TH}>Display</th><th className={TH}>Back</th>
+              <th className={TH}>XCMS qty</th><th className={TH}>Display</th><th className={TH}>Back</th><th className={TH}>Counted by</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
-            {data.rows.map((r) => {
-              const d = draft[r.product_id]
-              const editable = r.on_list && !data.live
-              return (
-                <tr key={r.product_id} className={cn(!r.on_list && 'text-gray-400')}>
-                  <td className={TD + ' font-medium'}>{r.sku}</td>
-                  <td className={TD}>{r.name}</td>
-                  <td className={TD}>{r.on_list ? 'Yes' : 'No'}</td>
-                  <td className={TD + ' tabular-nums'}>{r.xcms_qty}</td>
-                  <td className={TD}>
-                    {editable ? <CountInput value={d?.display ?? ''} onChange={(v) => set(r.product_id, 'display', v)} /> : <span className="tabular-nums">{data.live ? r.display : '—'}</span>}
-                  </td>
-                  <td className={TD}>
-                    {editable ? <CountInput value={d?.back ?? ''} onChange={(v) => set(r.product_id, 'back', v)} /> : <span className="tabular-nums">{data.live ? r.back : '—'}</span>}
-                  </td>
-                </tr>
-              )
-            })}
+            {data.rows.map((r) => (
+              <tr key={r.product_id} className={cn(!r.on_list && 'text-gray-400')}>
+                <td className={TD + ' font-medium'}>{r.sku}</td>
+                <td className={TD}>{r.name}</td>
+                <td className={TD}>{r.on_list ? 'Yes' : 'No'}</td>
+                <td className={TD + ' tabular-nums'}>{r.xcms_qty}</td>
+                <td className={TD}>
+                  {r.on_list ? <CountInput value={valueOf(r, 'display')} onChange={(v) => set(r, 'display', v)} /> : <span>—</span>}
+                </td>
+                <td className={TD}>
+                  {r.on_list ? <CountInput value={valueOf(r, 'back')} onChange={(v) => set(r, 'back', v)} /> : <span>—</span>}
+                </td>
+                <td className={TD + ' text-xs text-gray-500'}>{r.counted_by ? `${r.counted_by}${r.counted_at ? ` · ${fmtTime(r.counted_at)}` : ''}` : '—'}</td>
+              </tr>
+            ))}
           </tbody>
         </table></ResponsiveTable>
       </div>

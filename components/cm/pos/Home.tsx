@@ -3,7 +3,7 @@
 // Home: the open shift (owner and helpers), today's totals and the big buttons. Buttons
 // that need an open shift are disabled with the reason rather than hidden.
 import type { ReactNode } from 'react'
-import { Lock, ShoppingBag, RefreshCw, Trash2, PlayCircle, StopCircle, Share2, Receipt, ArrowLeftRight, AlertTriangle, Repeat, PackagePlus } from 'lucide-react'
+import { Lock, ShoppingBag, RefreshCw, Trash2, PlayCircle, StopCircle, Share2, Receipt, ArrowLeftRight, AlertTriangle, Repeat, PackagePlus, ClipboardList } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { CmScreen, CmState, LastResult } from '@/lib/cm/client-types'
 import { Banner, rm, timeLabel } from './ui'
@@ -40,6 +40,10 @@ export function Home({ handoverPending = false, name, state, today, online, wait
   const blocked = !shift || notOnShift
   const hint = (onShift: string | undefined, noShift: string) => (notOnShift ? 'Not on this shift' : shift ? onShift : noShift)
   const helperNames = shift?.helpers.map((h) => h.staff_name) ?? []
+  // Go-live: a real PT counts the opening stock before the first shift ever (replaces Start shift).
+  const needOpening = Boolean(state && !shift && (state.opening?.needed ?? !state.live))
+  // Test mode: the same count as a practice, optional (never blocks test shifts).
+  const practiceOpening = Boolean(state?.test_mode && !shift && state.opening && !state.opening.practice_done)
 
   return (
     <div className="min-h-[100dvh] bg-gray-100 pb-8">
@@ -65,7 +69,12 @@ export function Home({ handoverPending = false, name, state, today, online, wait
 
       <div className="p-3 space-y-3">
         {state && !state.live && (
-          <Banner tone="warn">Central Market is not live yet. The go-live opening count has not been confirmed.</Banner>
+          <Banner tone="warn">
+            <span data-testid="home-not-live">
+              The till is not live yet. Do the opening count first
+              {needOpening && state.opening && state.opening.total_skus > 0 ? ` (${state.opening.counted_skus} of ${state.opening.total_skus} counted)` : ''}.
+            </span>
+          </Banner>
         )}
         {needSignIn && <Banner tone="warn">Sign in again to send the items waiting on this phone.</Banner>}
         {!online && <Banner tone="info">Offline. Sales, refills, write-offs, exchanges and end of day are saved on this phone and sent when you are back online. A handover needs a connection.</Banner>}
@@ -94,7 +103,8 @@ export function Home({ handoverPending = false, name, state, today, online, wait
             <>
               <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">No shift open</p>
               <p className="text-sm text-gray-600 mt-0.5">
-                {state?.first_of_day ? 'First shift of the day: start it with the opening float.' : 'Today\'s shifts are closed.'}
+                {needOpening ? 'First day on the XCMS till: do the opening count, then start the shift.'
+                  : state?.first_of_day ? 'First shift of the day: start it with the opening float.' : 'Today\'s shifts are closed.'}
               </p>
             </>
           )}
@@ -119,7 +129,10 @@ export function Home({ handoverPending = false, name, state, today, online, wait
           <BigButton disabled={blocked || handoverPending} onClick={() => onGo('restock')} icon={<PackagePlus className="w-7 h-7" />} label="Restock count"
             hint={handoverPending ? 'Handover in progress' : hint(online ? 'Socks arrived: count into back' : 'Needs internet', 'Needs an open shift')} />
           <BigButton disabled={blocked} onClick={() => onGo('handover')} icon={<ArrowLeftRight className="w-7 h-7" />} label="Handover" hint={hint('Hand the shift to the next PT', 'Needs an open shift')} tone="go" />
-          {shift ? (
+          {needOpening ? (
+            <BigButton disabled={!online} onClick={() => onGo('opening')} icon={<ClipboardList className="w-7 h-7" />}
+              label="Opening count" hint={online ? 'First day on the XCMS till' : 'Needs internet'} tone="go" testid="home-opening" />
+          ) : shift ? (
             <BigButton disabled={notOnShift} onClick={() => onGo('end')} icon={<StopCircle className="w-7 h-7" />} label="End of day" hint={notOnShift ? 'Not on this shift' : 'Last shift: count and close'} tone="danger" />
           ) : (
             <BigButton disabled={!state?.first_of_day} onClick={() => onGo('start')} icon={<PlayCircle className="w-7 h-7" />}
@@ -128,6 +141,14 @@ export function Home({ handoverPending = false, name, state, today, online, wait
           <BigButton disabled={!lastResult} onClick={onOpenResult} icon={<Share2 className="w-7 h-7" />} label="Share" hint={lastResult ? 'Result + WhatsApp' : 'No result yet'} />
           <BigButton onClick={onOpenQueue} icon={<Receipt className="w-7 h-7" />} label="Sync list" hint={`${waiting} waiting · ${attention} attention`} />
         </div>
+
+        {practiceOpening && (
+          <button data-testid="home-practice-opening" disabled={!online} onClick={() => onGo('opening')}
+            className="w-full min-h-[56px] rounded-xl border-2 border-dashed border-orange-300 bg-white px-3 py-2 text-left disabled:opacity-40">
+            <span className="block text-sm font-bold text-orange-700">Practise the opening count</span>
+            <span className="block text-xs text-gray-500">Test mode only. The real one is done once, on the first day on the XCMS till.</span>
+          </button>
+        )}
 
         <section className="bg-white rounded-xl border border-gray-200 p-4">
           <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Today</p>
@@ -157,11 +178,11 @@ export function Home({ handoverPending = false, name, state, today, online, wait
   )
 }
 
-function BigButton({ label, hint, icon, onClick, disabled, primary, tone }: {
-  label: string; hint?: string; icon: ReactNode; onClick: () => void; disabled?: boolean; primary?: boolean; tone?: 'danger' | 'go'
+function BigButton({ label, hint, icon, onClick, disabled, primary, tone, testid }: {
+  label: string; hint?: string; icon: ReactNode; onClick: () => void; disabled?: boolean; primary?: boolean; tone?: 'danger' | 'go'; testid?: string
 }) {
   return (
-    <button onClick={onClick} disabled={disabled}
+    <button onClick={onClick} disabled={disabled} data-testid={testid}
       className={cn('min-h-[104px] rounded-2xl p-3 text-left flex flex-col justify-between border-2 active:scale-[0.98] transition-transform disabled:opacity-40',
         primary ? 'bg-[#008060] border-[#008060] text-white'
           : tone === 'danger' ? 'bg-white border-rose-300 text-rose-700'

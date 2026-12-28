@@ -161,7 +161,7 @@ function range(a: string, b: string): string {
   if (a === b) return dm(a)
   return a.slice(0, 7) === b.slice(0, 7) ? `${Number(a.slice(8, 10))}–${dm(b)}` : `${dm(a)}–${dm(b)}`
 }
-/** "Sales: Shopify POS 24–27 Dec · XCMS till 28–30 Dec" */
+/** "Sales: Shopify POS 24–28 Dec · XCMS till 29–30 Dec" */
 export function salesSourceText(daySources: DaySource[]): string {
   const runs: { source: PtSalesSource; from: string; to: string }[] = []
   for (const d of daySources) {

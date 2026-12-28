@@ -6,7 +6,7 @@ import type { CashBreakdown } from './cash-count'
 import type { ParkCode } from './errors'
 
 export type CmPayment = 'cash' | 'card' | 'qr'
-export type CmScreen = 'home' | 'sell' | 'refill' | 'end' | 'start' | 'handover' | 'void' | 'result' | 'writeoff' | 'exchange' | 'restock'
+export type CmScreen = 'home' | 'sell' | 'refill' | 'end' | 'start' | 'handover' | 'void' | 'result' | 'writeoff' | 'exchange' | 'restock' | 'opening'
 
 export interface CmStaff { id: string; name: string; is_test?: boolean }
 
@@ -52,6 +52,12 @@ export interface CmState {
   staff: CmStaff
   test_mode: boolean
   live: boolean
+  /**
+   * Go-live opening count. `needed`: a real PT must do it before the first shift (the till is
+   * not live). In test mode it is never needed; `practice_done` says the practice was confirmed.
+   * Missing in a state cached before this shipped.
+   */
+  opening?: { needed: boolean; practice_done: boolean; counted_skus: number; total_skus: number }
   default_float: number
   first_of_day: boolean
   device_pts: { id: string; name: string }[]

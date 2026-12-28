@@ -6,6 +6,8 @@ import { fetchAll } from '@/lib/cm/fetch-all'
 import { sumRm } from '@/lib/cm/money'
 import { csvDownload, dbError, json, wantsCsv } from '@/lib/cm/admin-http'
 import { cmScope, cmScopeName } from '@/lib/cm/scope'
+import { loadOpeningDraft, loadOpeningList } from '@/lib/cm/opening-db'
+import { countedOf } from '@/lib/cm/opening'
 
 export async function GET(request: NextRequest) {
   const auth = await requireCmAdmin()
@@ -40,6 +42,13 @@ export async function GET(request: NextRequest) {
     if (flagsRes.error) return dbError(flagsRes.error)
 
     const live = settingsRes.data?.baseline_at != null
+    // Not live: the PT opening count on the till, in progress (SKUs counted / on the list).
+    let opening: { counted: number; total: number } | null = null
+    if (!live) {
+      const [list, draft] = await Promise.all([loadOpeningList(db, false), loadOpeningDraft(db, false)])
+      const onList = new Set(list.map((p) => p.product_id))
+      opening = { counted: countedOf(draft.filter((d) => onList.has(d.product_id))), total: list.length }
+    }
     const shift = shiftRes.data
     const staff = shift?.cm_staff as unknown as { name: string } | { name: string }[] | null
     const staffName = Array.isArray(staff) ? staff[0]?.name ?? '' : staff?.name ?? ''
@@ -70,6 +79,7 @@ export async function GET(request: NextRequest) {
       scope: cmScopeName(test),
       live,
       baseline_at: settingsRes.data?.baseline_at ?? null,
+      opening,
       business_day: today,
       on_shift: shift
         ? { id: shift.id, staff_name: staffName, opening_float: Number(shift.opening_float), started_at: shift.started_at }
