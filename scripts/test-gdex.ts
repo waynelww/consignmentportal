@@ -3,7 +3,7 @@
 // The database half (RLS / grants, booking flows, no double-book, arrival alert) is
 // scripts/test-gdex-db.ts, which needs the local test stack.
 import assert from 'node:assert/strict'
-import { GDEX_OPS, GdexClient, isUnclear, gdexAnswered, logName, type GdexCallLog } from '../lib/gdex/client'
+import { GDEX_OPS, GdexClient, alreadyCancelled, isUnclear, gdexAnswered, logName, type GdexCallLog } from '../lib/gdex/client'
 import { envBanner, gdexConfig, GDEX_BASE, GDEX_TRACKING_URL, mockOverride, redact, type GdexConfig } from '../lib/gdex/env'
 import { buildRcBody, gdexNote1, gdexOrderId, mapGdexStatus, normalizeMobile, pickupProblems, publicPickup, suggestPaymentRule, type GdexPickup } from '../lib/gdex/pickups'
 import { gdexReplyBody } from '../lib/gdex/reply'
@@ -250,6 +250,16 @@ test('client: CancelPickup — PUT ?pickupNumber=, never retried; same-day refus
   const t = await h.c.cancelPickup('PU1', null)
   assert.ok(!t.ok && t.kind === 'timeout', JSON.stringify(t))
   assert.equal(h.seen.length, 1, 'a PUT cancel is never retried')
+})
+test('client: CancelPickup 400 "Pick-up already cancelled." (live sandbox) counts as cancelled; the same-day refusal does not', async () => {
+  const r = await client([jsonRes(400, { s: 'fail', r: null, e: 'Pick-up already cancelled.' })]).c.cancelPickup('PU9', 'MY9')
+  assert.ok(!r.ok && r.error === '400 (GDEX): Pick-up already cancelled.', !r.ok ? r.error : '')
+  assert.ok(alreadyCancelled(r))
+  for (const e of ['PICK-UP ALREADY CANCELLED', 'Pickup  already   cancelled.', 'already cancelled', 'Pick-up alreadycancelled', 'Pickup already canceled'])
+    assert.ok(alreadyCancelled({ ok: false, kind: 'fail', error: e, status: 200 }), e)
+  for (const e of ['Only pick-ups scheduled for tomorrow onward can be cancelled. Please contact GDEX customer service.', 'Pickup not found', 'cancelled', 'GDEX did not answer within 20 s (timeout)'])
+    assert.ok(!alreadyCancelled({ ok: false, kind: 'fail', error: e, status: 200 }), e)
+  assert.ok(!alreadyCancelled({ ok: true, r: 'already cancelled', status: 200 }))
 })
 test('client: pickup dates normalised to YYYY-MM-DD, unique', async () => {
   const r = await client([ok(['2026-12-29T00:00:00', { pickupDate: '2026-12-30' }, '2026-12-29', 'junk'])]).c.pickupDates('1323719', '47301')
