@@ -17,12 +17,13 @@ import {
   type CsDeps, type Loaded,
 } from './core'
 import { escalate } from './escalate'
+import { applyReplyPromise, draftPromise, promiseFact } from './promise'
 import { ensureGreeting, namesToAvoid, pickGreetingName, stripReplyWait } from './greeting'
 import { confirmationSubjectOrder, linkOrder, linkSource, orderNumbersIn, quotedOrders, searchNames } from './link'
 import { draftPrompt, type DraftPromptInput, type OrderFactsForAi } from './prompts'
 import { bankBlock, BANK_PLACEHOLDER } from './settings'
 import { firmUpdateTime, nextBatches } from './time'
-import { CS_MAILBOX, ORDER_TOPICS, SIGN_OFF, type CsConversation, type CsDraft, type CsLanguage, type CsSop, type DraftAction, type DraftKind, type NewAddress } from './types'
+import { CS_MAILBOX, ORDER_TOPICS, PROMISE_FACT, SIGN_OFF, type CsConversation, type CsDraft, type CsLanguage, type CsSop, type DraftAction, type DraftKind, type NewAddress } from './types'
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const dayTime = (d: Date) => `${WEEKDAYS[mytDow(d)]} ${fmtDay(d)}, ${fmtTime(d)}`
@@ -423,7 +424,10 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
       rewrite = 'ai_error'
     }
   }
-  const facts = d.facts
+  // The update time this draft means to give stays ON THE DRAFT (rule 1, #28148): it becomes the
+  // conversation's promise only when the draft is really sent and the sent text names it.
+  const promised = mode !== 'reply' ? firm.toISOString() : safeIso(d.promised_update_at, deps.now)
+  const facts = [...d.facts.filter((f) => f.label !== PROMISE_FACT), ...promiseFact(promised)]
   const actions: DraftAction[] = d.actions.map((a) => ({ key: a.key, label: a.label, done: false }))
   if (topic === 'change_address' && mode === 'reply' && d.address) {
     const missing = missingParts(d.address)
@@ -442,7 +446,6 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
     status: check.ok ? 'ready' : 'blocked',
   })
   const needsPerson = reasons.length > 0 || !check.ok
-  const promised = mode !== 'reply' ? firm.toISOString() : safeIso(d.promised_update_at, deps.now)
   const needsReason = [...new Set(reasons)].join(' · ') || (!check.ok ? 'The checker blocked the draft' : null)
   const nextStatus = needsPerson ? 'needs_person' : 'draft_ready'
   let c = await updateConversation(deps.db, conv.id, {
@@ -450,7 +453,6 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
     status: nextStatus, needs_reason: needsReason, last_error: null,
     shopify_order_name: status?.order_name ?? orderName, order_tracking_id: status ? orderTrackingId : senderMatches ? orderTrackingId : null,
     order_candidates: status ? [] : suggestions,
-    promised_update_at: promised ?? conv.promised_update_at,
     ...(opts.flexshipPending !== undefined ? { flexship_pending: opts.flexshipPending } : {}),
   })
   await logEvent(deps.db, conv.id, 'classified', `${topic} (${cls.confidence}), ${cls.language.toUpperCase()}${cls.is_angry ? ', angry' : ''}${cls.asks_for_human ? ', asks for a person' : ''}: ${cls.summary.slice(0, 200)}`)
@@ -463,6 +465,7 @@ export async function processConversation(deps: CsDeps, id: string, opts: Proces
       summary: cls.summary,
       tried: `Drafted a ${kind === 'reply' ? 'reply' : `${kind.replace('_', ' ')} reply`} (${check.ok ? 'passed the checker' : `blocked: ${check.reasons.slice(0, 3).join('; ')}`})`,
       reason: needsReason ?? 'Needs a person',
+      draftUpdateAt: promised,
     }).catch((e) => logEvent(deps.db, conv.id, 'escalate_error', (e as Error).message.slice(0, 160)))
     c = (await loadConversation(deps.db, conv.id))!.conv
   }
@@ -552,6 +555,8 @@ export async function sendNow(deps: CsDeps, convId: string, draft: CsDraft, acto
       status: stillNeedsPerson ? 'needs_person' : 'replied', last_reply_at: deps.now.toISOString(), draft_missing_since: null,
     })
     await logEvent(deps.db, convId, 'auto_sent', `v${draft.version} ${draft.kind} sent automatically`, actor)
+    // The promise counts now that the customer has it, and only if the sent text names it.
+    await applyReplyPromise(deps.db, c, { body: draft.body, sentAt: deps.now.toISOString(), intended: draftPromise(draft.facts), via: 'reply sent automatically' })
     await label(deps, c, stillNeedsPerson ? 'needsPerson' : 'done')
     return true
   } catch (e) {

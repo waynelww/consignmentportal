@@ -1527,7 +1527,7 @@ XCMS reads the customer service mailbox (`CS_MAILBOX` in `lib/cs/types.ts`), sor
      - **Never mix names.** The drafter is told `GREETING: start the reply with exactly "Hi Ms Loh,"`; `ensureGreeting` puts that greeting in before the check. The checker blocks a draft that also uses another name we know (e.g. the order's "Yen"): "Calls the customer "Yen" as well as "Ms Loh": use one name only".
      - The `drafted` event says where the greeting came from ("greeting from their sign-off" / From name / the order / none). The name itself is never logged.
   2. **No stock promises.** We have no stock check yet, so a draft must never say a colour/size/design is in stock or available, or that we'll swap "on the spot". The drafter prompt says so (STOCK line), and the checker blocks it (`stockClaims`): "in stock", "available", "on the spot", "swap … right away", "we have black / size M", "kami ada stok", "tersedia", "di tempat", "有货", "现货", "当场", "我们有黑色"… A claim is not blocked when a negation comes **before** it ("Black is not in stock yet"); "No problem, …" / "tiada masalah" / "没问题" is not a negation. "Tracking will be available…" / "we're available on WhatsApp" are fine. When a real stock check is added, pass `stockChecked: true` with its facts.
-  3. **No "We'll check your reply by <time>".** `stripReplyWait` removes that sentence (EN/BM/ZH) before the check, and the checker blocks one that slips through. `promised_update_at` is still kept internally for the overdue rule. Tell the customer a time **only** for an update on something **we** are doing (e.g. a tracking update), never for waiting on their reply.
+  3. **No "We'll check your reply by <time>".** `stripReplyWait` removes that sentence (EN/BM/ZH) before the check, and the checker blocks one that slips through. The draft's intended update time is kept on the draft (fact "Update time in this reply (counts once sent)"), not on the conversation — see **Update promises**. Tell the customer a time **only** for an update on something **we** are doing (e.g. a tracking update), never for waiting on their reply.
   4. **Hand reply = supersede** (see Reply seen).
 - **Tabs:** Ready to approve, Needs person, Waiting on customer, Done, Not CS, Skipped (with Import anyway).
 - **Buttons:** Approve, Save and check, Redraft (with a note), Reject (a reason is required), Hand to person, Mark done, Not CS, Move back.
@@ -1548,6 +1548,13 @@ XCMS reads the customer service mailbox (`CS_MAILBOX` in `lib/cs/types.ts`), sor
     - **One alert per episode.** The episode starts at the latest of `last_customer_at` and a `promised_update_at` that is already past (`overdueEpisodeStart`), never a future time. No alert is sent if `overdue_alerted_at` ≥ the episode start.
     - **Guard:** never more than one alert per conversation in 4 h (`OVERDUE_MIN_GAP_HOURS`), whatever the data says.
     - Times are compared as times, not strings.
+  - **Update promises** (`lib/cs/promise.ts`; fixed 28 Dec 2026, no migration, after #28148: the v1 draft wrote `promised_update_at` = 24 Dec 13:00 when it was *drafted*, it was never sent, the team replied by hand at 09:55, and at 13:00 a false "Promised an update by …" alert fired).
+    1. **A promise counts only once the customer has been told it.** Drafting (reply and holding) never writes `promised_update_at`; the draft keeps its time in `cs_drafts.facts` (label `PROMISE_FACT`, ISO value; the page shows it as a day + time). When that draft is actually **sent** (auto send, or the approved Gmail draft seen as SENT by the poll) the time is copied to the conversation **only if the sent text names that day + time** (`textStatesInstant`, EN/BM/ZH).
+    2. **Any reply we send clears the promise** (XCMS or typed in Gmail), unless that reply states a new update time ("we'll update you by Thu 2pm", "esok 11 pagi", "明天下午3点" — a future time in a sentence about an update), which becomes the promise (`promiseAfterReply`).
+    3. Every promise set is logged as `cs_events` **`promise_set`** "Update promised by <day, time> (…) [promise=ISO set=ISO]"; every clear as **`promise_cleared`** with the old time.
+    4. **Overdue on a promise only when it is live** (`livePromise`): `promised_update_at` matches a `promise_set` row, and no reply was sent after that row's set time. A `promised_update_at` with no `promise_set` row (written by a draft before 28 Dec) is ignored. A future live promise still holds off alerts.
+    5. **A new customer message** uses the first-reply clock (`cs_first_reply_hours` from their message), as before; a cleared promise never comes back.
+    - **One-time clean-up** (`promiseCleanupOnce`, first poll after deploy): for every **open** conversation (not done / not CS) with a `promised_update_at`, if our newest sent reply names that time it is kept (a `promise_set` row is added), otherwise it is set to null with a `promise_cleared` event "(was <day, time>, ISO)". Unread "Customer service overdue:" in-app alerts on the cleared conversations are **marked read** (not deleted). Sets `hr_secrets` **`cs_promise_cleanup_done`**, logs one `promise_cleanup` event, and the poll summary adds "one-time clean-up: N unsent promise(s) cleared". `promiseCleanupOnce(db, now, { dryRun: true })` counts without writing.
 - **Gmail disconnected** (`invalid_grant`) triggers four things:
   - the status becomes "Disconnected — reconnect";
   - **one** admin alert is raised;
@@ -1622,7 +1629,7 @@ scripts/e2e/order-tracker/local-stack.sh sql < supabase/migrations/20261226_cs_s
 ```bash
 npx tsx scripts/test-cs.ts
 ```
-4. DB tests (poll, statuses, actions, address paths, auto mode, invalid_grant, the #28148 replay with greeting / stock / reply-wait / hand-reply supersede, and the one-time sweep). The replay prints the stored draft text:
+4. DB tests (poll, statuses, actions, address paths, auto mode, invalid_grant, the #28148 replay with greeting / stock / reply-wait / hand-reply supersede, the one-time sweep, and update promises: the #28148 timeline draft 08:16 → hand reply 09:55 → no alert at 13:00 → customer 12:25 → first-reply clock, a sent "by Thu 2pm" holding reply that alerts after Thu 2pm, and the one-time promise clean-up incl. dry run). The replay prints the stored draft text:
 ```bash
 scripts/mobile/with-local-env.sh npx tsx scripts/test-cs-db.ts
 ```

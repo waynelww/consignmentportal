@@ -22,6 +22,7 @@ import { deleteHrSecrets, getHrSecret, setHrSecret } from '@/lib/hr/secrets'
 import { label, logEvent, updateConversation, STATUS_LABEL, type CsDeps } from './core'
 import { QUOTED_ORDER_EVENT } from './link'
 import { alertOverdue } from './escalate'
+import { applyReplyPromise, draftPromise, promiseCleanupOnce } from './promise'
 import { getBackfill, GmailDisconnected, GmailError, GmailRateLimited, GMAIL_SECRET_KEYS, HistoryExpired, type BackfillCheckpoint, type LastPollResult } from './gmail'
 import { parseGmailMessage, type GmailMessage, type ParsedMessage } from './mime'
 import { notCsReason, senderKind } from './filter'
@@ -62,6 +63,8 @@ export interface PollSummary {
   rateLimited?: boolean
   /** Open drafts marked superseded because the team replied by hand in Gmail. */
   superseded?: number
+  /** One-time clean-up (first poll after the 28 Dec 2026 fix): draft-time promises cleared. */
+  promisesCleared?: number
 }
 
 const empty = (): PollSummary => ({ ok: true, fetched: 0, newConversations: 0, skipped: { sender: 0, already_replied: 0, not_cs: 0 }, replies: 0, acknowledged: 0, processed: 0, aiErrors: 0, backToReady: 0, overdue: 0, leftForNextRun: 0 })
@@ -217,6 +220,9 @@ export async function pollInbox(deps: CsDeps, opts: { budgetMs?: number; actor?:
 
     // 3b. Once: open drafts on conversations already answered by hand before this rule existed.
     s.superseded = (s.superseded ?? 0) + await supersedeBackfillOnce(deps)
+    // 3c. Once: promises a draft wrote that the customer was never told (lib/cs/promise.ts).
+    const pc = await promiseCleanupOnce(deps.db, deps.now)
+    if (pc) s.promisesCleared = pc.cleared
 
     // 4. Draft every conversation waiting in 'new' (within the time budget), also after a rate limit.
     const { data: waiting } = await deps.db.from('cs_conversations').select('id').eq('status', 'new').order('last_customer_at', { ascending: true }).limit(50)
@@ -251,7 +257,7 @@ export async function pollInbox(deps: CsDeps, opts: { budgetMs?: number; actor?:
   await setHrSecret(deps.db, GMAIL_SECRET_KEYS.lastPollAt, deps.now.toISOString())
   await logEvent(
     deps.db, null, 'poll',
-    `${s.mode ?? 'poll'}: ${s.fetched} message(s) read, ${s.newConversations} imported, ${skippedTotal(s)} skipped (sender ${s.skipped.sender} / already replied ${s.skipped.already_replied} / not CS ${s.skipped.not_cs}), ${s.replies} reply(ies) seen, ${s.acknowledged} thanks-only, ${s.processed} drafted (${s.aiErrors} AI error), ${s.backToReady} back to Ready, ${s.overdue} overdue alert(s)${s.superseded ? `, ${s.superseded} draft(s) superseded by a hand reply` : ''}${s.leftForNextRun ? `, ${s.leftForNextRun} left for the next run` : ''}${s.rateLimited ? ` — ${RATE_LIMIT_STOP}` : ''}`,
+    `${s.mode ?? 'poll'}: ${s.fetched} message(s) read, ${s.newConversations} imported, ${skippedTotal(s)} skipped (sender ${s.skipped.sender} / already replied ${s.skipped.already_replied} / not CS ${s.skipped.not_cs}), ${s.replies} reply(ies) seen, ${s.acknowledged} thanks-only, ${s.processed} drafted (${s.aiErrors} AI error), ${s.backToReady} back to Ready, ${s.overdue} overdue alert(s)${s.superseded ? `, ${s.superseded} draft(s) superseded by a hand reply` : ''}${s.promisesCleared !== undefined ? `, one-time clean-up: ${s.promisesCleared} unsent promise(s) cleared` : ''}${s.leftForNextRun ? `, ${s.leftForNextRun} left for the next run` : ''}${s.rateLimited ? ` — ${RATE_LIMIT_STOP}` : ''}`,
     opts.actor ?? 'system',
   )
   await saveLastResult(deps, s)
@@ -268,6 +274,7 @@ export function pollResultText(s: PollSummary): string {
   if (skippedTotal(s)) parts.push(`${skippedTotal(s)} skipped`)
   if (s.processed) parts.push(`${s.processed} drafted`)
   if (s.aiErrors) parts.push(`${s.aiErrors} AI error${s.aiErrors === 1 ? '' : 's'}`)
+  if (s.promisesCleared !== undefined) parts.push(`one-time clean-up: ${s.promisesCleared} unsent promise${s.promisesCleared === 1 ? '' : 's'} cleared`)
   if (s.leftForNextRun) parts.push(`${s.leftForNextRun} left for the next run`)
   return parts.join(', ') + (s.rateLimited ? ` — ${RATE_LIMIT_STOP}` : '')
 }
@@ -418,6 +425,18 @@ async function ingest(deps: CsDeps, p: ParsedMessage, s: PollSummary, conv: CsCo
     // A reply typed by hand in Gmail (not an approved XCMS draft): open drafts are out of date.
     const sup = await supersedeForHandReply(deps, conv, p)
     if (sup) s.superseded = (s.superseded ?? 0) + sup
+    // Promise rules (lib/cs/promise.ts): this reply's own update time becomes the promise (an approved
+    // draft's time only if the sent text names it); otherwise the old promise is cleared. A reply
+    // older than our newest one (read out of order) changes nothing.
+    if (!conv.last_reply_at || new Date(p.sentAt).getTime() >= new Date(conv.last_reply_at).getTime()) {
+      const { data: appr } = await db.from('cs_drafts').select('body, status, facts, version').eq('conversation_id', conv.id).eq('status', 'approved')
+      const from = sentDraftOf(p.body, (appr ?? []) as Pick<CsDraft, 'body' | 'status' | 'facts' | 'version'>[])
+      const r = await applyReplyPromise(db, conv, {
+        body: p.body, sentAt: p.sentAt, intended: from ? draftPromise(from.facts) : null,
+        via: from ? 'XCMS reply sent from Gmail' : 'reply typed in Gmail',
+      })
+      conv = { ...conv, promised_update_at: r.promised_update_at }
+    }
     // Our reply went out (a person pressed Send in Gmail, or an auto send seen again).
     if (['new', 'draft_ready', 'needs_person', 'approved_draft_in_gmail'].includes(conv.status)) {
       await db.from('cs_drafts').update({ status: 'approved' }).eq('conversation_id', conv.id).not('gmail_draft_id', 'is', null).in('status', ['ready', 'approved'])
@@ -474,16 +493,21 @@ const squash = (t: string | null | undefined) => (t ?? '').replace(/\s+/g, ' ').
 
 /** Did this sent message come from an approved XCMS draft (sent from the Gmail draft, or auto-sent)? */
 export function sentFromDraft(sentBody: string, drafts: Pick<CsDraft, 'body' | 'status'>[]): boolean {
+  return sentDraftOf(sentBody, drafts) !== null
+}
+
+/** The approved XCMS draft this sent message came from (newest first), or null (a hand reply). */
+export function sentDraftOf<D extends Pick<CsDraft, 'body' | 'status'> & { version?: number }>(sentBody: string, drafts: D[]): D | null {
   const sent = squash(sentBody)
-  if (!sent) return false
-  return drafts.some((d) => {
+  if (!sent) return null
+  return [...drafts].sort((a, b) => (b.version ?? 0) - (a.version ?? 0)).find((d) => {
     if (d.status !== 'approved') return false
     const want = squash(d.body)
     if (!want) return false
     // The person may add a word in Gmail: the draft's opening (after the greeting) is enough.
     const probe = want.slice(0, 160)
     return sent.includes(probe) || sent.includes(want.slice(Math.min(40, want.length >> 1), 200))
-  })
+  }) ?? null
 }
 
 /**

@@ -1,5 +1,6 @@
 import { json, requireOrdersAdmin } from '@/lib/orders/admin'
 import { overdueReason } from '@/lib/cs/escalate'
+import { promiseSetTimes } from '@/lib/cs/promise'
 import { gmailStatus } from '@/lib/cs/gmail'
 import { loadCsSettings } from '@/lib/cs/settings'
 import { CS_TABS, type CsConversation, type CsTab } from '@/lib/cs/types'
@@ -37,8 +38,9 @@ export async function GET(request: Request) {
     const { data: b } = await auth.db.from('cs_drafts').select('conversation_id').in('conversation_id', ids).eq('status', 'blocked')
     for (const r of b ?? []) blocked.add(r.conversation_id as string)
   }
+  const setAt = await promiseSetTimes(auth.db, convs)
   const rows = convs.map((c) => {
-    const overdue = overdueReason(c, now, settings)
+    const overdue = overdueReason(c, now, settings, setAt.get(c.id) ?? null)
     const badges: string[] = []
     if (overdue) badges.push('Overdue')
     if (c.last_error) badges.push('Error')

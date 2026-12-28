@@ -11,7 +11,9 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { createClient } from '@supabase/supabase-js'
 import type { CsAi, ClassifyResult, DraftResult, RelevanceInput, RelevanceResult } from '../lib/cs/ai'
-import { alertOverdue } from '../lib/cs/escalate'
+import { alertOverdue, overdueReason } from '../lib/cs/escalate'
+import { draftPromise, PROMISE_CLEANUP_KEY, PROMISE_CLEARED_EVENT, PROMISE_FACT, PROMISE_SET_EVENT, promiseCleanupOnce, promiseSetBody, promiseSetTimes } from '../lib/cs/promise'
+import { addWorkingHours } from '../lib/cs/time'
 import { runAction } from '../lib/cs/actions'
 import { runAddressChange, type AddressDeps, type ShopifyOrderLive } from '../lib/cs/address'
 import { loadConversation, type CsDeps } from '../lib/cs/core'
@@ -192,7 +194,7 @@ async function reset() {
   await db.from('cs_drafts').delete().neq('kind', '__none__')
   await db.from('cs_messages').delete().neq('direction', '__none__')
   await db.from('cs_conversations').delete().neq('status', '__none__')
-  await db.from('hr_secrets').delete().in('key', [...Object.values(GMAIL_SECRET_KEYS), SUPERSEDE_BACKFILL_KEY])
+  await db.from('hr_secrets').delete().in('key', [...Object.values(GMAIL_SECRET_KEYS), SUPERSEDE_BACKFILL_KEY, PROMISE_CLEANUP_KEY])
   await db.from('notifications').delete().in('reference_type', ['cs_conversation', 'cs_settings'])
   await db.from('order_tracking').delete().like('order_name', '#913%')
   await db.from('cs_sops').update({ auto_send: false }).neq('key', '__none__')
@@ -998,7 +1000,10 @@ async function main() {
     const L = (await loadConversation(db, c.id))!
     assert.equal(L.drafts.at(-1)!.kind, 'holding')
     assert.equal(g.sent.length, before + 1, 'the holding reply went out')
-    assert.ok(c.promised_update_at, 'a firm update time is set')
+    // Rule 1: the firm time stays on the draft; the sent text names no time, so there is no promise.
+    assert.ok(draftPromise(L.drafts.at(-1)!.facts), 'the draft carries its intended update time')
+    assert.equal(c.promised_update_at, null, 'the customer was told no time: no promise on the conversation')
+    assert.equal((await events(c.id, PROMISE_SET_EVENT)).length, 0)
   })
   await step('auto: never to no-reply / bulk senders', async () => {
     const d = await deps(g, ai, { settings: settings({ sendMode: 'send' }) })
@@ -1040,6 +1045,8 @@ async function main() {
       overdue_alerted_at: new Date(NOW.getTime() - 30 * 60_000).toISOString(),
     }).select('id').single()
     const id = row!.id as string
+    // The promise was given in a reply we sent an hour ago (rule 1): a promise_set row says when.
+    await db.from('cs_events').insert({ conversation_id: id, kind: PROMISE_SET_EVENT, actor: 'system', body: promiseSetBody(new Date(NOW.getTime() + 3 * H), new Date(NOW.getTime() - H), 'test') })
     const alerts = async () => (await events(id, 'overdue')).length
     const notes = async () => (await db.from('notifications').select('id').eq('reference_id', id)).data!.length
     const pollAt = async (msFromNow: number) => { await alertOverdue(await deps(g, ai, { now: new Date(NOW.getTime() + msFromNow) })) }
@@ -1411,6 +1418,211 @@ async function main() {
       assert.equal(hits, 2, 'one retry')
       assert.equal((await stored('r')).length, 1)
     } finally { process.env.GMAIL_API_BASE = prev; gs.close() }
+  })
+
+  // ── Update promises (28 Dec 2026): a promise counts only once the customer was told it ──
+  await step('#28148 promise replay: draft v1 08:16 with a 13:00 time → kept on the draft, NOT on the conversation', async () => {
+    const T = (hhmm: string) => new Date(`2026-12-24T${hhmm}:00+08:00`)
+    ai.cls = {}
+    ai.body = SIZES_BODY
+    ai.extra = { promised_update_at: T('13:00').toISOString() }
+    g.deliver({ from: 'Loh <loh2@example.test>', threadId: 't-28148p', subject: 'Re: Order colour', body: 'Hi, wrongly ordered colour, can change to black?\n\nRegards,\nMs Loh', at: T('08:10').toISOString() })
+    await pollInbox(await deps(g, ai, { now: T('08:16') }))
+    ai.extra = {}
+    const c = await convByThread('t-28148p')
+    const d = (await loadConversation(db, c.id))!.drafts.at(-1)!
+    assert.equal(d.version, 1)
+    assert.equal(draftPromise(d.facts)?.toISOString(), T('13:00').toISOString(), 'the intended time is a draft fact')
+    assert.ok(d.facts.some((f) => f.label === PROMISE_FACT))
+    assert.equal(c.promised_update_at, null, 'drafting no longer writes promised_update_at')
+    assert.ok(!/1pm|13:00/.test(d.body), 'the draft tells the customer no time')
+  })
+  await step('#28148 promise replay: hand reply in Gmail 09:55 (no time) → no promise; at 13:00/13:05 NO overdue alert', async () => {
+    const T = (hhmm: string) => new Date(`2026-12-24T${hhmm}:00+08:00`)
+    g.deliver({ from: `Xocks <${CS_MAILBOX}>`, threadId: 't-28148p', subject: 'Re: Order colour', body: 'Hi Ms Loh, sure, we have changed your order to black.', at: T('09:55').toISOString(), labels: ['SENT'] })
+    const s = await pollInbox(await deps(g, ai, { now: T('09:56') }))
+    assert.equal(s.superseded, 1, 'the unsent v1 draft is superseded')
+    const c = await convByThread('t-28148p')
+    assert.equal(c.promised_update_at, null)
+    assert.equal(c.last_reply_at && Date.parse(c.last_reply_at), T('09:55').getTime())
+    assert.equal((await events(c.id, PROMISE_SET_EVENT)).length, 0)
+    for (const t of ['13:00', '13:01', '13:05']) await alertOverdue(await deps(g, ai, { now: T(t) }))
+    assert.equal((await events(c.id, 'overdue')).length, 0, 'no false "Promised an update by …" alert')
+    assert.equal((await db.from('notifications').select('id').eq('reference_id', c.id)).data!.length, 0)
+  })
+  await step('#28148 promise replay: the OLD bug state (draft-time 13:00 on the conversation, never told) → still no alert; clean-up clears it', async () => {
+    const T = (hhmm: string) => new Date(`2026-12-24T${hhmm}:00+08:00`)
+    const c0 = await convByThread('t-28148p')
+    // What prod held on 24 Dec: promised_update_at written at drafting (no promise_set row).
+    await db.from('cs_conversations').update({ promised_update_at: T('13:00').toISOString(), status: 'needs_person' }).eq('id', c0.id)
+    await alertOverdue(await deps(g, ai, { now: T('13:05') }))
+    assert.equal((await events(c0.id, 'overdue')).length, 0, 'a promise never sent is ignored (rule 4)')
+    // An alert raised by the old code before deploy:
+    await db.from('notifications').insert({ recipient_role: 'super_admin', recipient_store_id: null, type: 'order_case', title: 'Customer service overdue: no order · Sizes', message: 'Promised an update by 24 Dec, 1pm. Open Customer service to reply.', reference_id: c0.id, reference_type: 'cs_conversation', is_read: false })
+    const r = (await promiseCleanupOnce(db, T('13:10'), { force: true }))!
+    assert.ok(r.clearedIds.includes(c0.id))
+    const c = await convByThread('t-28148p')
+    assert.equal(c.promised_update_at, null, 'promise cleared')
+    const ev = await events(c.id, PROMISE_CLEARED_EVENT)
+    assert.equal(ev.length, 1)
+    assert.ok((ev[0].body ?? '').includes(T('13:00').toISOString()), 'the old time is logged')
+    const n = (await db.from('notifications').select('is_read').eq('reference_id', c.id)).data!
+    assert.equal(n.length, 1, 'marked read, not deleted')
+    assert.equal(n[0].is_read, true)
+    await db.from('cs_conversations').update({ status: 'replied' }).eq('id', c.id)
+  })
+  await step('#28148 promise replay: customer replies 12:25 → first-reply clock restarts from 12:25 (no old promise back)', async () => {
+    const T = (hhmm: string) => new Date(`2026-12-24T${hhmm}:00+08:00`)
+    g.deliver({ from: 'Loh <loh2@example.test>', threadId: 't-28148p', subject: 'Re: Order colour', body: 'Thanks. And do you have the same design in size L?', at: T('12:25').toISOString() })
+    await pollInbox(await deps(g, ai, { now: T('12:26') }))
+    const c = await convByThread('t-28148p')
+    assert.equal(Date.parse(c.last_customer_at!), T('12:25').getTime())
+    assert.equal(c.promised_update_at, null, 'the old promise does not come back')
+    const s = settings()
+    const due = addWorkingHours(T('12:25'), s.firstReplyHours)
+    const setAt = await promiseSetTimes(db, [c])
+    assert.equal(overdueReason(c, T('13:05'), s, setAt.get(c.id)), null, 'not overdue at 13:05')
+    assert.equal(overdueReason(c, new Date(due.getTime() - 60_000), s, setAt.get(c.id)), null, 'not before the first-reply time')
+    assert.equal(overdueReason(c, new Date(due.getTime() + 60_000), s, setAt.get(c.id)), `No reply within ${s.firstReplyHours} working hours`)
+    await alertOverdue(await deps(g, ai, { now: new Date(due.getTime() + 5 * 60_000) }))
+    const ev = await events(c.id, 'overdue')
+    assert.deepEqual(ev.map((e) => e.body), [`No reply within ${s.firstReplyHours} working hours`], 'one first-reply alert, no "Promised" alert')
+    console.log(`  #28148 promise replay: draft 08:16 (13:00 on the draft only) → hand reply 09:55 → no alert at 13:00 → customer 12:25 → first-reply due ${due.toISOString()}`)
+    await db.from('cs_conversations').update({ status: 'done' }).eq('id', c.id)
+  })
+  await step('promise: a SENT holding reply "by Thu 2pm" → promise set; no alert before Thu 2pm, one "Promised" alert after if nothing follows', async () => {
+    ai.cls = { asks_for_human: true }
+    g.deliver({ from: 'Hana <hana@example.test>', threadId: 't-thu2pm', subject: 'Refund', body: 'I want a refund for my order, a person please.', at: at(5) })
+    const d0 = await deps(g, ai)
+    await pollInbox(d0)
+    ai.cls = {}
+    const c0 = await convByThread('t-thu2pm')
+    assert.equal(c0.status, 'needs_person')
+    const v = (await loadConversation(db, c0.id))!.drafts.at(-1)!
+    assert.equal(v.kind, 'holding')
+    assert.equal(c0.promised_update_at, null, 'the holding DRAFT sets no promise')
+    const thu2 = new Date('2026-12-24T14:00:00+08:00')
+    // The team names the time in the holding reply (the draft's fact is that time), approves and sends it.
+    await db.from('cs_drafts').update({ facts: [...v.facts.filter((f) => f.label !== PROMISE_FACT), { label: PROMISE_FACT, value: thu2.toISOString() }] }).eq('id', v.id)
+    const body = v.body.replace('will update you soon.', 'will update you by Thu 2pm.')
+    assert.notEqual(body, v.body)
+    const r = await runAction(d0, c0.id, { action: 'approve', body, override: true }, 'tester')
+    assert.equal(r.ok, true, r.message)
+    assert.equal((await convByThread('t-thu2pm')).promised_update_at, null, 'approved but not sent yet: still no promise')
+    const sentAt = new Date(NOW.getTime() + 60_000)
+    g.deliver({ from: `Xocks <${CS_MAILBOX}>`, threadId: 't-thu2pm', subject: 'Re: Refund', body: `${body}\n\nOn Tue, Hana wrote:\n> I want a refund`, at: sentAt.toISOString(), labels: ['SENT'] })
+    await pollInbox(await deps(g, ai, { now: new Date(NOW.getTime() + 2 * 60_000) }))
+    const c = await convByThread('t-thu2pm')
+    assert.equal(c.promised_update_at && Date.parse(c.promised_update_at), thu2.getTime(), 'sent → the promise counts')
+    const set = await events(c.id, PROMISE_SET_EVENT)
+    assert.equal(set.length, 1)
+    assert.match(set[0].body ?? '', /named in the XCMS reply sent from Gmail/)
+    for (const t of ['2026-12-23T18:00:00+08:00', '2026-12-24T13:55:00+08:00']) await alertOverdue(await deps(g, ai, { now: new Date(t) }))
+    assert.equal((await events(c.id, 'overdue')).length, 0, 'no alert before Thu 2pm')
+    for (const t of ['2026-12-24T14:01:00+08:00', '2026-12-24T14:30:00+08:00']) await alertOverdue(await deps(g, ai, { now: new Date(t) }))
+    const ev = await events(c.id, 'overdue')
+    assert.equal(ev.length, 1, 'exactly one alert')
+    assert.match(ev[0].body ?? '', /^Promised an update by /)
+  })
+  await step('promise: our next reply without a time clears the promise (rule 2); one with a new time replaces it', async () => {
+    const c0 = await convByThread('t-thu2pm')
+    await db.from('cs_conversations').update({ overdue_alerted_at: null }).eq('id', c0.id)
+    g.deliver({ from: `Xocks <${CS_MAILBOX}>`, threadId: 't-thu2pm', subject: 'Re: Refund', body: 'Hi Hana, we will get back to you by tomorrow 11am with the refund details.', at: new Date('2026-12-24T15:00:00+08:00').toISOString(), labels: ['SENT'] })
+    await pollInbox(await deps(g, ai, { now: new Date('2026-12-24T15:01:00+08:00') }))
+    let c = await convByThread('t-thu2pm')
+    assert.equal(c.promised_update_at && Date.parse(c.promised_update_at), Date.parse('2026-12-25T11:00:00+08:00'), 'the new stated time is the promise')
+    assert.match((await events(c.id, PROMISE_SET_EVENT)).at(-1)!.body ?? '', /stated in the reply typed in Gmail/)
+    g.deliver({ from: `Xocks <${CS_MAILBOX}>`, threadId: 't-thu2pm', subject: 'Re: Refund', body: 'Hi Hana, your refund is done.', at: new Date('2026-12-24T16:00:00+08:00').toISOString(), labels: ['SENT'] })
+    await pollInbox(await deps(g, ai, { now: new Date('2026-12-24T16:01:00+08:00') }))
+    c = await convByThread('t-thu2pm')
+    assert.equal(c.promised_update_at, null, 'cleared by a reply with no time')
+    assert.equal((await events(c.id, PROMISE_CLEARED_EVENT)).length, 1)
+    await alertOverdue(await deps(g, ai, { now: new Date('2026-12-25T12:00:00+08:00') }))
+    assert.equal((await events(c.id, 'overdue')).length, 1, 'no alert after the reply')
+    await db.from('cs_conversations').update({ status: 'done' }).eq('id', c.id)
+  })
+  await step('promise: an auto-sent reply with no time clears a live promise (rule 2, auto send)', async () => {
+    g.deliver({ from: 'Ivy <ivy@example.test>', threadId: 't-autoprom', subject: 'Size?', body: 'Size M?', at: at(3) })
+    await pollInbox(await deps(g, ai))
+    const c0 = await convByThread('t-autoprom')
+    const when = new Date(NOW.getTime() + 5 * 3600_000)
+    await db.from('cs_conversations').update({ promised_update_at: when.toISOString() }).eq('id', c0.id)
+    await db.from('cs_events').insert({ conversation_id: c0.id, kind: PROMISE_SET_EVENT, actor: 'system', body: promiseSetBody(when, new Date(NOW.getTime() - 3600_000), 'test') })
+    await db.from('cs_sops').update({ auto_send: true }).eq('key', 'sizes')
+    const before = g.sent.length
+    g.deliver({ from: 'Ivy <ivy@example.test>', threadId: 't-autoprom', subject: 'Re: Size?', body: 'And size L for my husband?', at: at(1) })
+    await pollInbox(await deps(g, ai, { settings: settings({ sendMode: 'send' }) }))
+    await db.from('cs_sops').update({ auto_send: false }).eq('key', 'sizes')
+    assert.equal(g.sent.length, before + 1, 'auto-sent')
+    const c = await convByThread('t-autoprom')
+    assert.equal(c.promised_update_at, null)
+    assert.match((await events(c.id, PROMISE_CLEARED_EVENT))[0].body ?? '', /^Promise cleared: the reply sent automatically gives no update time/)
+  })
+  await step('one-time clean-up: dry run counts without writing; real run clears unsent promises on OPEN conversations only, keeps told ones, marks their overdue alerts read, runs once', async () => {
+    const H = 3600_000
+    const mk = async (thread: string, status: string, promise: string, reply: string | null) => {
+      const { data } = await db.from('cs_conversations').insert({ channel: 'email', gmail_thread_id: thread, status, customer_email: `${thread}@example.test`, sender_kind: 'person',
+        last_customer_at: new Date(NOW.getTime() - 3 * H).toISOString(), last_reply_at: reply ? new Date(NOW.getTime() - 2 * H).toISOString() : null, promised_update_at: promise }).select('id').single()
+      const id = data!.id as string
+      if (reply) await db.from('cs_messages').insert({ conversation_id: id, gmail_message_id: `${thread}-out`, direction: 'out', from_email: CS_MAILBOX, sent_at: new Date(NOW.getTime() - 2 * H).toISOString(), subject: 'Re: x', body_text: reply })
+      await db.from('notifications').insert({ recipient_role: 'super_admin', recipient_store_id: null, type: 'order_case', title: 'Customer service overdue: no order · Other', message: 'x', reference_id: id, reference_type: 'cs_conversation', is_read: false })
+      return id
+    }
+    const thu2 = '2026-12-24T06:00:00.000Z' // Thu 24 Dec, 2pm MYT
+    const unsent = await mk('t-pc-unsent', 'needs_person', thu2, 'Hi, a teammate is checking this and will update you soon.')
+    const noReply = await mk('t-pc-noreply', 'draft_ready', thu2, null)
+    const told = await mk('t-pc-told', 'needs_person', thu2, 'Hi, we will update you by Thu 24 Dec, 2pm.')
+    const closed = await mk('t-pc-closed', 'done', thu2, 'Hi, all sorted.')
+    const before = async () => ({
+      conv: (await db.from('cs_conversations').select('id, promised_update_at').in('id', [unsent, noReply, told, closed])).data,
+      ev: (await db.from('cs_events').select('id')).data!.length,
+      unread: (await db.from('notifications').select('id').eq('is_read', false)).data!.length,
+      flag: (await db.from('hr_secrets').select('value').eq('key', PROMISE_CLEANUP_KEY)).data!.length,
+    })
+    await db.from('hr_secrets').delete().eq('key', PROMISE_CLEANUP_KEY)
+    const snap = await before()
+    const dry = (await promiseCleanupOnce(db, NOW, { dryRun: true }))!
+    assert.deepEqual(await before(), snap, 'dry run writes nothing')
+    for (const id of [unsent, noReply]) assert.ok(dry.clearedIds.includes(id))
+    for (const id of [told, closed]) assert.ok(!dry.clearedIds.includes(id))
+    const real = (await promiseCleanupOnce(db, NOW))!
+    assert.equal(real.cleared, dry.cleared, 'dry-run count = real count')
+    assert.equal(real.alertsRead, dry.alertsRead)
+    const p = async (id: string) => (await db.from('cs_conversations').select('promised_update_at').eq('id', id).single()).data!.promised_update_at as string | null
+    assert.equal(await p(unsent), null)
+    assert.equal(await p(noReply), null)
+    assert.equal(Date.parse((await p(told))!), Date.parse(thu2), 'a promise the customer was told is kept')
+    assert.equal(Date.parse((await p(closed))!), Date.parse(thu2), 'closed conversations are not touched')
+    assert.match((await events(unsent, PROMISE_CLEARED_EVENT))[0].body ?? '', /was Thu 24 Dec, 2pm, 2026-12-24T06:00:00.000Z/)
+    assert.equal((await events(told, PROMISE_SET_EVENT)).length, 1, 'the kept promise gets its promise_set row (so it still alerts)')
+    const read = async (id: string) => (await db.from('notifications').select('is_read').eq('reference_id', id)).data!.map((r) => r.is_read)
+    assert.deepEqual(await read(unsent), [true], 'marked read, not deleted')
+    assert.deepEqual(await read(noReply), [true])
+    assert.deepEqual(await read(told), [false])
+    assert.deepEqual(await read(closed), [false])
+    assert.ok((await db.from('hr_secrets').select('value').eq('key', PROMISE_CLEANUP_KEY).single()).data?.value, 'flag saved')
+    assert.match((await events(null, 'promise_cleanup')).at(-1)!.body ?? '', new RegExp(`${real.cleared} cleared`))
+    // Runs once.
+    await db.from('cs_conversations').update({ promised_update_at: thu2 }).eq('id', unsent)
+    assert.equal(await promiseCleanupOnce(db, NOW), null)
+    assert.equal(Date.parse((await p(unsent))!), Date.parse(thu2))
+    // The kept promise still alerts after Thu 2pm (nothing sent since).
+    await alertOverdue(await deps(g, ai, { now: new Date('2026-12-24T14:10:00+08:00') }))
+    assert.equal((await events(told, 'overdue')).length, 1)
+    assert.equal((await events(unsent, 'overdue')).filter((e) => /^Promised/.test(e.body ?? '')).length, 0, 'no promise alert without a promise_set row')
+    await db.from('cs_conversations').update({ status: 'done' }).in('id', [unsent, noReply, told])
+  })
+  await step('one-time clean-up: the first poll after deploy runs it and puts the count in the run summary', async () => {
+    const { data } = await db.from('cs_conversations').insert({ channel: 'email', gmail_thread_id: 't-pc-poll', status: 'needs_person', customer_email: 'pcp@example.test', sender_kind: 'person',
+      last_customer_at: at(60), promised_update_at: new Date(NOW.getTime() + 3600_000).toISOString() }).select('id').single()
+    await db.from('hr_secrets').delete().eq('key', PROMISE_CLEANUP_KEY)
+    const s = await pollInbox(await deps(g, ai), { actor: 'test' })
+    assert.equal(s.promisesCleared, 1)
+    const log = (await db.from('cs_events').select('body').eq('kind', 'poll').order('at', { ascending: false }).limit(1)).data![0].body as string
+    assert.ok(log.includes('one-time clean-up: 1 unsent promise(s) cleared'), log)
+    const s2 = await pollInbox(await deps(g, ai), { actor: 'test' })
+    assert.equal(s2.promisesCleared, undefined, 'only once')
+    await db.from('cs_conversations').update({ status: 'done' }).eq('id', data!.id)
   })
 
   // ── Privacy ──

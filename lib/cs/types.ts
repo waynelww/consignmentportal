@@ -94,6 +94,12 @@ export interface CsMessage {
 }
 
 export interface DraftFact { label: string; value: string }
+/**
+ * Draft fact: the update time this draft means to give the customer (value = ISO). It becomes the
+ * conversation's promised_update_at only when the draft is really sent and the sent text names it
+ * (lib/cs/promise.ts). The page shows it as a day and time.
+ */
+export const PROMISE_FACT = 'Update time in this reply (counts once sent)'
 export interface DraftAction {
   key: string
   label: string

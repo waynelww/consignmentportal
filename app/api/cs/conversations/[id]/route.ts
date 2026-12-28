@@ -7,6 +7,7 @@ import { fmtAddress } from '@/lib/cs/address'
 import { currentDraft, loadConversation } from '@/lib/cs/core'
 import { realDeps } from '@/lib/cs/deps'
 import { overdueReason } from '@/lib/cs/escalate'
+import { promiseSetTimes } from '@/lib/cs/promise'
 import { gmailStatus, gmailThreadLink } from '@/lib/cs/gmail'
 import { loadCsSettings } from '@/lib/cs/settings'
 import { linkSource } from '@/lib/cs/link'
@@ -49,6 +50,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
           shopifyLink: domain ? `https://${domain}/admin/orders?query=${encodeURIComponent(num)}` : null }
   }
   const draft = currentDraft(L.drafts)
+  const promiseSetAt = (await promiseSetTimes(auth.db, [L.conv])).get(L.conv.id) ?? null
   const lastApproved = [...L.drafts].reverse().find((d) => d.status === 'approved') ?? null
   // The "Message Flexship" card: an address-change request while Flexship is not updated.
   let flexship = null
@@ -70,7 +72,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     linkedHow,
     ackClosed: L.conv.status === 'done' && (events ?? []).find((e) => STATUS_EVENTS.has(e.kind as string))?.kind === ACK_CLOSED_EVENT ? ACK_CLOSED_LINE : null,
     flexship,
-    overdue: overdueReason(L.conv, now, settings),
+    overdue: overdueReason(L.conv, now, settings, promiseSetAt),
     gmailLink: gmailThreadLink(L.conv.gmail_thread_id),
     gmail: gmail.status,
     sendMode: settings.sendMode,

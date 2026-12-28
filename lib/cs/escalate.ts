@@ -4,6 +4,7 @@
 import { notifyTeamInApp } from '@/lib/notify'
 import { fmtDayTime } from '@/lib/orders/time'
 import { logEvent, updateConversation, type CsDeps } from './core'
+import { promiseSetTimes } from './promise'
 import { addWorkingHours } from './time'
 import type { CsConversation, CsSettings } from './types'
 
@@ -15,12 +16,15 @@ const topicName = (t: string | null) => (t ?? 'other').replace(/_/g, ' ')
 export async function escalate(
   deps: CsDeps,
   conv: CsConversation,
-  p: { summary: string; tried: string; reason: string },
+  p: { summary: string; tried: string; reason: string; draftUpdateAt?: string | null },
 ): Promise<void> {
   // Once per customer message: a new customer message can escalate again.
   if (conv.escalated_at && (!conv.last_customer_at || conv.escalated_at >= conv.last_customer_at)) return
   const order = conv.shopify_order_name ?? 'no order'
-  const deadline = conv.promised_update_at ? fmtDayTime(conv.promised_update_at) : 'not set'
+  // Only a time the customer was really told counts as promised (lib/cs/promise.ts); a draft's time
+  // is shown as such until it is sent.
+  const deadline = conv.promised_update_at ? fmtDayTime(conv.promised_update_at)
+    : p.draftUpdateAt ? `${fmtDayTime(p.draftUpdateAt)} (in the draft, not sent yet)` : 'not set'
   const link = `${APP_URL()}/admin/cs/${conv.id}`
   await notifyTeamInApp(deps.db, {
     title: `Customer service: ${order} · ${topicName(conv.topic)} needs a person`,
@@ -57,32 +61,50 @@ const ms = (t: string | null | undefined): number | null => {
   return Number.isFinite(v) ? v : null
 }
 
-/** True while a promised update time is still ahead: the conversation is not overdue then. */
-export function promiseInFuture(c: Pick<CsConversation, 'promised_update_at'>, now: Date): boolean {
+/**
+ * The promise that counts (#28148 fix, 28 Dec 2026): promised_update_at only when a sent reply set it
+ * (`promiseSetAt` = when, from the promise_set event; null = a draft-time promise → ignored) and no
+ * reply was sent after it was set.
+ */
+export function livePromise(c: Pick<CsConversation, 'promised_update_at' | 'last_reply_at'>, promiseSetAt: string | null | undefined): number | null {
   const p = ms(c.promised_update_at)
+  const set = ms(promiseSetAt)
+  if (p === null || set === null) return null
+  const reply = ms(c.last_reply_at)
+  // A reply sent after the promise was made answers it (the poll also clears it then).
+  if (reply !== null && reply > set + 60_000) return null
+  return p
+}
+
+/** True while a promised update time is still ahead: the conversation is not overdue then. */
+export function promiseInFuture(c: Pick<CsConversation, 'promised_update_at' | 'last_reply_at'>, now: Date, promiseSetAt: string | null | undefined): boolean {
+  const p = livePromise(c, promiseSetAt)
   return p !== null && p > now.getTime()
 }
 
 /**
- * Start of the current overdue episode: the latest of last_customer_at and a promised_update_at
- * that is already past (never a future time). One alert per episode.
+ * Start of the current overdue episode: the latest of last_customer_at and a live promise that is
+ * already past (never a future time). One alert per episode.
  */
-export function overdueEpisodeStart(c: Pick<CsConversation, 'promised_update_at' | 'last_customer_at'>, now: Date): number | null {
-  const times = [ms(c.last_customer_at), ms(c.promised_update_at)].filter((t): t is number => t !== null && t <= now.getTime())
+export function overdueEpisodeStart(c: Pick<CsConversation, 'promised_update_at' | 'last_customer_at' | 'last_reply_at'>, now: Date, promiseSetAt: string | null | undefined): number | null {
+  const times = [ms(c.last_customer_at), livePromise(c, promiseSetAt)].filter((t): t is number => t !== null && t <= now.getTime())
   return times.length ? Math.max(...times) : null
 }
 
 /**
- * Past the promised update time, or the customer has had no reply within cs_first_reply_hours.
- * Never overdue while a promised update time is still in the future.
+ * Past a live promised update time (set by a reply we sent, nothing sent since), or the customer has
+ * had no reply within cs_first_reply_hours (counted from their newest message). Never overdue while
+ * a live promise is still in the future.
  */
-export function overdueReason(c: Pick<CsConversation, 'status' | 'promised_update_at' | 'last_customer_at' | 'last_reply_at'>, now: Date, s: Pick<CsSettings, 'firstReplyHours'>): string | null {
+export function overdueReason(
+  c: Pick<CsConversation, 'status' | 'promised_update_at' | 'last_customer_at' | 'last_reply_at'>,
+  now: Date, s: Pick<CsSettings, 'firstReplyHours'>, promiseSetAt: string | null | undefined,
+): string | null {
   if (!OPEN.has(c.status)) return null
-  if (promiseInFuture(c, now)) return null
-  if (c.promised_update_at && now.getTime() > new Date(c.promised_update_at).getTime() && (!c.last_reply_at || c.last_reply_at < c.promised_update_at)) {
-    return `Promised an update by ${fmtDayTime(c.promised_update_at)}`
-  }
-  const waiting = c.last_customer_at && (!c.last_reply_at || c.last_reply_at < c.last_customer_at)
+  const p = livePromise(c, promiseSetAt)
+  if (p !== null && p > now.getTime()) return null
+  if (p !== null && now.getTime() > p) return `Promised an update by ${fmtDayTime(p)}`
+  const waiting = c.last_customer_at && (!c.last_reply_at || ms(c.last_reply_at)! < ms(c.last_customer_at)!)
   if (waiting && now.getTime() > addWorkingHours(new Date(c.last_customer_at!), s.firstReplyHours).getTime()) {
     return `No reply within ${s.firstReplyHours} working hours`
   }
@@ -92,7 +114,9 @@ export function overdueReason(c: Pick<CsConversation, 'status' | 'promised_updat
 /** One alert per overdue episode (see overdueEpisodeStart), at most once per OVERDUE_MIN_GAP_HOURS. Returns how many were alerted. */
 export async function alertOverdue(deps: CsDeps): Promise<number> {
   const { data } = await deps.db.from('cs_conversations').select('*').in('status', [...OPEN]).limit(500)
-  const due = ((data ?? []) as CsConversation[]).map((c) => ({ c, why: overdueReason(c, deps.now, deps.settings) })).filter((x) => x.why)
+  const convs = (data ?? []) as CsConversation[]
+  const setAt = await promiseSetTimes(deps.db, convs)
+  const due = convs.map((c) => ({ c, why: overdueReason(c, deps.now, deps.settings, setAt.get(c.id) ?? null) })).filter((x) => x.why)
   // Quiet imports (old mail first imported > 48 h after the customer wrote): no overdue alert until
   // the customer writes again (a 'quiet_import' event at or after their newest message).
   const quiet = new Map<string, string>()
@@ -109,7 +133,7 @@ export async function alertOverdue(deps: CsDeps): Promise<number> {
     const q = quiet.get(c.id)
     if (q && (!c.last_customer_at || new Date(q).getTime() >= new Date(c.last_customer_at).getTime())) continue
     // One alert per episode, and never twice within OVERDUE_MIN_GAP_HOURS.
-    const since = overdueEpisodeStart(c, deps.now)
+    const since = overdueEpisodeStart(c, deps.now, setAt.get(c.id) ?? null)
     const alerted = ms(c.overdue_alerted_at)
     if (alerted !== null && since !== null && alerted >= since) continue
     if (alerted !== null && deps.now.getTime() - alerted < OVERDUE_MIN_GAP_HOURS * 3600_000) continue
