@@ -25,7 +25,7 @@ interface CardData {
   reasons: Record<string, string>
   payments: Record<string, string>
 }
-interface OpResult { ok: boolean; message?: string; error?: string; reasons?: string[]; valid?: boolean; text?: string; dates?: string[] }
+interface OpResult { ok: boolean; message?: string; error?: string; reasons?: string[]; checked?: boolean; valid?: boolean | null; text?: string; dates?: string[] }
 
 type Form = Omit<CardPrefill, 'source' | 'payment_note'> & { pickup_date: string }
 
@@ -56,7 +56,8 @@ export function GdexCard({ convId, onChanged }: { convId: string; onChanged: () 
   const [open, setOpen] = useState(false)
   const [form, setForm] = useState<Form | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
-  const [postcodeNote, setPostcodeNote] = useState<{ ok: boolean; text: string } | null>(null)
+  const [postcodeNote, setPostcodeNote] = useState<{ tone: 'ok' | 'bad' | 'unchecked'; text: string } | null>(null)
+  const [datesError, setDatesError] = useState<string | null>(null)
   const [dates, setDates] = useState<string[] | null>(null)
   const [dialog, setDialog] = useState<null | 'book' | 'cancel'>(null)
   const [cancelReason, setCancelReason] = useState('')
@@ -111,11 +112,16 @@ export function GdexCard({ convId, onChanged }: { convId: string; onChanged: () 
   const checkPostcode = async () => {
     if (!form) return
     const r = await op('postcode', { postcode: form.sender_postcode }, { quiet: true })
-    setPostcodeNote(r ? { ok: !!r.valid, text: r.valid ? 'GDEX picks up at this postcode' : `GDEX: ${r.text || 'no pickup at this postcode'}` } : { ok: false, text: lastError.current ? `GDEX: ${lastError.current}` : 'Could not check the postcode' })
+    // Never blocks: when GDEX can't answer (e.g. 404, no such operation), the note says "not checked".
+    setPostcodeNote(!r ? { tone: 'unchecked', text: `Postcode not checked${lastError.current ? ` (${lastError.current})` : ''}. Get pickup dates checks it.` }
+      : r.checked === false ? { tone: 'unchecked', text: r.text || 'Postcode not checked. Get pickup dates checks it.' }
+      : r.valid ? { tone: 'ok', text: 'GDEX picks up at this postcode' }
+      : { tone: 'bad', text: `GDEX: ${r.text || 'no pickup at this postcode'}` })
   }
   const loadDates = async () => {
     if (!form) return
     const r = await op('dates', { postcode: form.sender_postcode }, { quiet: true })
+    setDatesError(r ? null : lastError.current ?? 'Could not get pickup dates')
     if (r?.dates) { setDates(r.dates); if (!r.dates.length) toast.error('GDEX gave no pickup dates for this postcode') }
   }
   const after = async (r: OpResult | null, reloadPage = false) => { if (r) { await load(); if (reloadPage) onChanged() } }
@@ -190,10 +196,10 @@ export function GdexCard({ convId, onChanged }: { convId: string; onChanged: () 
             <label className="col-span-2">Address line 2<input data-testid="gdex-f-address2" className={input} value={form.sender_address2 ?? ''} onChange={(e) => set('sender_address2', e.target.value)} /></label>
             <label className="col-span-2">Address line 3<input data-testid="gdex-f-address3" className={input} value={form.sender_address3 ?? ''} onChange={(e) => set('sender_address3', e.target.value)} /></label>
             <label>Postcode<input data-testid="gdex-f-postcode" className={input} inputMode="numeric" maxLength={5} value={form.sender_postcode}
-              onChange={(e) => { set('sender_postcode', e.target.value); setPostcodeNote(null); setDates(null) }} /></label>
+              onChange={(e) => { set('sender_postcode', e.target.value); setPostcodeNote(null); setDates(null); setDatesError(null) }} /></label>
             <div className="flex items-end"><button type="button" data-testid="gdex-check-postcode" className={cn(btnLight, 'w-full')} disabled={!!busy || !canUse || !/^\d{5}$/.test(form.sender_postcode)} onClick={() => void checkPostcode()}>
               {busy === 'postcode' && <Loader2 className="h-4 w-4 animate-spin" />}Check postcode</button></div>
-            {postcodeNote && <p className={cn('col-span-2 text-xs', postcodeNote.ok ? 'text-green-700' : 'text-red-700')} data-testid="gdex-postcode-note">{postcodeNote.text}</p>}
+            {postcodeNote && <p className={cn('col-span-2 text-xs break-words', postcodeNote.tone === 'ok' ? 'text-green-700' : postcodeNote.tone === 'bad' ? 'text-red-700' : 'text-amber-700')} data-testid="gdex-postcode-note" data-tone={postcodeNote.tone}>{postcodeNote.text}</p>}
             <label>City<input data-testid="gdex-f-city" className={input} value={form.sender_city} onChange={(e) => set('sender_city', e.target.value)} /></label>
             <label>State
               <select data-testid="gdex-f-state" className={input} value={form.sender_state} onChange={(e) => set('sender_state', e.target.value)}>
@@ -211,6 +217,7 @@ export function GdexCard({ convId, onChanged }: { convId: string; onChanged: () 
                 : <button type="button" data-testid="gdex-load-dates" className={cn(btnLight, 'w-full')} disabled={!!busy || !canUse || !/^\d{5}$/.test(form.sender_postcode)} onClick={() => void loadDates()}>
                     {busy === 'dates' && <Loader2 className="h-4 w-4 animate-spin" />}{form.pickup_date ? dayLabel(form.pickup_date) : 'Get pickup dates'}</button>}
             </label>
+            {datesError && <p className="col-span-2 text-xs text-red-700 break-words" data-testid="gdex-dates-error">GDEX: {datesError}</p>}
           </div>
           {!a && data.prefill && <p className="text-xs text-gray-500" data-testid="gdex-prefill-source">{data.prefill.source === 'shopify' ? 'Filled from the Shopify order: check it with the customer.' : data.prefill.source === 'tracker' ? 'Name and phone from the order; type the address.' : 'No linked order: type the details.'}</p>}
           <div className="flex flex-wrap gap-2">

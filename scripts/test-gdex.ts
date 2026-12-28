@@ -3,7 +3,7 @@
 // The database half (RLS / grants, booking flows, no double-book, arrival alert) is
 // scripts/test-gdex-db.ts, which needs the local test stack.
 import assert from 'node:assert/strict'
-import { GDEX_OPS, GdexClient, isUnclear, type GdexCallLog } from '../lib/gdex/client'
+import { GDEX_OPS, GdexClient, isUnclear, gdexAnswered, type GdexCallLog } from '../lib/gdex/client'
 import { envBanner, gdexConfig, GDEX_BASE, GDEX_TRACKING_URL, mockOverride, redact, type GdexConfig } from '../lib/gdex/env'
 import { buildRcBody, gdexNote1, gdexOrderId, mapGdexStatus, normalizeMobile, pickupProblems, publicPickup, suggestPaymentRule, type GdexPickup } from '../lib/gdex/pickups'
 import { gdexReplyBody } from '../lib/gdex/reply'
@@ -123,14 +123,58 @@ test('client: s !== "success" is a failure with GDEX\'s e (secrets removed); not
   assert.ok(!JSON.stringify(logs).includes(TOKEN))
   assert.equal(seen.length, 1, 'a clear GDEX refusal is not retried')
 })
-test('client: 401 → "401 Access Denied" message (auth), not retried', async () => {
-  const { c, seen } = client([() => new Response('{"statusCode":401,"message":"Access denied"}', { status: 401 })])
+const jsonRes = (status: number, body: unknown) => () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+test('client: 401 from APIM keeps APIM\'s message, labelled (APIM); not retried', async () => {
+  const logs: GdexCallLog[] = []
+  const { c, seen } = client([jsonRes(401, { statusCode: 401, message: 'Access denied due to invalid subscription key. Make sure to provide a valid key for an active subscription.' })], logs)
   const r = await c.pickupDates('1323719', '47301')
   assert.ok(!r.ok)
   assert.equal(r.kind, 'auth')
-  assert.match(r.error, /401 Access Denied/)
+  assert.equal(r.status, 401)
+  assert.match(r.error, /^401 \(APIM\): Access denied due to invalid subscription key/)
   assert.ok(!r.error.includes(TOKEN) && !r.error.includes(KEY))
+  assert.equal(logs[0].error, r.error, 'the call log (gdex_calls.error_text) gets the same words')
   assert.equal(seen.length, 1)
+})
+test('client: 401 from GDEX itself keeps GDEX\'s message, labelled (GDEX)', async () => {
+  const a = await client([jsonRes(401, { s: 'fail', r: null, e: '401 Access Denied' })]).c.pickupDates('1323719', '47301')
+  assert.ok(!a.ok && a.kind === 'auth')
+  assert.equal(a.error, '401 (GDEX): 401 Access Denied')
+  const b = await client([() => new Response('401 Access Denied', { status: 401 })]).c.pickupDates('1323719', '47301')
+  assert.ok(!b.ok && b.error === '401 (GDEX): 401 Access Denied', !b.ok ? b.error : '')
+  const empty = await client([() => new Response('', { status: 401 })]).c.pickupDates('1323719', '47301')
+  assert.ok(!empty.ok && empty.error === '401 (GDEX): no message', !empty.ok ? empty.error : '')
+})
+test('client: 404 from APIM (no such operation path) → "404 (APIM): Resource not found", definite, not retried', async () => {
+  const logs: GdexCallLog[] = []
+  const { c, seen } = client([jsonRes(404, { statusCode: 404, message: 'Resource not found' })], logs)
+  const r = await c.postcodeValidity('47301')
+  assert.ok(!r.ok)
+  assert.equal(r.kind, 'fail')
+  assert.equal(r.error, '404 (APIM): Resource not found')
+  assert.ok(!isUnclear(r), 'a 404 is a definite no, not unclear')
+  assert.ok(!gdexAnswered(r), 'a 404 is not GDEX answering the postcode question')
+  assert.equal(seen.length, 1)
+  assert.deepEqual({ op: logs[0].operation, ok: logs[0].ok, http: logs[0].httpStatus, err: logs[0].error }, { op: 'GetPostcodeValidity', ok: false, http: 404, err: '404 (APIM): Resource not found' })
+})
+test('client: an error message that echoes the token or key is redacted and cut to 300', async () => {
+  const long = `bad ApiToken ${TOKEN} key ${KEY} ` + 'x'.repeat(600)
+  const logs: GdexCallLog[] = []
+  const r = await client([jsonRes(401, { statusCode: 401, message: long })], logs).c.pickupDates('1323719', '47301')
+  assert.ok(!r.ok)
+  assert.ok(!r.error.includes(TOKEN) && !r.error.includes(KEY), r.error)
+  assert.ok(r.error.length <= 300, String(r.error.length))
+  assert.ok(!JSON.stringify(logs).includes(TOKEN) && !JSON.stringify(logs).includes(KEY))
+  const h = await client([() => new Response(`<html><body>Server Error ${TOKEN}</body></html>`, { status: 502 }), () => new Response('upstream down', { status: 503 })]).c.pickupDates('1323719', '47301')
+  assert.ok(!h.ok && h.kind === 'http' && h.error === '503 (GDEX): upstream down', !h.ok ? h.error : '')
+})
+test('postcode: GDEX\'s own "not served" is an answer; 404/401/timeout/not set up are "not checked"', () => {
+  assert.ok(gdexAnswered({ ok: true, r: { valid: true, text: '' }, status: 200 }))
+  assert.ok(gdexAnswered({ ok: false, kind: 'fail', error: 'Invalid postcode', status: 200 }))
+  assert.ok(!gdexAnswered({ ok: false, kind: 'fail', error: '404 (APIM): Resource not found', status: 404 }))
+  assert.ok(!gdexAnswered({ ok: false, kind: 'auth', error: '401 (APIM): x', status: 401 }))
+  assert.ok(!gdexAnswered({ ok: false, kind: 'timeout', error: 't', status: null }))
+  assert.ok(!gdexAnswered({ ok: false, kind: 'not_configured', error: 'n', status: null }))
 })
 test('client: a GET that times out is retried ONCE', async () => {
   const { c, seen, logs } = client(['hang', 'hang'].map(() => () => 'hang' as const))

@@ -13,7 +13,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { notifyTeamInApp } from '@/lib/notify'
 import { myState } from '@/lib/cs/address'
-import { GdexClient, isUnclear, type CreateRcBody, type GdexResult } from './client'
+import { GdexClient, gdexAnswered, isUnclear, type CreateRcBody, type GdexResult } from './client'
 import { gdexConfig, type GdexEnv } from './env'
 
 export const GDEX_BUCKET = 'gdex-cn'
@@ -414,7 +414,8 @@ export async function lookupBooking(deps: GdexDeps, id: string, actor: string): 
     await addEvent(deps.db, id, 'error', `Look-up: GDEX has a shipment for order ${orderId} but gave no CN. Book stays blocked.`, actor)
     return no(`GDEX has a shipment for order ${orderId} but gave no consignment number: check myGDEX before booking again`, p)
   }
-  if (res.kind === 'fail') {
+  // Only GDEX's own "no such shipment" frees the Book button; an APIM 404/401 is not an answer.
+  if (res.kind === 'fail' && gdexAnswered(res)) {
     const freed = await patchPickup(deps.db, id, { booking_unclear_at: null, status: 'draft', last_status_text: `Look-up: GDEX has no shipment for order ${orderId}` })
     await addEvent(deps.db, id, 'status', `Look-up: GDEX has no shipment for order ${orderId} (${res.error}). Book allowed again.`, actor)
     return { ok: true, message: `GDEX has no shipment for order ${orderId}: you can book again`, pickup: freed }

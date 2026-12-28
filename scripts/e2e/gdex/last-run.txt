@@ -1,4 +1,4 @@
-GDEX pickups E2E — 2026-12-28T04:34:01.654Z — 150/150 passed, 100 clicks
+GDEX pickups E2E — 2026-12-28T07:25:52.555Z — 160/160 passed, 108 clicks
 PASS | desktop 1280 | card (sizes topic): collapsed "GDEX return pickup" button only
 PASS | desktop 1280 | Open card → form, "No linked order" prefill, test banner
 PASS | desktop 1280 | card (opened): no sideways scroll
@@ -7,8 +7,13 @@ PASS | desktop 1280 | conversation 3: no console errors
 PASS | desktop 1280 | conversation 3: no unexpected 4xx/5xx
 PASS | desktop 1280 | conversation 3: no GDEX token/key (or address on list pages) reached the browser
 PASS | desktop 1280 | card (change_design): suggested, prefilled from the order, RM5.30 note
-PASS | desktop 1280 | Check postcode 00000 → GDEX says invalid (shown in words)
+PASS | desktop 1280 | Check postcode 00000 → GDEX says invalid (shown in words, red)
 PASS | desktop 1280 | Check postcode 47301 → GDEX picks up here
+PASS | desktop 1280 | Check postcode when GDEX has no such operation (APIM 404) → "Postcode not checked", nothing blocked
+PASS | desktop 1280 | Check postcode refused by APIM (401) → not checked, APIM's own words shown
+PASS | desktop 1280 | Get pickup dates refused by APIM (401) → the card shows "401 (APIM): Access denied…"
+PASS | desktop 1280 | Get pickup dates refused by GDEX (401) → the card shows "401 (GDEX): 401 Access Denied"
+PASS | desktop 1280 | the call log keeps the same words (gdex_calls.error_text)
 PASS | desktop 1280 | Get pickup dates → max 5 dates, pick the 2nd
 PASS | desktop 1280 | Save with a missing address → refused with the problem named
 PASS | desktop 1280 | Fill address/city/state → Save → pickup prepared (draft)
@@ -72,8 +77,13 @@ PASS | phone 390 | conversation 3: no console errors
 PASS | phone 390 | conversation 3: no unexpected 4xx/5xx
 PASS | phone 390 | conversation 3: no GDEX token/key (or address on list pages) reached the browser
 PASS | phone 390 | card (change_design): suggested, prefilled from the order, RM5.30 note
-PASS | phone 390 | Check postcode 00000 → GDEX says invalid (shown in words)
+PASS | phone 390 | Check postcode 00000 → GDEX says invalid (shown in words, red)
 PASS | phone 390 | Check postcode 47301 → GDEX picks up here
+PASS | phone 390 | Check postcode when GDEX has no such operation (APIM 404) → "Postcode not checked", nothing blocked
+PASS | phone 390 | Check postcode refused by APIM (401) → not checked, APIM's own words shown
+PASS | phone 390 | Get pickup dates refused by APIM (401) → the card shows "401 (APIM): Access denied…"
+PASS | phone 390 | Get pickup dates refused by GDEX (401) → the card shows "401 (GDEX): 401 Access Denied"
+PASS | phone 390 | the call log keeps the same words (gdex_calls.error_text)
 PASS | phone 390 | Get pickup dates → max 5 dates, pick the 2nd
 PASS | phone 390 | Save with a missing address → refused with the problem named
 PASS | phone 390 | Fill address/city/state → Save → pickup prepared (draft)
@@ -139,10 +149,10 @@ PASS | access | signed-out: /api/gdex is 401
 PASS | access | store owner: /api/gdex is 403
 PASS | access | signed-out: /api/gdex/test-report is 401
 PASS | access | store owner: /api/gdex/test-report is 403
-PASS | access | signed-out: /api/cs/conversations/d8962597-585e-47bf-ba0f-4bc2fbf916df/gdex is 401
-PASS | access | store owner: /api/cs/conversations/d8962597-585e-47bf-ba0f-4bc2fbf916df/gdex is 403
-PASS | access | signed-out: /api/gdex/ae6b2fdc-1c09-4637-b8e7-714510736456/pdf is 401
-PASS | access | store owner: /api/gdex/ae6b2fdc-1c09-4637-b8e7-714510736456/pdf is 403
+PASS | access | signed-out: /api/cs/conversations/78a78987-9afb-4c82-ad9f-de7bfba9d0f4/gdex is 401
+PASS | access | store owner: /api/cs/conversations/78a78987-9afb-4c82-ad9f-de7bfba9d0f4/gdex is 403
+PASS | access | signed-out: /api/gdex/aec009e5-3a3b-4ad1-9ed7-f24a8c88aeb3/pdf is 401
+PASS | access | store owner: /api/gdex/aec009e5-3a3b-4ad1-9ed7-f24a8c88aeb3/pdf is 403
 PASS | access | POST book/cancel/refresh: signed-out 401, store owner 403, nothing reaches GDEX
 PASS | access | anon key reads no GDEX table
 PASS | sync | order-tracker sync slice: Delivered → status delivered + one "Return arrived" alert | 2 notification(s)
@@ -154,6 +164,10 @@ Clicks:
 desktop 1280 · GDEX return pickup (open)
 desktop 1280 · Check postcode (bad)
 desktop 1280 · Check postcode
+desktop 1280 · Check postcode (404)
+desktop 1280 · Check postcode (401 APIM)
+desktop 1280 · Get pickup dates (401 APIM)
+desktop 1280 · Get pickup dates (401 GDEX)
 desktop 1280 · Get pickup dates
 desktop 1280 · Save details (no address)
 desktop 1280 · Save details
@@ -204,6 +218,10 @@ desktop 1280 · Copy as text
 phone 390 · GDEX return pickup (open)
 phone 390 · Check postcode (bad)
 phone 390 · Check postcode
+phone 390 · Check postcode (404)
+phone 390 · Check postcode (401 APIM)
+phone 390 · Get pickup dates (401 APIM)
+phone 390 · Get pickup dates (401 GDEX)
 phone 390 · Get pickup dates
 phone 390 · Save details (no address)
 phone 390 · Save details

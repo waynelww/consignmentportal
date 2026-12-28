@@ -1,4 +1,4 @@
-Customer service E2E — 2026-12-28T04:35:13.355Z — 196/196 passed, 228 clicks
+Customer service E2E — 2026-12-28T07:27:08.442Z — 196/196 passed, 228 clicks
 PASS | access | signed-out: /admin/cs redirects to /login
 PASS | access | signed-out: /api/cs/conversations?tab=ready is 401
 PASS | access | store owner: /api/cs/conversations?tab=ready is 403

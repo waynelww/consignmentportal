@@ -1854,8 +1854,17 @@ the conversation and to `https://gdexpress.com/tracking/?consignmentno=<CN>`); `
   ("s" not "success") is not locked. The DB also allows one open pickup per order and env (unique index).
 - A booking found by **Look up** has no pickup reference in our mapping, so Cancel skips CancelPickUp
   and says "call GDEX so no rider comes". Cancel needs a reason (also a table check).
-- GET calls: 20 s timeout, one retry. CreateRCShipment: 20 s, no retry. A 401 shows "401 Access Denied";
-  any other failure shows GDEX's `e` text.
+- GET calls: 20 s timeout, one retry. CreateRCShipment: 20 s, no retry. A 2xx `s:"fail"` shows GDEX's
+  `e` text. **Any non-2xx keeps the answer's own message, labelled by who gave it** (on the card, in
+  events and in `gdex_calls.error_text`; secrets removed, max 300 chars): `401 (APIM): Access denied due
+  to invalid subscription key…` = Azure API Management rejected `GDEX_SUBSCRIPTION_KEY` (JSON
+  `{statusCode, message}`); `401 (GDEX): 401 Access Denied` = GDEX rejected `GDEX_API_TOKEN`;
+  `404 (APIM): Resource not found` = no such operation path on that host.
+- **Postcode check is optional.** Live sandbox, 28 Dec 2026: the demo `GetPostcodeValidity` path answered
+  APIM's 404. Anything but GDEX's own served/not-served answer shows an amber "Postcode not checked (…).
+  Get pickup dates checks it." and blocks nothing; GetPickupDateListing (which takes the postcode) is the
+  real check. Look up after an unclear booking also counts only GDEX's own "no shipment" as freeing the
+  Book button: an APIM 404/401 keeps it blocked.
 - **Token and key never leave the server**: not in logs, events, `gdex_calls`, browser errors or tests
   (`redactSecrets`). **Customer address/phone go only to GDEX**: the list page, events and the call log
   carry no address or phone (`publicPickup`); only the conversation's own card shows them.
@@ -1900,13 +1909,13 @@ The confirm dialog shows name, phone, address, date and TEST/LIVE before booking
 3. Redeploy. `/admin/gdex` should show the live banner.
 
 ### Not confirmed against GDEX's docs (docs host unreachable when built)
-Subscription header name; GetConsignmentNotePDF response (binary or base64: both handled); CancelPickUp
+Subscription header name; the GetPostcodeValidity path (404 on the demo host, 28 Dec 2026); GetConsignmentNotePDF response (binary or base64: both handled); CancelPickUp
 params (`pickupReferenceNo`, `accountNo` assumed); time-slot params; the status words (mapped loosely in
 `mapGdexStatus`); whether GetShipmentStatusDetail accepts our orderID for Look up. Check these during
 GDEX's test review and fix `lib/gdex/client.ts` if they differ.
 
 ### Tests (local only; mock GDEX, no real calls)
-- Unit: `npx tsx scripts/test-gdex.ts` (env selection, headers, success/fail/401/timeout, no retry of
+- Unit: `npx tsx scripts/test-gdex.ts` (env selection, headers, success/fail, APIM vs GDEX 401, APIM 404, timeout, no retry of
   CreateRCShipment, body lengths, PDF formats, status mapping, reply text through the checker, MIME).
 - DB: local stack, then `scripts/mobile/with-local-env.sh npx tsx scripts/test-gdex-db.ts` (RLS/grants,
   bucket, proof rule, book, double-book guards, look-up, cancel, sync max 20 + one alert, append-only

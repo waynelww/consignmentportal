@@ -6,6 +6,7 @@ import { httpAddressDeps } from '@/lib/cs/address'
 import { loadConversation } from '@/lib/cs/core'
 import { realDeps } from '@/lib/cs/deps'
 import { redact } from '@/lib/gdex/env'
+import { gdexAnswered } from '@/lib/gdex/client'
 import { cardState } from '@/lib/gdex/card'
 import { makeGdexReply } from '@/lib/gdex/reply'
 import {
@@ -56,7 +57,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       const client = deps.client(null)
       if (body.op === 'postcode') {
         const r = await client.postcodeValidity(postcode)
-        return r.ok ? json({ ok: true, valid: r.r.valid, text: r.r.text }) : json({ ok: false, error: r.error }, 422)
+        if (r.ok) return json({ ok: true, checked: true, valid: r.r.valid, text: r.r.text })
+        // GDEX said "not served": a real answer. Anything else (404 no such path, 401, timeout, not set
+        // up) never blocks: the postcode is "not checked" and Get pickup dates checks it instead.
+        if (gdexAnswered(r)) return json({ ok: true, checked: true, valid: false, text: r.error })
+        return json({ ok: true, checked: false, valid: null, text: `Postcode not checked (${r.error}). Get pickup dates checks it.` })
       }
       const s = await loadGdexSettings(auth.db)
       const r = await client.pickupDates(s.accountNo, postcode)
