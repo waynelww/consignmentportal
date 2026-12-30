@@ -73,6 +73,11 @@ export interface CashMessageInput {
   breakdown: Partial<Record<string, number>>
   /** The kiosk's name, e.g. "Central Market" or "Sunway Pyramid". */
   kioskName: string
+  /**
+   * Gift sets sold (closing: the whole day; handover: this shift). Only for a kiosk that sells
+   * gift sets; left out, the message has no gift set line (Central Market's text is unchanged).
+   */
+  giftSets?: number
 }
 
 /**
@@ -99,6 +104,7 @@ export function buildCashMessage(input: CashMessageInput): string {
   }
   lines.push('')
   lines.push(`Total = ${formatAmount(breakdownSen(input.breakdown), true)}`)
+  if (input.giftSets != null) lines.push(`Gift sets: ${input.giftSets}`)
   return lines.join('\n')
 }
 

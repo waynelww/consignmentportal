@@ -1,0 +1,33 @@
+CM gift set E2E — 2026-12-30T16:46:51.393Z — 32/32 passed, 140 clicks
+PASS | 1280px | /cm: sign in, Start shift, Sell: no gift set tile; catalogue has no gift set
+PASS | 1280px | /sunway: sign in, Start shift, Sell shows the "Gift set (RM29.00) · 3 for RM69.00" tile
+PASS | 1280px | /sunway gift sheet: "Includes gift box, card and 1 patch", no patch step; Add disabled until a pair; search, Change pair, pick again, Add
+PASS | 1280px | /sunway gift sheet: Scan the pair with the camera (EAN-13 on a fake camera) → pair picked; Add
+PASS | 1280px | /sunway gift sheet: Close (×) adds nothing; 3rd set by search; 4th added then Removed in the cart
+PASS | 1280px | /sunway: + a loose sock, pay Cash (exact) → sale: 3 sets RM69 (saving RM18), loose at its price, pairs off DISPLAY
+PASS | 1280px | /sunway: 1 set paid by Card terminal (RM29.00, no 3-for)
+PASS | 1280px | /sunway: 1 set paid by Company QR (RM29.00)
+PASS | 1280px | /sunway: Void the QR gift set sale → voided on the server, its pair back on DISPLAY
+PASS | 1280px | admin /admin/sunway Overview: "Gift sets sold today" 4 · RM98.00
+PASS | 1280px | admin /admin/central-market Overview: no gift set stat
+PASS | 1280px | admin /admin/sunway/shifts: Gift sets column "4 · RM98.00" and the per-day line
+PASS | 1280px | admin Shifts → Sales CSV: gift set columns; the cash sale lists its 3 sets; Shifts CSV has gift_sets
+PASS | 1280px | admin /admin/sunway/shifts/<id>: Gift sets stat 4 and the sale items name each set
+PASS | 1280px | admin Sunway Settings → Gift set tab: shows on/29/69, no patch list; refuses 3-set price > 3 singles; saves RM30/RM75; put back
+PASS | 1280px | admin Central Market Settings → Gift set tab: off
+PASS | 390px | /cm: sign in, Start shift, Sell: no gift set tile; catalogue has no gift set
+PASS | 390px | /sunway: sign in, Start shift, Sell shows the "Gift set (RM29.00) · 3 for RM69.00" tile
+PASS | 390px | /sunway gift sheet: "Includes gift box, card and 1 patch", no patch step; Add disabled until a pair; search, Change pair, pick again, Add
+PASS | 390px | /sunway gift sheet: Scan the pair with the camera (EAN-13 on a fake camera) → pair picked; Add
+PASS | 390px | /sunway gift sheet: Close (×) adds nothing; 3rd set by search; 4th added then Removed in the cart
+PASS | 390px | /sunway: + a loose sock, pay Cash (exact) → sale: 3 sets RM69 (saving RM18), loose at its price, pairs off DISPLAY
+PASS | 390px | /sunway: 1 set paid by Card terminal (RM29.00, no 3-for)
+PASS | 390px | /sunway: 1 set paid by Company QR (RM29.00)
+PASS | 390px | /sunway: Void the QR gift set sale → voided on the server, its pair back on DISPLAY
+PASS | 390px | admin /admin/sunway Overview: "Gift sets sold today" 4 · RM98.00
+PASS | 390px | admin /admin/central-market Overview: no gift set stat
+PASS | 390px | admin /admin/sunway/shifts: Gift sets column "4 · RM98.00" and the per-day line
+PASS | 390px | admin Shifts → Sales CSV: gift set columns; the cash sale lists its 3 sets; Shifts CSV has gift_sets
+PASS | 390px | admin /admin/sunway/shifts/<id>: Gift sets stat 4 and the sale items name each set
+PASS | 390px | admin Sunway Settings → Gift set tab: shows on/29/69, no patch list; refuses 3-set price > 3 singles; saves RM30/RM75; put back
+PASS | 390px | admin Central Market Settings → Gift set tab: off

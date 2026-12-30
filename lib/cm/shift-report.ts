@@ -30,6 +30,9 @@ export interface SaleRow {
   /** Discount label on the sale. A Xocks Card sale starts with "Xocks Card". */
   discount_label?: string | null
   discount_amount?: number
+  /** Gift sets in the sale and what was paid for them (after the 3-for price). */
+  gift_sets?: number
+  gift_set_total?: number
 }
 
 /** Xocks Card sales are reported as their own discount line. */
@@ -87,6 +90,9 @@ export interface ShiftSummary {
   /** Xocks Card (CRM) sales in the shift: count and total discount given (RM). Not voided. */
   card_voucher_count: number
   card_voucher_total: number
+  /** Gift sets sold in the shift (not voided): count and RM paid for them. Part of sales_total. */
+  gift_sets: number
+  gift_set_total: number
 }
 
 export function summariseShift(shift: ShiftRow, sales: SaleRow[], counts: CountRow[]): ShiftSummary {
@@ -116,5 +122,7 @@ export function summariseShift(shift: ShiftRow, sales: SaleRow[], counts: CountR
     display,
     card_voucher_count: live.filter(isCardVoucherSale).length,
     card_voucher_total: sumRm(live.filter(isCardVoucherSale).map((s) => s.discount_amount ?? 0)),
+    gift_sets: live.reduce((n, s) => n + (s.gift_sets ?? 0), 0),
+    gift_set_total: sumRm(live.map((s) => s.gift_set_total ?? 0)),
   }
 }

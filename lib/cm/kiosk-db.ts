@@ -4,6 +4,7 @@
 import type { NextRequest } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { DEFAULT_KIOSK, KIOSK_HEADER, kioskOrDefault } from './kiosks'
+import type { GiftSetConfig } from './pricing'
 
 export interface KioskRow {
   id: string
@@ -20,9 +21,12 @@ export interface KioskRow {
   till_start: string
   active: boolean
   sort: number
+  gift_set_enabled: boolean
+  gift_set_price: number
+  gift_set_bundle_price: number
 }
 
-export const KIOSK_COLS = 'id, code, name, location_id, default_float, default_par, baseline_at, baseline_by_staff, baseline_by_user, test_baseline_at, test_baseline_by_staff, till_start, active, sort'
+export const KIOSK_COLS = 'id, code, name, location_id, default_float, default_par, baseline_at, baseline_by_staff, baseline_by_user, test_baseline_at, test_baseline_by_staff, till_start, active, sort, gift_set_enabled, gift_set_price, gift_set_bundle_price'
 
 /** The kiosk code a request asks for (?kiosk= first, then the header). '' = not given. */
 export function requestedKioskCode(req: NextRequest | Request): string {
@@ -36,7 +40,19 @@ export function kioskCodeOf(req: NextRequest | Request): string | null {
 }
 
 function normalise(r: Record<string, unknown>): KioskRow {
-  return { ...(r as unknown as KioskRow), default_float: Number(r.default_float), default_par: Number(r.default_par) }
+  return {
+    ...(r as unknown as KioskRow),
+    default_float: Number(r.default_float),
+    default_par: Number(r.default_par),
+    gift_set_enabled: r.gift_set_enabled === true,
+    gift_set_price: Number(r.gift_set_price ?? 0),
+    gift_set_bundle_price: Number(r.gift_set_bundle_price ?? 0),
+  }
+}
+
+/** The kiosk's gift set settings, as the pricing and the till use them. */
+export function giftSetConfigOf(k: KioskRow): GiftSetConfig {
+  return { enabled: k.gift_set_enabled, price: k.gift_set_price, bundle_price: k.gift_set_bundle_price }
 }
 
 export async function loadKiosk(db: SupabaseClient, code: string): Promise<KioskRow | null> {

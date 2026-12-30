@@ -188,9 +188,10 @@ export async function decideRound(db: SupabaseClient, h: HandoverRow, round: Rou
 /** The closing result for the outgoing PT, as the till has always shown after a submit. */
 export async function closingResult(db: SupabaseClient, shiftId: string, ptName: string): Promise<EndResponse | null> {
   const { data: shift } = await db.from('cm_shifts')
-    .select('id, is_test, closing_day, cash_expected, cash_counted, card_expected, card_terminal_total, qr_total, cash_breakdown, business_day')
+    .select('id, kiosk_id, is_test, closing_day, cash_expected, cash_counted, card_expected, card_terminal_total, qr_total, cash_breakdown, business_day')
     .eq('id', shiftId).maybeSingle()
   if (!shift) return null
+  const giftSets = await giftSetsFor(db, shift)
   const { data: counts } = await db.from('cm_shift_counts')
     .select('product_id, zone, expected, counted, variance, products(sku, name, category)')
     .eq('shift_id', shiftId)
@@ -219,6 +220,29 @@ export async function closingResult(db: SupabaseClient, shiftId: string, ptName:
     cash_breakdown: (shift.cash_breakdown ?? undefined) as EndResponse['cash_breakdown'],
     business_day: shift.business_day,
     closed_day: Boolean(shift.closing_day),
+    ...(giftSets == null ? {} : { gift_sets: giftSets }),
+  }
+}
+
+/**
+ * Gift sets sold, for the cash message: the whole business day when the day closed, else this
+ * shift. Not voided. Null when the kiosk does not sell gift sets and none were sold (so the
+ * message stays as it was). A read failure also gives null: the message never blocks the result.
+ */
+export async function giftSetsFor(
+  db: SupabaseClient,
+  shift: { id: string; kiosk_id: string; is_test: boolean; closing_day: boolean; business_day: string },
+): Promise<number | null> {
+  try {
+    const { data: k } = await db.from('cm_kiosks').select('gift_set_enabled').eq('id', shift.kiosk_id).maybeSingle()
+    let q = db.from('cm_sales').select('gift_sets').eq('kiosk_id', shift.kiosk_id).eq('is_test', Boolean(shift.is_test)).is('voided_at', null).gt('gift_sets', 0)
+    q = shift.closing_day ? q.eq('business_day', shift.business_day) : q.eq('shift_id', shift.id)
+    const { data, error } = await q
+    if (error) return null
+    const n = (data ?? []).reduce((s, r) => s + Number((r as { gift_sets: number }).gift_sets ?? 0), 0)
+    return (k as { gift_set_enabled?: boolean } | null)?.gift_set_enabled || n > 0 ? n : null
+  } catch {
+    return null
   }
 }
 

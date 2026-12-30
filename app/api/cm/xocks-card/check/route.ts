@@ -1,10 +1,10 @@
 import { type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
-import { kioskFor } from '@/lib/cm/kiosk-db'
+import { kioskFor, giftSetConfigOf } from '@/lib/cm/kiosk-db'
 import { cmSession } from '@/lib/cm/session'
 import { loadCmCatalog } from '@/lib/cm/catalog'
-import { priceCart } from '@/lib/cm/pricing'
+import { priceSale, GIFT_SET_MAX } from '@/lib/cm/pricing'
 import { lookupCardVoucher, tillCheck } from '@/lib/crm/cm-voucher'
 import { cardDiscountAmount, cardLabel } from '@/lib/crm/voucher-rules'
 import { formatMytDate } from '@/lib/crm/codes'
@@ -15,7 +15,8 @@ export const dynamic = 'force-dynamic'
 const Body = z.object({
   staff_id: z.string().uuid(),
   code: z.string().min(4).max(40),
-  lines: z.array(z.object({ key: z.string().min(1).max(64), qty: z.number().int() })).min(1),
+  lines: z.array(z.object({ key: z.string().min(1).max(64), qty: z.number().int() })).default([]),
+  gift_sets: z.array(z.object({ pair_key: z.string().min(1).max(64) })).max(GIFT_SET_MAX).default([]),
 })
 
 // POST /api/cm/xocks-card/check — the till asks whether a Xocks Card applies to the cart.
@@ -30,18 +31,19 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) return Response.json({ error: 'Check the cart and try again.' }, { status: 400 })
 
   const { tiles } = await loadCmCatalog(db, { test: staff.is_test, kiosk: kiosk.id })
-  const priced = priceCart(tiles, parsed.data.lines.map((l) => ({ key: l.key, qty: l.qty })), [], null)
-  if (!priced.ok) return Response.json({ error: priced.error }, { status: 400 })
+  const priced = priceSale(tiles, parsed.data.lines.map((l) => ({ key: l.key, qty: l.qty })), parsed.data.gift_sets, [], null, giftSetConfigOf(kiosk))
+  if (!priced.ok) return Response.json({ error: priced.error }, { status: priced.code === 'GIFT_SET_OFF' ? 403 : 400 })
 
   const found = await lookupCardVoucher(db, parsed.data.code)
   if (!found.found) return Response.json({ error: found.error }, { status: found.status })
 
   const v = found.voucher
-  const check = tillCheck(v, priced.subtotal)
+  // Gift sets never count towards or get the card discount: min spend and % use loose items only.
+  const check = tillCheck(v, priced.loose_subtotal)
   if (!check.ok) return Response.json({ error: check.error }, { status: 400 })
 
-  const amount = cardDiscountAmount(v.percent, [{ unit_price: priced.subtotal, qty: 1, is_pair: false, is_patch: false, design: false }])
-  const total = fromSen(toSen(priced.subtotal) - toSen(amount))
+  const amount = cardDiscountAmount(v.percent, [{ unit_price: priced.loose_subtotal, qty: 1, is_pair: false, is_patch: false, design: false }])
+  const total = fromSen(toSen(priced.subtotal) - toSen(amount) - toSen(priced.gift_set_saving))
   return Response.json({
     ok: true,
     code: v.code,

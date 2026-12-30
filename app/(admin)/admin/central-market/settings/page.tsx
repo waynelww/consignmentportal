@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { CmNav, useAdminKiosk } from '@/components/admin/central-market/ui'
 import { DEFAULT_KIOSK, KIOSKS } from '@/lib/cm/kiosks'
-import { DiscountsTab, FlagsTab, OpeningTab, ParTab, SkusTab, StaffTab } from '@/components/admin/central-market/settings-tabs'
+import { DiscountsTab, FlagsTab, GiftSetTab, OpeningTab, ParTab, SkusTab, StaffTab } from '@/components/admin/central-market/settings-tabs'
 import { cn } from '@/lib/utils'
 
 // Staff & PINs and Discounts are shared by every kiosk: they live on the Central Market page,
@@ -27,6 +27,7 @@ const TABS = [
   { key: 'staff', label: 'Staff & PINs', view: StaffTab },
   { key: 'discounts', label: 'Discounts', view: DiscountsTab },
   { key: 'flags', label: 'Flags', view: FlagsTab },
+  { key: 'gift', label: 'Gift set', view: GiftSetTab },
 ] as const
 
 type TabKey = (typeof TABS)[number]['key']

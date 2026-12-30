@@ -2,6 +2,7 @@
 // loop and the /cm screens. Pure types only: safe to import in the browser.
 import type { PosDiscount } from '@/lib/pos/discounts'
 import type { PosProduct } from '@/lib/pos/catalog'
+import type { GiftSetConfig, GiftSetInput } from './pricing'
 import type { CashBreakdown } from './cash-count'
 import type { ParkCode } from './errors'
 
@@ -46,6 +47,8 @@ export interface CmCatalog {
   discounts: PosDiscount[]
   /** Missing in a catalogue cached before write-offs / exchanges shipped. */
   returnable?: PtReturnable[]
+  /** This kiosk's gift set (on/off, price, 3-set price; the patch is automatic). Null / missing = no gift set tile. */
+  gift_set?: GiftSetConfig | null
 }
 
 export interface CmState {
@@ -101,6 +104,8 @@ export interface EndResponse {
   business_day?: string
   /** True when the day closed (no incoming PT). */
   closed_day?: boolean
+  /** Gift sets sold (closing: the day; handover: the shift). Only at a kiosk that sells them. */
+  gift_sets?: number
 }
 
 export interface CmCartLine { key: string; qty: number }
@@ -111,6 +116,8 @@ export interface SalePayload {
   staff_id: string // the PT ringing the sale (stamped on the sale)
   payment: CmPayment
   lines: CmCartLine[]
+  /** Gift sets: the pair's tile id (the server adds the patch). Missing on sales queued before gift sets. */
+  gift_sets?: GiftSetInput[]
   discount_id: string | null
   /** Xocks Card code (one discount per sale: never with discount_id). */
   voucher_code?: string | null

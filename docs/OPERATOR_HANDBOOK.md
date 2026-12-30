@@ -2686,6 +2686,64 @@ unchanged), `scripts/test-cm-sql-scenarios.sh`, `npx tsx scripts/test-cm-opening
 `scripts/e2e/cm-kiosks/run.mjs` (both tills, cross-kiosk refusal, offline at `/sunway`, every
 admin page of both kiosks at 1280 and 390). All run on the local stack only.
 
+### Gift set (Sunway)
+
+A trial to lift the average sale at Sunway Pyramid (`20261231_cm_kiosks_gift_set.sql`). Decided
+by Vaernand.
+
+- **What a set is:** RM29 = 1 pair of socks (any on-list pair SKU of the kiosk: Ankle, Half,
+  Crew, Kids, No Show) + gift box + card + 1 patch. Box and card are packaging: no designs on
+  the till and **not stock**. The patch is **automatic**: the PT never types or picks it. Each
+  set gets one line of the till's unlimited Patches item (the PATCHES product, the same one the
+  normal sell screen uses) at RM0; the customer chooses the physical patch from the board and
+  the till does not record the design. A 2nd pair in the same box is an
+  ordinary loose sock line at the normal price (the PT scans it as a normal sale item).
+- **Price:** every 3 sets in one sale cost RM69 (3 = RM69, 4 = RM98, 5 = RM127, 6 = RM138).
+  Automatic, the PT picks nothing. Computed on the server (`priceSale` in `lib/cm/pricing.ts`,
+  in sen) and checked again in `cm_record_sale`; the phone never sends a price.
+- **Discounts:** the till's one-discount-per-sale applies to the **loose** items only. A set's
+  pair and patch never count towards a discount (pairs needed, bundle, free cheapest,
+  `addon_free` patches, min spend) and never get one. The Xocks Card also applies to the loose
+  items only. Sale money: `subtotal` = loose + sets × price; `discount_amount` = the loose
+  discount; `gift_set_saving` = the 3-for saving; `total` = subtotal − discount − saving.
+- **Till (`/sunway`):** the **Gift set (RM29)** tile on Sell opens a sheet ("Includes gift box,
+  card and 1 patch"): scan (camera) or search the pair (on-list pairs only, out-of-stock greyed),
+  then **Add to cart**. There is no patch step. The cart shows `Gift set · H26 + 1 patch · RM29`
+  with Remove, and from 3 sets the line `3 gift sets RM69 −RM18`. Pay with cash, card or QR as
+  usual; offline sales queue as usual.
+- **Stock:** the set's pair comes off the kiosk's DISPLAY exactly like a sale (same ledger line
+  "<kiosk> sale (display)", same offline shortfall flag). The patch is unlimited (no stock), as
+  today. **Void** puts the pairs back like any void. **Exchange:** the set's pair is exchanged
+  like any pair (no money).
+- **Records:** each set is two `cm_sale_items` rows with the same `gift_set_no` (1, 2, …):
+  kind `gift_pair` (the pair, `unit_price` = set price, `is_pair` true) and kind `gift_patch`
+  (the PATCHES product's id and SKU, qty 1, name `Patch (gift set)`, price 0). The till sends
+  only the pair; the server adds the patch line. A `patch` field from an older queued sale is
+  ignored. `cm_sales.gift_sets`,
+  `gift_set_total` (paid for the sets after the 3-for) and `gift_set_saving`.
+- **Reports:** Overview "Gift sets sold today" (count + RM, not voided); Shifts: a Gift sets
+  column, a per-day line and the Sales CSV (`gift_sets`, `gift_set_total`, `gift_set_saving`, and
+  items as `Gift set 1 · H26 + 1 patch`); shift detail stat, item list and CSV. Cash
+  expected and PT pay commission include sets (they are part of the sale total). The cash
+  WhatsApp message adds `Gift sets: N` (closing: the day; handover: the shift) at a kiosk with
+  gift sets on; Central Market's text is unchanged.
+- **Config (per kiosk, `cm_kiosks`):** `gift_set_enabled` (Sunway on, CM off),
+  `gift_set_price` (29), `gift_set_bundle_price` (69, must be ≤ 3 × price). Change them in
+  **Sunway Pyramid → Settings → Gift set**, no build. The column `gift_set_patches` (a patch
+  design list, added by the migration) is **unused**: the code never reads or writes it, and it
+  stays in the database only because the migration was already written; ignore it.
+  A kiosk with gift sets off shows no tile, and the server refuses a gift set line with
+  `CM:GIFT_SET_OFF` (403, "Gift set tak dijual di kiosk ini. / Gift sets are not sold at this
+  kiosk."). A tampered set (wrong price, patch priced, set numbers) is `CM:GIFT_SET_INVALID`.
+- **Switching it on for another kiosk:** tick **Gift set on** in that kiosk's Settings → Gift
+  set (and check the prices). Nothing else.
+- **No tile?** The tile also needs the till's PATCHES product (an unlimited patch SKU in the
+  catalogue); without it the catalogue hides the tile, because the sale could not record the patch.
+- **Careful:** a sale queued offline with gift sets is refused on sync (parked) if the admin
+  switched gift sets off or changed the price before it synced. Change the price after closing.
+- **Tests:** `npx tsx scripts/test-cm-gift-set.ts` (pricing), `npx tsx scripts/test-cm-gift-set-http.ts`
+  (DB and API on the local stack), E2E `scripts/e2e/cm-gift-set/run.mjs` (1280 and 390).
+
 ### Stock zones and the location total
 
 - The Central Market location (`204fd1da-b517-4651-81ba-58785b373053`, see
@@ -4190,6 +4248,7 @@ The whole admin works on a phone (checked at 390×844 and 360×800). Desktop
 - `lib/pos/` — Event POS: catalogue, discount and bonus rules (pure), session,
   loaders, write-off rules (`writeoffs.ts`); SQL in `20261127_event_pos.sql` and `20261209_event_pos_writeoffs.sql` (see "Event POS and Event Targets").
 - `lib/cm/kiosks.ts` — the kiosk list (`KIOSKS`: code, name, short, till and admin segments), `DEFAULT_KIOSK` (`cm`), `tillPath`, `adminBase`, `withKiosk`, `isTillPath`. Client-safe. `lib/cm/kiosk-db.ts` — the request's kiosk (`?kiosk=`, then header `x-cm-kiosk`, default `cm`) and its `cm_kiosks` row. `lib/cm/client-kiosk.ts` + `components/cm/pos/kiosk.tsx` — the till page's kiosk on the phone (header, cookie and IndexedDB names). Routes: `app/[till]` (till of every kiosk but CM) and `app/(admin)/admin/[kiosk]` (admin pages re-exporting the CM pages). SQL: `20261231_cm_kiosks.sql`. E2E: `scripts/e2e/cm-kiosks/run.mjs`. See "Kiosks".
+- Gift set (per kiosk, Sunway on): `priceSale` (adds the automatic patch line, `GIFT_PATCH_NAME`), `giftSetTotals` and `GiftSetConfig` in `lib/cm/pricing.ts`; `giftSetConfigOf` in `lib/cm/kiosk-db.ts`; `GiftSetSheet` in `components/cm/pos/Sell.tsx`; admin `GiftSetTab` in `components/admin/central-market/settings-tabs.tsx`; report formatting in `lib/cm/sale-items.ts`; cash message count `giftSetsFor` in `lib/cm/handover-db.ts`. SQL: `20261231_cm_kiosks_gift_set.sql`. See "Gift set (Sunway)".
 - `lib/cm/` — kiosk module (Central Market, Sunway Pyramid; see "Kiosks"): money (sen), errors, PIN session (multi-PT device list), admin guard, catalogue + zones, pricing (server-side), variance classification, CSV, WhatsApp text, eligibility, write-off/exchange rules (`writeoffs.ts`). Pinned by `npx tsx scripts/test-cm.ts`; SQL in `20261208_central_market.sql` and `20261209_cm_writeoffs_exchanges.sql`.
 - `lib/photos/` — PT photos: `compress.ts` (browser, JPEG ≤1280 px) and `server.ts` (decode + type sniff + size cap, upload, remove, signed URLs). Used by CM and event write-offs; buckets `cm-pos-photos` and `pos-event-photos` are private.
 - `lib/inventory/transfer-stock.ts` — shared transfer write path; checks CM BACK stock before a CM → elsewhere move.
