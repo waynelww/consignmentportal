@@ -56,6 +56,7 @@ const NAV_SECTIONS = [
     section: 'Overview',
     items: [
       { label: 'Dashboard', href: '/admin/dashboard', icon: LayoutDashboard },
+      { label: 'Offline sales', href: '/admin/offline-sales', icon: BarChart2 },
       { label: 'Orders', href: '/admin/orders', icon: PackageSearch },
       { label: 'Shopee orders', href: '/admin/shopee', icon: ShoppingBag },
       { label: 'TikTok orders', href: '/admin/tiktok', icon: Music2 },
@@ -199,6 +200,7 @@ function getPageTitle(pathname: string): string {
     '/admin/gdex': 'GDEX pickups',
     '/admin/cs': 'Customer service',
     '/admin/dashboard': 'Dashboard',
+    '/admin/offline-sales': 'Offline sales',
     '/admin/stores': 'Stores',
     '/admin/store-types': 'Store Types',
     '/admin/products': 'Products',
