@@ -14,7 +14,8 @@ interface Overview {
   opening?: { counted: number; total: number } | null
   business_day: string
   on_shift: { id: string; staff_name: string; opening_float: number; started_at: string } | null
-  today: { business_day: string; sales_count: number; total: number; cash: number; card: number; qr: number; voided_count: number; card_voucher_count: number; card_voucher_total: number }
+  today: { business_day: string; sales_count: number; total: number; cash: number; card: number; qr: number; voided_count: number; card_voucher_count: number; card_voucher_total: number; gift_sets?: number; gift_set_total?: number }
+  gift_set_enabled?: boolean
   below_par: { product_id: string; sku: string; name: string; display: number; par: number; need: number; back: number }[]
   flags_open: number
   /** Parked sync items waiting for the admin (Parked sync tab). */
@@ -73,6 +74,10 @@ export default function CentralMarketOverviewPage() {
             <Stat label="Takings today" value={rm(data.today.total)} sub="Excludes voided sales" />
             <Stat label="Xocks Card today" value={rm(data.today.card_voucher_total)}
               sub={`${data.today.card_voucher_count} sale${data.today.card_voucher_count === 1 ? '' : 's'} · discount given`} />
+            {(data.gift_set_enabled || (data.today.gift_sets ?? 0) > 0) && (
+              <Stat label="Gift sets sold today" value={`${data.today.gift_sets ?? 0} · ${rm(data.today.gift_set_total ?? 0)}`}
+                sub="Sets × price after 3-for, not voided" />
+            )}
             <Stat label="Open flags" value={data.flags_open}
               tone={data.flags_open > 0 ? 'bad' : undefined}
               sub={<KLink href="/admin/central-market/settings?tab=flags" className="underline tap">Review offline shortfalls</KLink>} />

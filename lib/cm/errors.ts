@@ -63,6 +63,9 @@ const MAP: Record<string, Mapper> = {
   EMPTY_CART: { status: 400, message: () => 'The cart is empty.' },
   // No quantities in PT-facing messages: the PT never sees the stock figures.
   SHORT_DISPLAY: { status: 409, message: () => 'Not enough on display. Refill first.' },
+  // Gift sets: refused at a kiosk with them off (Central Market); a malformed set never records.
+  GIFT_SET_OFF: { status: 403, message: () => 'Gift set tak dijual di kiosk ini. / Gift sets are not sold at this kiosk.' },
+  GIFT_SET_INVALID: { status: 400, message: () => 'The gift set price changed or a set is incomplete. Reload the till and add the sets again. / Harga gift set berubah atau set tidak lengkap. Muat semula till.' },
   SALE_NOT_FOUND: { status: 404, message: () => 'Sale not found.' },
   ALREADY_VOIDED: { status: 409, message: () => 'That sale is already voided.' },
   REASON_REQUIRED: { status: 400, message: () => 'A reason is required.' },

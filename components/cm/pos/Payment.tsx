@@ -17,6 +17,9 @@ export interface PaySummary {
   discountLabel: string | null
   discountAmount: number
   total: number
+  /** Gift sets in the sale and the 3-for saving (0 when none). */
+  giftSets?: number
+  giftSaving?: number
 }
 
 const PAY_LABEL: Record<CmPayment, string> = { cash: 'Cash', card: 'Card terminal', qr: 'Company QR' }
@@ -89,6 +92,11 @@ export function PaymentSheet({ summary, onSubmit, onClose, onDone }: {
         <p className="text-4xl font-extrabold text-gray-900 tabular-nums">{rm(total)}</p>
         {summary.discountLabel && (
           <p className="text-xs text-[#008060] mt-1">{summary.discountLabel} −{rm(summary.discountAmount)} (from {rm(summary.subtotal)})</p>
+        )}
+        {(summary.giftSets ?? 0) > 0 && (
+          <p className="text-xs text-gray-500 mt-1">
+            {summary.giftSets} gift set{summary.giftSets === 1 ? '' : 's'}{(summary.giftSaving ?? 0) > 0 ? ` · 3-for saving −${rm(summary.giftSaving ?? 0)}` : ''}
+          </p>
         )}
       </div>
 

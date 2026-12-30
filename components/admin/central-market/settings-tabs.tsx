@@ -808,3 +808,80 @@ export function FlagsTab() {
     </Card>
   )
 }
+
+// ─── Gift set ───────────────────────────────────────────────────────────────
+
+interface GiftSettings { gift_set_enabled: boolean; gift_set_price: number; gift_set_bundle_price: number; gift_set_patches: string[] }
+
+/**
+ * Gift set for this kiosk: on/off, the set price, the 3-set price and the patch designs the till
+ * offers. Saved on cm_kiosks; the till picks it up the next time it loads the catalogue.
+ */
+export function GiftSetTab() {
+  const kiosk = useAdminKiosk()
+  const settings = useCmData<GiftSettings>('/api/admin/cm/settings')
+  const [enabled, setEnabled] = useState<boolean | null>(null)
+  const [price, setPrice] = useState<string | null>(null)
+  const [bundle, setBundle] = useState<string | null>(null)
+  const [patches, setPatches] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const d = settings.data
+  const on = enabled ?? d?.gift_set_enabled ?? false
+  const priceValue = price ?? String(d?.gift_set_price ?? '')
+  const bundleValue = bundle ?? String(d?.gift_set_bundle_price ?? '')
+  const patchesValue = patches ?? (d?.gift_set_patches ?? []).join('\n')
+
+  async function save(e: FormEvent) {
+    e.preventDefault()
+    const p = Number(priceValue)
+    const b = Number(bundleValue)
+    if (!(p > 0) || !(b > 0)) { toast.error('Prices must be more than 0'); return }
+    if (Math.round(b * 100) > 3 * Math.round(p * 100)) { toast.error('The 3-set price cannot be more than 3 single sets'); return }
+    const list = patchesValue.split('\n').map((x) => x.trim()).filter(Boolean)
+    if (list.some((x) => x.length > 40)) { toast.error('Each patch name must be 40 characters or fewer'); return }
+    setBusy(true)
+    try {
+      await cmFetch('/api/admin/cm/settings', { method: 'PUT', body: JSON.stringify({
+        gift_set_enabled: on, gift_set_price: p, gift_set_bundle_price: b, gift_set_patches: list,
+      }) })
+      toast.success('Gift set saved')
+      setEnabled(null); setPrice(null); setBundle(null); setPatches(null)
+      settings.reload()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <ErrorBanner message={settings.error} />
+      <Card title={`Gift set · ${kiosk.name}`}>
+        <form onSubmit={save} className="space-y-4" data-testid="gift-set-settings">
+          <label className="flex items-center gap-2 text-sm text-gray-800">
+            <input type="checkbox" checked={on} onChange={(e) => setEnabled(e.target.checked)} className="w-4 h-4" aria-label="Gift set on at this kiosk" />
+            <span>Gift set on at {kiosk.name} (shows the &quot;Gift set&quot; tile on the till)</span>
+          </label>
+          <div className="flex items-end gap-4 flex-wrap">
+            <label className="text-xs text-gray-500">Price per set (RM)
+              <input type="number" min={0.01} step="0.01" value={priceValue} onChange={(e) => setPrice(e.target.value)} className={cn(INPUT, 'block mt-1 w-32 tabular-nums')} aria-label="Price per set" />
+            </label>
+            <label className="text-xs text-gray-500">Price for 3 sets (RM)
+              <input type="number" min={0.01} step="0.01" value={bundleValue} onChange={(e) => setBundle(e.target.value)} className={cn(INPUT, 'block mt-1 w-32 tabular-nums')} aria-label="Price for 3 sets" />
+            </label>
+          </div>
+          <label className="block text-xs text-gray-500">Patch designs on the till (one per line; empty = the PT types the patch)
+            <textarea value={patchesValue} onChange={(e) => setPatches(e.target.value)} rows={6} className={cn(INPUT, 'block mt-1 w-full max-w-md')} aria-label="Patch designs" placeholder={'Tapir\nHornbill\nDurian'} />
+          </label>
+          <button type="submit" disabled={busy || settings.loading} className={BTN_DARK}>{busy ? 'Saving…' : 'Save gift set'}</button>
+        </form>
+        <p className="text-xs text-gray-500 mt-3">
+          One set = 1 pair (any sock on this kiosk&apos;s list) + gift box + card + 1 patch. Every 3 sets in one sale cost the 3-set price.
+          Set pairs come off display like a normal sale; box, card and patch are not stock. Normal discounts and the Xocks Card never apply to sets.
+        </p>
+      </Card>
+    </div>
+  )
+}

@@ -1,6 +1,7 @@
+import { isPatchSku } from '@/lib/pos/catalog'
 import { type NextRequest } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { kioskFor } from '@/lib/cm/kiosk-db'
+import { kioskFor, giftSetConfigOf } from '@/lib/cm/kiosk-db'
 import { cmDevicePts } from '@/lib/cm/session'
 import { loadCmCatalog } from '@/lib/cm/catalog'
 import { ptBelowPar, ptTiles, ptZones } from '@/lib/cm/pt-view'
@@ -38,5 +39,8 @@ export async function GET(req: NextRequest) {
     returnable: pickReturnable(products, new Set(zones.filter((z) => z.active).map((z) => z.product_id)))
       .map((p) => ({ product_id: p.id, sku: p.sku, name: p.name, image_url: p.image_url, category: p.category ?? '' })),
     discounts: (discounts ?? []).map((d) => ({ id: d.id, label: d.label, type: d.type, params: d.params ?? {}, sort: d.sort })) as PosDiscount[],
+    // Gift set: only kiosks with it switched on get the tile (Central Market gets null).
+    // Gift sets need the PATCHES product (the set's patch line); without it the till shows no tile.
+    gift_set: kiosk.gift_set_enabled && tiles.some((t) => t.unlimited && isPatchSku(t.sku)) ? giftSetConfigOf(kiosk) : null,
   })
 }

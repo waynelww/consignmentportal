@@ -36,7 +36,7 @@ export async function GET(request: NextRequest) {
 
     const sales = await fetchAll<Record<string, unknown>>((a, b) =>
       db.from('cm_sales')
-        .select('id, shift_id, total, voided_at, discount_label, discount_amount, cm_sale_items(qty, is_pair)')
+        .select('id, shift_id, total, voided_at, discount_label, discount_amount, gift_sets, gift_set_total, cm_sale_items(qty, is_pair)')
         .eq('kiosk_id', kiosk.id)
         .eq('is_test', test)
         .gte('business_day', from)
@@ -108,6 +108,8 @@ export async function GET(request: NextRequest) {
         pairs: items.filter((i) => i.is_pair).reduce((n, i) => n + Number(i.qty), 0),
         discount_label: (s.discount_label as string | null) ?? null,
         discount_amount: Number(s.discount_amount ?? 0),
+        gift_sets: Number(s.gift_sets ?? 0),
+        gift_set_total: Number(s.gift_set_total ?? 0),
       }
     })
 
@@ -143,6 +145,8 @@ export async function GET(request: NextRequest) {
         sales_count: sum.sales_count,
         pairs: sum.pairs,
         sales_total: sum.sales_total,
+        gift_sets: sum.gift_sets,
+        gift_set_total: sum.gift_set_total,
         cash_expected: sum.cash_expected,
         cash_counted: sum.cash_counted,
         cash_variance: sum.cash_variance,
@@ -161,13 +165,13 @@ export async function GET(request: NextRequest) {
       const n = (v: number | null) => v ?? ''
       return csvDownload(`cm-shifts-${from}-to-${to}`,
         ['id', 'business_day', 'pt_name', 'members', 'started_at', 'ended_at', 'status', 'closing_day', 'first_of_day',
-          'sales_count', 'pairs', 'sales_total', 'cash_expected', 'cash_counted', 'cash_variance',
+          'sales_count', 'pairs', 'sales_total', 'gift_sets', 'gift_set_total', 'cash_expected', 'cash_counted', 'cash_variance',
           'card_expected', 'card_terminal_total', 'card_variance', 'qr_total', 'missing_pairs',
           'likely_rung_wrong', 'over_count', 'handover_disputed'],
         rows.map((r) => [r.id, r.business_day, r.pt_name,
           r.members.map((m) => `${m.name} (${m.role}, joined ${m.joined_at}${m.left_at ? `, left ${m.left_at}` : ''})`).join('; '),
           r.started_at, r.ended_at, r.status,
-          r.closing_day, r.first_of_day, r.sales_count, r.pairs, r.sales_total, n(r.cash_expected),
+          r.closing_day, r.first_of_day, r.sales_count, r.pairs, r.sales_total, r.gift_sets, r.gift_set_total, n(r.cash_expected),
           n(r.cash_counted), n(r.cash_variance), n(r.card_expected), n(r.card_terminal_total),
           n(r.card_variance), n(r.qr_total), r.missing_pairs, r.likely_rung_wrong, r.over_count,
           r.handover_disputed]))

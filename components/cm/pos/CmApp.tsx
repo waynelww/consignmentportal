@@ -11,6 +11,7 @@ import { useCmSession } from './useCmSession'
 import { Login } from './Login'
 import { Home } from './Home'
 import { Sell, EMPTY_CART, type CartState } from './Sell'
+import { cartHasItems } from '@/lib/cm/cart'
 import { Refill } from './Refill'
 import { EndShift } from './EndShift'
 import { StartShift } from './StartShift'
@@ -110,7 +111,7 @@ function CmTill({ handoverToken }: { handoverToken?: string }) {
             }}
             onOpenQueue={() => setQueueOpen(true)}
             onSignOut={async () => {
-              if (cart.order.some((k) => (cart.counts[k] ?? 0) > 0)) {
+              if (cartHasItems(cart)) {
                 toast.error('Finish or clear the cart before logging out')
                 return
               }
@@ -147,6 +148,7 @@ function CmTill({ handoverToken }: { handoverToken?: string }) {
               shiftId: shift.id,
               payment: args.payment,
               lines: args.lines,
+              giftSets: args.giftSets,
               discountId: args.discountId,
               voucherCode: args.voucherCode,
               cashReceived: args.cashReceived,

@@ -10,6 +10,7 @@ export interface ShiftRow {
   id: string; business_day: string; pt_name: string; started_at: string; ended_at: string | null; status: 'open' | 'closed'
   members: { name: string; role: 'owner' | 'helper'; joined_at: string; left_at: string | null }[]
   closing_day: boolean; first_of_day: boolean; sales_count: number; pairs: number; sales_total: number
+  gift_sets?: number; gift_set_total?: number
   cash_expected: number | null; cash_counted: number | null; cash_variance: number | null
   card_expected: number | null; card_terminal_total: number | null; card_variance: number | null; qr_total: number | null
   missing_pairs: number; likely_rung_wrong: number; over_count: number; handover_disputed: boolean
@@ -33,7 +34,7 @@ export function ShiftsTable({ shifts, hrefSuffix = '' }: { shifts: ShiftRow[]; h
           <tr>
             <th className={TH}>Day</th><th className={TH}>PT</th><th className={TH}>Shift</th>
             <th className={TH}>Status</th><th className={TH}>Sales</th><th className={TH}>Pairs</th>
-            <th className={TH}>Sales RM</th><th className={TH}>Cash var.</th><th className={TH}>Card var.</th>
+            <th className={TH}>Sales RM</th><th className={TH}>Gift sets</th><th className={TH}>Cash var.</th><th className={TH}>Card var.</th>
             <th className={TH}>QR</th><th className={TH}>Missing</th><th className={TH}>Rung wrong</th>
             <th className={TH}>Over</th><th className={TH}>Handover</th><th className={TH}></th>
           </tr>
@@ -55,6 +56,7 @@ export function ShiftsTable({ shifts, hrefSuffix = '' }: { shifts: ShiftRow[]; h
               <td className={TD + ' tabular-nums'}>{s.sales_count}</td>
               <td className={TD + ' tabular-nums'}>{s.pairs}</td>
               <td className={TD + ' tabular-nums'}>{rm(s.sales_total)}</td>
+              <td className={TD + ' tabular-nums'} data-testid="shift-gift-sets">{s.gift_sets ? `${s.gift_sets} · ${rm(s.gift_set_total ?? 0)}` : '—'}</td>
               <td className={TD + ' tabular-nums ' + (s.cash_variance ? 'text-red-600 font-medium' : '')}>{signed(s.cash_variance, true)}</td>
               <td className={TD + ' tabular-nums ' + (s.card_variance ? 'text-red-600 font-medium' : '')}>{signed(s.card_variance, true)}</td>
               <td className={TD + ' tabular-nums'}>{rm(s.qr_total)}</td>

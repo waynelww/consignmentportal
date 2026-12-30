@@ -9,12 +9,12 @@ import { useKiosk } from './kiosk'
 import { currentKiosk } from '@/lib/cm/client-kiosk'
 import { KIOSK_HEADER } from '@/lib/cm/kiosks'
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
-import { Search, ScanLine, X, ChevronDown } from 'lucide-react'
+import { Search, ScanLine, X, ChevronDown, Gift } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { POS_CHIPS, chipMatches, type PosChip, type PosProduct } from '@/lib/pos/catalog'
 import { evaluateDiscount, type DiscountLine, type PosDiscount } from '@/lib/pos/discounts'
-import { priceCart } from '@/lib/cm/pricing'
+import { priceSale, giftPatchName, isGiftPairTile, GIFT_SET_BUNDLE, GIFT_PATCH_MAX, type GiftSetConfig, type GiftSetInput } from '@/lib/cm/pricing'
 import { addOne, EMPTY_CART, type CartState } from '@/lib/cm/cart'
 import { isUnavailable, resolveScan, scanFeedback } from '@/lib/cm/scan'
 import type { CmCatalog, CmCartLine, CmPayment, PtTile } from '@/lib/cm/client-types'
@@ -35,6 +35,7 @@ export type SaleSubmitter = (args: {
   cashReceived: number | null
   total: number
   lines: { key: string; name: string; qty: number }[]
+  giftSets: GiftSetInput[]
   discountId: string | null
   voucherCode: string | null
 }) => Promise<Outcome>
@@ -76,6 +77,9 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
   const [cardCheck, setCardCheck] = useState<CardCheck | null>(null)
   const [cardChecking, setCardChecking] = useState(false)
   const [scanning, setScanning] = useState(false)
+  const [giftOpen, setGiftOpen] = useState(false)
+  const gift = catalog.gift_set && catalog.gift_set.enabled ? catalog.gift_set : null
+  const giftSets = useMemo(() => cart.giftSets ?? [], [cart.giftSets])
 
   const tilesById = useMemo(() => new Map(catalog.tiles.map((t) => [t.id, t])), [catalog.tiles])
   // priceCart and chipMatches read prices, flags and categories only, never a quantity.
@@ -91,11 +95,14 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
     return t ? [toDiscountLine(t, l.qty)] : []
   }), [cartLines, tilesById])
 
+  // Loose items + gift sets, priced exactly as the server does (lib/cm/pricing.ts priceSale).
   const priced = useMemo(() => (
-    cartLines.length ? priceCart(pricingTiles, cartLines, catalog.discounts, cart.discountId) : null
-  ), [pricingTiles, catalog.discounts, cartLines, cart.discountId])
+    cartLines.length || giftSets.length
+      ? priceSale(pricingTiles, cartLines, giftSets, catalog.discounts, cart.discountId, gift)
+      : null
+  ), [pricingTiles, catalog.discounts, cartLines, giftSets, cart.discountId, gift])
   const pricedOk = priced && priced.ok ? priced : null
-  const itemCount = cartLines.reduce((s, l) => s + l.qty, 0)
+  const itemCount = cartLines.reduce((s, l) => s + l.qty, 0) + giftSets.length
 
   // A discount that stops qualifying is dropped, with a note (as on the event POS).
   useEffect(() => {
@@ -110,15 +117,15 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
   }, [discountLines, cart.discountId, catalog.discounts, setCart])
 
   // Xocks Card: re-check the server price whenever the cart changes. Drop it if it no longer applies.
-  const linesKey = JSON.stringify(cartLines)
+  const linesKey = JSON.stringify([cartLines, giftSets])
   useEffect(() => {
     if (!cart.voucherCode) { setCardCheck(null); return }
-    if (!cartLines.length) { setCardCheck(null); return }
+    if (!cartLines.length && !giftSets.length) { setCardCheck(null); return }
     let cancelled = false
     setCardChecking(true)
     fetch('/api/cm/xocks-card/check', {
       method: 'POST', headers: { 'Content-Type': 'application/json', [KIOSK_HEADER]: currentKiosk() },
-      body: JSON.stringify({ staff_id: staffId, code: cart.voucherCode, lines: cartLines }),
+      body: JSON.stringify({ staff_id: staffId, code: cart.voucherCode, lines: cartLines, gift_sets: giftSets }),
     }).then(async (res) => {
       const json = await res.json().catch(() => null)
       if (cancelled) return
@@ -157,6 +164,16 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
     })
   }
 
+  function addGiftSet(g: GiftSetInput) {
+    setCart((c) => ({ ...c, giftSets: [...(c.giftSets ?? []), g] }))
+    setGiftOpen(false)
+    toast.success('Gift set added')
+  }
+
+  function removeGiftSet(i: number) {
+    setCart((c) => ({ ...c, giftSets: (c.giftSets ?? []).filter((_, j) => j !== i) }))
+  }
+
   function clearCart() {
     setCart(EMPTY_CART)
     setCartOpen(false)
@@ -164,16 +181,19 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
 
   // A Xocks Card replaces the cart discount (one per sale). Pay waits for the server's figure.
   const cardActive = Boolean(cart.voucherCode)
+  const giftPart = pricedOk ? { giftSets: pricedOk.gift_sets, giftSaving: pricedOk.gift_set_saving } : {}
   const summary: PaySummary | null = pricedOk && !cardActive ? {
     subtotal: pricedOk.subtotal,
     discountLabel: pricedOk.discount_label,
     discountAmount: pricedOk.discount_amount,
     total: pricedOk.total,
+    ...giftPart,
   } : pricedOk && cardCheck ? {
     subtotal: pricedOk.subtotal,
     discountLabel: cardCheck.label,
     discountAmount: cardCheck.discount_amount,
     total: cardCheck.total,
+    ...giftPart,
   } : null
   const payBlocked = cardActive && (!online || !cardCheck || cardChecking)
 
@@ -205,6 +225,22 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
       </div>
 
       <div className="p-3 grid grid-cols-3 sm:grid-cols-4 gap-2">
+        {gift && (
+          <button onClick={() => setGiftOpen(true)} data-testid="gift-set-tile"
+            className="relative min-h-11 bg-rose-50 rounded-xl overflow-hidden text-left border-2 border-rose-300 active:scale-[0.98] transition-transform flex flex-col">
+            <div className="aspect-square flex flex-col items-center justify-center gap-1 text-rose-600">
+              <Gift className="w-10 h-10" />
+              <span className="text-[11px] font-semibold text-rose-700 text-center px-1 leading-tight">Pair + patch + box</span>
+            </div>
+            {giftSets.length > 0 && (
+              <span className="absolute top-1.5 right-1.5 min-w-6 h-6 px-1 rounded-full bg-[#008060] text-white text-xs font-bold flex items-center justify-center shadow ring-2 ring-white">{giftSets.length}</span>
+            )}
+            <div className="p-1.5">
+              <p className="text-xs font-semibold text-gray-900 leading-tight">Gift set ({rm(gift.price)})</p>
+              <p className="text-xs text-rose-600 truncate">3 for {rm(gift.bundle_price)}</p>
+            </div>
+          </button>
+        )}
         {shown.length === 0 && (
           <p className="col-span-full text-center text-sm text-gray-400 py-10">
             {catalog.tiles.length ? 'Nothing matches' : `Nothing on the ${kiosk.name} list yet`}
@@ -264,6 +300,19 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
             <>
               {priced && !priced.ok && <div className="p-3"><Banner tone="bad">{priced.error}</Banner></div>}
               <div className="bg-white divide-y divide-gray-100">
+                {gift && giftSets.map((g, i) => {
+                  const t = tilesById.get(g.pair_key)
+                  return (
+                    <div key={`gift-${i}`} data-testid="gift-set-line" className="flex items-center gap-3 px-4 py-3">
+                      <div className="w-14 h-14 rounded-lg shrink-0 bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600"><Gift className="w-6 h-6" /></div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-semibold text-gray-900 truncate">Gift set · {t?.sku ?? '?'} + {giftPatchName(g.patch)}</p>
+                        <p className="text-xs text-gray-400 truncate">{t ? splitName(t.name).title : 'Not on the list any more'} · {rm(gift.price)}</p>
+                      </div>
+                      <button onClick={() => removeGiftSet(i)} className="h-11 px-3 rounded-lg text-sm font-medium text-red-600 active:bg-red-50" aria-label={`Remove gift set ${i + 1}`}>Remove</button>
+                    </div>
+                  )
+                })}
                 {cart.order.map((key) => {
                   const t = tilesById.get(key)
                   const qty = cart.counts[key] ?? 0
@@ -300,6 +349,12 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
               {pricedOk && (
                 <div className="bg-white mt-4 px-4 py-3 space-y-1.5 text-sm">
                   <div className="flex justify-between text-gray-600"><span>Subtotal</span><span className="tabular-nums">{rm(pricedOk.subtotal)}</span></div>
+                  {gift && pricedOk.gift_set_saving > 0 && (
+                    <div data-testid="gift-set-saving" className="flex justify-between text-rose-600">
+                      <span>{Math.floor(pricedOk.gift_sets / GIFT_SET_BUNDLE) > 1 ? `${Math.floor(pricedOk.gift_sets / GIFT_SET_BUNDLE)} × ` : ''}{GIFT_SET_BUNDLE} gift sets {rm(gift.bundle_price)}</span>
+                      <span className="tabular-nums">−{rm(pricedOk.gift_set_saving)}</span>
+                    </div>
+                  )}
                   {!cardActive && pricedOk.discount_label && (
                     <div className="flex justify-between text-[#008060]">
                       <span className="flex items-center">{pricedOk.discount_label}
@@ -333,7 +388,7 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
       )}
 
       {cardOpen && (
-        <XocksCardSheet staffId={staffId} online={online} lines={cartLines}
+        <XocksCardSheet staffId={staffId} online={online} lines={cartLines} giftSets={giftSets}
           onClose={() => setCardOpen(false)}
           onApplied={(code) => { setCart((c) => ({ ...c, voucherCode: code, discountId: null })); setCardOpen(false) }} />
       )}
@@ -357,17 +412,26 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
             total: summary.total,
             discountId: cart.discountId,
             voucherCode: cart.voucherCode,
-            lines: cartLines.map((l) => ({ key: l.key, name: tilesById.get(l.key)?.name ?? l.key, qty: l.qty })),
+            giftSets,
+            lines: [
+              // This device's sale record (void list): one line per gift set, then the loose items.
+              ...giftSets.map((g, i) => ({ key: `gift:${i + 1}`, name: `Gift set · ${tilesById.get(g.pair_key)?.sku ?? g.pair_key} + ${giftPatchName(g.patch)}`, qty: 1 })),
+              ...cartLines.map((l) => ({ key: l.key, name: tilesById.get(l.key)?.name ?? l.key, qty: l.qty })),
+            ],
           })}
         />
+      )}
+
+      {giftOpen && gift && (
+        <GiftSetSheet gift={gift} tiles={catalog.tiles} online={online} onClose={() => setGiftOpen(false)} onAdd={addGiftSet} />
       )}
     </div>
   )
 }
 
 /** The PT types the code; the server checks it and prices the cart. Nothing is marked here. */
-function XocksCardSheet({ staffId, online, lines, onClose, onApplied }: {
-  staffId: string; online: boolean; lines: CmCartLine[]; onClose: () => void; onApplied: (code: string) => void
+function XocksCardSheet({ staffId, online, lines, giftSets, onClose, onApplied }: {
+  staffId: string; online: boolean; lines: CmCartLine[]; giftSets: GiftSetInput[]; onClose: () => void; onApplied: (code: string) => void
 }) {
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
@@ -380,7 +444,7 @@ function XocksCardSheet({ staffId, online, lines, onClose, onApplied }: {
     try {
       const res = await fetch('/api/cm/xocks-card/check', {
         method: 'POST', headers: { 'Content-Type': 'application/json', [KIOSK_HEADER]: currentKiosk() },
-        body: JSON.stringify({ staff_id: staffId, code: typed, lines }),
+        body: JSON.stringify({ staff_id: staffId, code: typed, lines, gift_sets: giftSets }),
       })
       const json = await res.json().catch(() => null)
       if (!res.ok || !json?.ok) { setError(json?.error ?? 'Could not check that code. Try again.'); return }
@@ -429,5 +493,117 @@ function DiscountList({ discounts, lines, selected, onPick }: {
         )
       })}
     </div>
+  )
+}
+
+/**
+ * Gift set: pick the pair (scan or search, on-list socks only, same stock gate as a tile) and
+ * the patch (the kiosk's patch list, or typed when the admin has not set one up). Both are
+ * required. Box and card are packaging: nothing to pick. The server prices the set.
+ */
+function GiftSetSheet({ gift, tiles, online, onClose, onAdd }: {
+  gift: GiftSetConfig; tiles: PtTile[]; online: boolean; onClose: () => void; onAdd: (g: GiftSetInput) => void
+}) {
+  const [pairId, setPairId] = useState<string | null>(null)
+  const [patch, setPatch] = useState('')
+  const [q, setQ] = useState('')
+  const [scanning, setScanning] = useState(false)
+  const pairs = useMemo(() => tiles.filter((t) => isGiftPairTile(asProduct(t))), [tiles])
+  const pair = pairId ? pairs.find((t) => t.id === pairId) ?? null : null
+  const found = useMemo(() => {
+    const s = q.trim().toLowerCase()
+    if (!s) return []
+    return pairs.filter((t) => t.name.toLowerCase().includes(s) || t.sku.toLowerCase().includes(s)).slice(0, 30)
+  }, [pairs, q])
+  const patchOk = patch.trim().length > 0 && patch.trim().length <= GIFT_PATCH_MAX
+
+  return (
+    <Sheet title={`Gift set (${rm(gift.price)})`} onClose={onClose}>
+      <div className="space-y-4" data-testid="gift-set-sheet">
+        <p className="text-xs text-gray-500">1 pair + gift box + card + 1 patch. {GIFT_SET_BUNDLE} sets for {rm(gift.bundle_price)}. A 2nd pair in the box is a normal sale item.</p>
+
+        <section>
+          <h3 className="text-sm font-bold text-gray-900 mb-2">1. Scan or pick the pair</h3>
+          {pair ? (
+            <div className="flex items-center gap-3 rounded-xl border-2 border-[#008060] bg-green-50 p-2">
+              <TilePhoto url={pair.image_url} className="w-12 h-12 rounded-lg shrink-0" />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold text-gray-900 truncate">{splitName(pair.name).title}</p>
+                <p className="text-xs text-gray-500 font-mono truncate">{pair.sku}</p>
+              </div>
+              <button onClick={() => setPairId(null)} className="h-10 px-3 rounded-lg text-sm font-medium text-gray-700 bg-white border border-gray-200">Change pair</button>
+            </div>
+          ) : (
+            <>
+              <div className="flex gap-2">
+                <div className="relative flex-1 min-w-0">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                  <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search pair name or SKU" aria-label="Search the pair"
+                    className="w-full h-11 rounded-lg bg-gray-100 pl-9 pr-3 text-[16px] focus:outline-none focus:ring-2 focus:ring-[#008060]" />
+                </div>
+                <button onClick={() => { primeScannerAudio(); setScanning(true) }} className="h-11 px-3 shrink-0 rounded-lg bg-gray-900 text-white text-sm font-medium flex items-center gap-1.5" aria-label="Scan the pair">
+                  <ScanLine className="w-4 h-4" /> Scan
+                </button>
+              </div>
+              {q.trim() && (
+                <div className="mt-2 max-h-60 overflow-y-auto rounded-lg border border-gray-200 divide-y divide-gray-100 bg-white">
+                  {found.length === 0 && <p className="text-center text-sm text-gray-400 py-4">No sock matches</p>}
+                  {found.map((t) => {
+                    const greyed = isUnavailable(t, online)
+                    return (
+                      <button key={t.id} disabled={greyed} onClick={() => { setPairId(t.id); setQ('') }} data-testid="gift-pair-option"
+                        className={cn('w-full flex items-center gap-3 px-3 py-2 text-left active:bg-gray-50', greyed && 'opacity-40 grayscale')}>
+                        <TilePhoto url={t.image_url} className="w-10 h-10 rounded-md shrink-0" />
+                        <span className="flex-1 min-w-0">
+                          <span className="block text-sm font-medium text-gray-900 truncate">{splitName(t.name).title}</span>
+                          <span className="block text-xs text-gray-400 font-mono truncate">{t.sku}{greyed ? ' · Not on display' : ''}</span>
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+
+        <section>
+          <h3 className="text-sm font-bold text-gray-900 mb-2">2. Pick the patch</h3>
+          {gift.patches.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {gift.patches.map((p) => (
+                <button key={p} onClick={() => setPatch(p)} data-testid="gift-patch-option"
+                  className={cn('min-h-11 px-3.5 rounded-full text-sm font-medium border',
+                    patch === p ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 border-gray-200 active:bg-gray-50')}>
+                  {p}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <input value={patch} onChange={(e) => setPatch(e.target.value)} maxLength={GIFT_PATCH_MAX} placeholder="Patch design (e.g. Tapir)" aria-label="Patch design"
+              className="w-full h-11 rounded-lg border border-gray-300 px-3 text-[16px]" />
+          )}
+        </section>
+
+        <button onClick={() => pair && patchOk && onAdd({ pair_key: pair.id, patch: patch.trim() })} disabled={!pair || !patchOk}
+          className="w-full h-14 rounded-xl bg-[#008060] text-white font-semibold disabled:opacity-40">
+          Add to cart · {rm(gift.price)}
+        </button>
+      </div>
+
+      <BarcodeScanner
+        open={scanning}
+        mode="single"
+        title="Scan the gift set pair"
+        hint="Point at the barcode on the tag"
+        onClose={() => setScanning(false)}
+        onDetect={(code) => {
+          const r = resolveScan(pairs, code, online)
+          if (r.state === 'added') { setPairId(r.tile.id); toast.success(`${splitName(r.tile.name).title} picked`) }
+          else if (r.state === 'unavailable') toast.error(`${splitName(r.tile.name).title}: not available to sell right now`)
+          else toast.error(`Not on this kiosk's list: ${r.code}`)
+        }}
+      />
+    </Sheet>
   )
 }

@@ -10,6 +10,7 @@ import { cachePut, cacheGet, photoAll, photoPut, queueAll, salesAll, salesDelete
 import { applySuccess, enqueue, flushQueue, newId, parkedNotes, requeue, sendItem, QUEUE_EVENT, type FlushResult } from '@/lib/cm/sync'
 import { formatRm, fromSen, toSen } from '@/lib/cm/money'
 import type { CashBreakdown } from '@/lib/cm/cash-count'
+import type { GiftSetInput } from '@/lib/cm/pricing'
 import type {
   CmCartLine, CmCatalog, CmPayment, CmStaff, CmState, EndPayload, LastResult, ParkedNote, QueueItem, QueueKind,
   QueuePayload, RefillPayload, SalePayload, SaleRecord, VoidPayload, WriteoffPayload, ExchangePayload,
@@ -282,12 +283,16 @@ export function useCmSession() {
 
   const recordSale = useCallback(async (input: {
     clientId: string; shiftId: string; payment: CmPayment; lines: { key: string; name: string; qty: number }[]
+    giftSets?: GiftSetInput[]
     discountId: string | null; voucherCode?: string | null; cashReceived: number | null; total: number
   }): Promise<Outcome> => {
     if (!me) return { state: 'refused', message: 'Sign in with your PIN first.' }
-    const lines: CmCartLine[] = input.lines.map(({ key, qty }) => ({ key, qty }))
+    // Gift set lines ("gift:<n>") are shown in this device's sale record only; the server gets gift_sets.
+    const lines: CmCartLine[] = input.lines.filter((l) => !l.key.startsWith('gift:')).map(({ key, qty }) => ({ key, qty }))
+    const giftSets = input.giftSets ?? []
     const payload: SalePayload = {
       client_id: input.clientId, shift_id: input.shiftId, staff_id: me.id, payment: input.payment, lines,
+      ...(giftSets.length ? { gift_sets: giftSets } : {}),
       discount_id: input.discountId, voucher_code: input.voucherCode ?? null, cash_received: input.cashReceived, offline: false,
     }
     // This device's record of the sale (for the void list). Never blocks the till.

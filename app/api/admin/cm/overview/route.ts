@@ -25,9 +25,9 @@ export async function GET(request: NextRequest) {
         .eq('is_test', test)
         .maybeSingle(),
       loadCmZones(db, { kiosk: kiosk.id }),
-      fetchAll<{ total: number; payment_method: string; voided_at: string | null; discount_label: string | null; discount_amount: number }>((from, to) =>
+      fetchAll<{ total: number; payment_method: string; voided_at: string | null; discount_label: string | null; discount_amount: number; gift_sets: number; gift_set_total: number }>((from, to) =>
         db.from('cm_sales')
-          .select('total, payment_method, voided_at, discount_label, discount_amount')
+          .select('total, payment_method, voided_at, discount_label, discount_amount, gift_sets, gift_set_total')
           .eq('kiosk_id', kiosk.id)
           .eq('business_day', today)
           .eq('is_test', test)
@@ -96,7 +96,11 @@ export async function GET(request: NextRequest) {
         // Xocks Card sales: their own discount line for the day.
         card_voucher_count: live_sales.filter((s) => (s.discount_label ?? '').startsWith('Xocks Card')).length,
         card_voucher_total: sumRm(live_sales.filter((s) => (s.discount_label ?? '').startsWith('Xocks Card')).map((s) => s.discount_amount)),
+        // Gift sets sold today (not voided): how many, and what was paid for them (after 3-for).
+        gift_sets: live_sales.reduce((n, s) => n + Number(s.gift_sets ?? 0), 0),
+        gift_set_total: sumRm(live_sales.map((s) => s.gift_set_total ?? 0)),
       },
+      gift_set_enabled: kiosk.gift_set_enabled,
       below_par: belowPar,
       flags_open: flagsRes.count ?? 0,
       parked_open: parkedRes.error ? 0 : parkedRes.count ?? 0,

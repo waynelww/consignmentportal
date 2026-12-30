@@ -1,10 +1,10 @@
 import { type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
-import { kioskFor } from '@/lib/cm/kiosk-db'
+import { kioskFor, giftSetConfigOf } from '@/lib/cm/kiosk-db'
 import { cmSession } from '@/lib/cm/session'
 import { loadCmCatalog } from '@/lib/cm/catalog'
-import { priceCart } from '@/lib/cm/pricing'
+import { priceSale, GIFT_SET_MAX } from '@/lib/cm/pricing'
 import { cmDbError } from '@/lib/cm/errors'
 import { fromSen, toSen } from '@/lib/cm/money'
 import type { PosDiscount } from '@/lib/pos/discounts'
@@ -21,7 +21,9 @@ const Body = z.object({
   // The PT ringing the sale (stamped on the sale). Must be signed in on this device.
   staff_id: z.string().uuid(),
   payment: z.enum(['cash', 'card', 'qr']),
-  lines: z.array(z.object({ key: z.string().min(1).max(64), qty: z.number().int() })).min(1),
+  lines: z.array(z.object({ key: z.string().min(1).max(64), qty: z.number().int() })).default([]),
+  // Gift sets (kiosks with gift sets on): the pair's tile id + the patch design. Priced here.
+  gift_sets: z.array(z.object({ pair_key: z.string().min(1).max(64), patch: z.string().max(80) })).max(GIFT_SET_MAX).default([]),
   discount_id: z.string().uuid().nullable().optional(),
   // Xocks Card code. One discount per sale: never combined with discount_id.
   voucher_code: z.string().min(4).max(40).nullable().optional(),
@@ -53,13 +55,19 @@ export async function POST(req: NextRequest) {
     loadCmCatalog(db, { test: staff.is_test, kiosk: kiosk.id }),
     db.from('cm_discounts').select('id, label, type, params, sort').eq('active', true),
   ])
-  const priced = priceCart(
+  const priced = priceSale(
     tiles,
     body.lines.map((l) => ({ key: l.key, qty: l.qty })),
+    body.gift_sets,
     (discounts ?? []) as PosDiscount[],
     body.discount_id ?? null,
+    giftSetConfigOf(kiosk),
   )
-  if (!priced.ok) return Response.json({ error: priced.error }, { status: 400 })
+  if (!priced.ok) {
+    // A gift set sent to a kiosk without them (e.g. Central Market) is refused outright.
+    if (priced.code === 'GIFT_SET_OFF') return Response.json({ error: priced.error, code: 'CM:GIFT_SET_OFF' }, { status: 403 })
+    return Response.json({ error: priced.error }, { status: 400 })
+  }
 
   // The sale's money: either the normal priced cart, or the cart with the Xocks Card applied.
   let finalLabel = priced.discount_label
@@ -69,10 +77,11 @@ export async function POST(req: NextRequest) {
   if (body.voucher_code) {
     const found = await lookupCardVoucher(db, body.voucher_code)
     if (!found.found) return Response.json({ error: found.error }, { status: found.status })
-    const check = tillCheck(found.voucher, priced.subtotal)
+    // Gift sets never count towards or get the card discount: loose items only.
+    const check = tillCheck(found.voucher, priced.loose_subtotal)
     if (!check.ok) return Response.json({ error: check.error }, { status: 400 })
-    finalAmount = cardDiscountAmount(found.voucher.percent, [{ unit_price: priced.subtotal, qty: 1, is_pair: false, is_patch: false, design: false }])
-    finalTotal = fromSen(toSen(priced.subtotal) - toSen(finalAmount))
+    finalAmount = cardDiscountAmount(found.voucher.percent, [{ unit_price: priced.loose_subtotal, qty: 1, is_pair: false, is_patch: false, design: false }])
+    finalTotal = fromSen(toSen(priced.subtotal) - toSen(finalAmount) - toSen(priced.gift_set_saving))
     finalLabel = cardLabel(found.voucher.percent)
     voucher = found.voucher
   }
@@ -150,6 +159,9 @@ export async function POST(req: NextRequest) {
     total: finalTotal,
     discount_label: finalLabel,
     discount_amount: finalAmount,
+    gift_sets: priced.gift_sets,
+    gift_set_total: priced.gift_set_total,
+    gift_set_saving: priced.gift_set_saving,
     ...(voucherOut ? { voucher: voucherOut } : {}),
   })
 }

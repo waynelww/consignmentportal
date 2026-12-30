@@ -53,6 +53,7 @@ export function Result({ response, onDone }: { response: EndResponse; onDone: ()
       businessDay: r.business_day,
       breakdown: r.cash_breakdown,
       kioskName: kiosk.name,
+      giftSets: r.gift_sets,
     })
     : null
 

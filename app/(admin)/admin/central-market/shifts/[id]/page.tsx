@@ -10,6 +10,7 @@ import {
 } from '@/components/admin/central-market/ui'
 import { ShiftWriteoffsExchanges } from '@/components/admin/central-market/writeoff-views'
 import { HandoverCard } from '@/components/admin/central-market/shift-views'
+import { describeSaleItems } from '@/lib/cm/sale-items'
 import { DENOMINATIONS, breakdownSen, buildCashMessage, cashTotalLabel, formatAmount } from '@/lib/cm/cash-count'
 import { whatsappUrl } from '@/lib/cm/share'
 import { ResponsiveTable } from '@/components/shared/mobile'
@@ -25,10 +26,12 @@ interface Detail {
     closing_day: boolean; first_of_day: boolean; opening_float: number
     handover: { agreed: boolean; flags: number }
     cash_breakdown: Record<string, number> | null
+    cash_message_gift_sets?: number | null
   }
   summary: {
     sales_count: number; pairs: number; sales_total: number
     card_voucher_count: number; card_voucher_total: number
+    gift_sets?: number; gift_set_total?: number
     cash_expected: number | null; cash_counted: number | null; cash_variance: number | null
     card_expected: number | null; card_terminal_total: number | null; card_variance: number | null
     qr_total: number | null; missing_pairs: number; missing_unpaired: number; likely_rung_wrong: number; over_count: number
@@ -41,7 +44,7 @@ interface Detail {
   sales: {
     id: string; sale_no: number; created_at: string; staff_name: string; payment_method: string; discount_label: string | null
     discount_amount: number; total: number; offline: boolean; voided_at: string | null; void_reason: string | null
-    void_staff_name: string | null; items: { sku: string; name: string; kind: string; qty: number }[]
+    void_staff_name: string | null; items: { sku: string; name: string; kind: string; qty: number; gift_set_no?: number | null }[]
   }[]
   refills: { id: string; created_at: string; staff_name: string; sku: string; name: string; qty: number }[]
   flags: { id: string; sale_no: number | null; sku: string; shortfall: number; created_at: string; resolved_at: string | null }[]
@@ -63,6 +66,7 @@ function CashBreakdownCard({ shift }: { shift: Detail['shift'] }) {
     businessDay: shift.business_day,
     breakdown: b,
     kioskName: kiosk.name,
+    giftSets: shift.cash_message_gift_sets ?? undefined,
   })
   const total = breakdownSen(b)
   return (
@@ -194,6 +198,9 @@ export default function CmShiftDetailPage() {
             <Stat label="Sales" value={data.summary.sales_count} sub={`${data.summary.pairs} pairs`} />
             <Stat label="Sales RM" value={rm(data.summary.sales_total)} sub="Excludes voided" />
             <Stat label="QR total" value={rm(data.summary.qr_total)} />
+            {(data.summary.gift_sets ?? 0) > 0 && (
+              <Stat label="Gift sets" value={`${data.summary.gift_sets} · ${rm(data.summary.gift_set_total ?? 0)}`} sub="Sold this shift, not voided" />
+            )}
             <Stat label="Xocks Card" value={rm(data.summary.card_voucher_total)} sub={`${data.summary.card_voucher_count} sale${data.summary.card_voucher_count === 1 ? '' : 's'} · discount given`} />
             <Stat label="Handover" value={data.shift.handover.agreed ? 'Agreed' : 'Disputed'}
               tone={data.shift.handover.agreed ? 'good' : 'bad'}
@@ -263,7 +270,7 @@ export default function CmShiftDetailPage() {
                         <td className={TD}>{fmtTime(s.created_at)}{s.offline && <span className="ml-1 text-[10px] text-amber-600">offline</span>}</td>
                         <td className={TD}>{s.staff_name}</td>
                         <td className={TD}>{METHOD[s.payment_method] ?? s.payment_method}</td>
-                        <td className={TD}>{s.items.map((i) => `${i.sku}×${i.qty}`).join(', ')}</td>
+                        <td className={TD}>{describeSaleItems(s.items)}</td>
                         <td className={TD}>{s.discount_label ? `${s.discount_label} (${rm(-s.discount_amount)})` : '—'}</td>
                         <td className={TD + ' tabular-nums'}>{rm(s.total)}</td>
                         <td className={TD}>

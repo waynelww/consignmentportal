@@ -3,6 +3,8 @@ import { requireCmAdminKiosk } from '@/lib/cm/auth'
 import { csvDownload, dbError, json, wantsCsv } from '@/lib/cm/admin-http'
 import { summariseShift, type ShiftRow, type CountRow } from '@/lib/cm/shift-report'
 import { cmScope, cmScopeName } from '@/lib/cm/scope'
+import { describeSaleItems } from '@/lib/cm/sale-items'
+import { giftSetsFor } from '@/lib/cm/handover-db'
 
 type Named = { name: string } | { name: string }[] | null
 const nameOf = (s: Named) => (Array.isArray(s) ? s[0]?.name ?? '' : s?.name ?? '')
@@ -48,7 +50,7 @@ export async function GET(
       .order('zone')
       .order('product_id'),
     db.from('cm_sales')
-      .select('id, sale_no, created_at, payment_method, subtotal, discount_label, discount_amount, total, cash_received, change, offline, voided_at, void_reason, staff:cm_staff!staff_id(name), void_staff:cm_staff!void_staff_id(name), cm_sale_items(sku, name, kind, qty, unit_price, is_pair)')
+      .select('id, sale_no, created_at, payment_method, subtotal, discount_label, discount_amount, total, cash_received, change, offline, voided_at, void_reason, staff:cm_staff!staff_id(name), void_staff:cm_staff!void_staff_id(name), gift_sets, gift_set_total, gift_set_saving, cm_sale_items(sku, name, kind, qty, unit_price, is_pair, gift_set_no)')
       .eq('shift_id', id)
       .eq('is_test', test)
       .order('sale_no'),
@@ -109,6 +111,8 @@ export async function GET(
       .filter((i) => i.is_pair).reduce((n, i) => n + Number(i.qty), 0),
     discount_label: x.discount_label,
     discount_amount: Number(x.discount_amount ?? 0),
+    gift_sets: Number(x.gift_sets ?? 0),
+    gift_set_total: Number(x.gift_set_total ?? 0),
   }))
   const summary = summariseShift(shift, saleRows, countRows)
 
@@ -154,15 +158,20 @@ export async function GET(
     voided_at: x.voided_at,
     void_reason: x.void_reason,
     void_staff_name: nameOf(x.void_staff as Named) || null,
-    items: (x.cm_sale_items ?? []).map((i) => ({ sku: i.sku, name: i.name, kind: i.kind, qty: i.qty, unit_price: Number(i.unit_price), is_pair: i.is_pair })),
+    gift_sets: Number(x.gift_sets ?? 0),
+    gift_set_total: Number(x.gift_set_total ?? 0),
+    gift_set_saving: Number(x.gift_set_saving ?? 0),
+    items: (x.cm_sale_items ?? []).map((i) => ({ sku: i.sku, name: i.name, kind: i.kind, qty: i.qty, unit_price: Number(i.unit_price), is_pair: i.is_pair, gift_set_no: i.gift_set_no ?? null })),
   }))
 
   if (wantsCsv(request.nextUrl.searchParams)) {
     return csvDownload(`cm-shift-${id.slice(0, 8)}-sales`,
-      ['sale_no', 'created_at', 'staff', 'payment_method', 'discount_label', 'discount_amount', 'total', 'cash_received', 'change', 'offline', 'voided_at', 'void_reason', 'items'],
+      ['sale_no', 'created_at', 'staff', 'payment_method', 'discount_label', 'discount_amount', 'total', 'cash_received', 'change', 'offline', 'voided_at', 'void_reason',
+        'gift_sets', 'gift_set_total', 'gift_set_saving', 'items'],
       salesOut.map((x) => [x.sale_no, x.created_at, x.staff_name, x.payment_method, x.discount_label, x.discount_amount,
         x.total, x.cash_received, x.change, x.offline, x.voided_at, x.void_reason,
-        x.items.map((i) => `${i.sku} x${i.qty} (${i.kind})`).join('; ')]))
+        x.gift_sets, x.gift_set_total, x.gift_set_saving,
+        describeSaleItems(x.items, { sep: '; ', withKind: true })]))
   }
 
   return json({
@@ -181,6 +190,11 @@ export async function GET(
       handover: { agreed: shift.handover_flags.length === 0, flags: shift.handover_flags.length },
       // The cash count by denomination (null before the breakdown existed, or on an open shift).
       cash_breakdown: (s.cash_breakdown as Record<string, number> | null) ?? null,
+      // Gift sets for the cash message (closing: the day; handover: the shift). Null at a kiosk
+      // without gift sets, so its message is unchanged.
+      cash_message_gift_sets: await giftSetsFor(db, {
+        id: shift.id, kiosk_id: kiosk.id, is_test: test, closing_day: shift.closing_day, business_day: shift.business_day,
+      }),
     },
     summary: {
       sales_count: summary.sales_count,
@@ -188,6 +202,8 @@ export async function GET(
       sales_total: summary.sales_total,
       card_voucher_count: summary.card_voucher_count,
       card_voucher_total: summary.card_voucher_total,
+      gift_sets: summary.gift_sets,
+      gift_set_total: summary.gift_set_total,
       cash_expected: summary.cash_expected,
       cash_counted: summary.cash_counted,
       cash_variance: summary.cash_variance,
