@@ -30,6 +30,18 @@ INSERT INTO public.location_stock (location_id, product_id, quantity)
 SELECT '11111111-0000-4000-8000-000000000002', id, 20 + (row_number() over ()) FROM public.products ON CONFLICT DO NOTHING;
 INSERT INTO public.location_stock (location_id, product_id, quantity)
 SELECT '204fd1da-b517-4651-81ba-58785b373053', id, 10 FROM public.products ON CONFLICT DO NOTHING;
+-- Sunway Pyramid (kiosk 2) starts with Central Market's list at 0/0, as the kiosk migration does
+-- on live; the sandbox is a copy of it.
+INSERT INTO public.cm_stock_zones (kiosk_id, product_id, display_qty, back_qty, par_display, active)
+SELECT k.id, z.product_id, 0, 0, k.default_par, true
+FROM public.cm_stock_zones z
+JOIN public.cm_kiosks c ON c.id = z.kiosk_id AND c.code = 'cm'
+CROSS JOIN public.cm_kiosks k WHERE k.code = 'sunway' AND z.active
+ON CONFLICT DO NOTHING;
+INSERT INTO public.cm_test_stock_zones (kiosk_id, product_id, display_qty, back_qty, par_display, active)
+SELECT kiosk_id, product_id, display_qty, back_qty, par_display, active
+FROM public.cm_stock_zones WHERE kiosk_id = (SELECT id FROM public.cm_kiosks WHERE code = 'sunway')
+ON CONFLICT DO NOTHING;
 
 INSERT INTO public.pos_staff (id, name, phone) VALUES
  ('44444444-0000-4000-8000-000000000001', 'Test PT Aina', '60100000001'),

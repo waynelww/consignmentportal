@@ -53,7 +53,14 @@ start() {
   if [ "$fresh" = 1 ]; then
     cd "$root"
     $PSQL -f "$here/local-bootstrap.sql" >/dev/null 2>&1
-    for f in supabase/schema.sql supabase/push_subscriptions.sql $(ls supabase/migrations/*.sql | sort); do $PSQL -f "$f" >/dev/null 2>&1 || true; done
+    for f in supabase/schema.sql supabase/push_subscriptions.sql $(ls supabase/migrations/*.sql | sort); do
+      # Live has the Central Market location before 20261208_central_market.sql seeds cm_settings
+      # from it (and 20261231_cm_kiosks.sql needs that row), so the local copy gets it first too.
+      if [ "$(basename "$f")" = "20261208_central_market.sql" ]; then
+        $PSQL -c "INSERT INTO public.stock_locations (id, name, type) VALUES ('204fd1da-b517-4651-81ba-58785b373053', 'Central Market (test)', 'retail') ON CONFLICT (id) DO NOTHING" >/dev/null 2>&1 || true
+      fi
+      $PSQL -f "$f" >/dev/null 2>&1 || true
+    done
     $PSQL -f supabase/migrations/20260721_gang_perk.sql >/dev/null 2>&1 || true
     $PSQL -f supabase/migrations/20261031_onboarding_close.sql >/dev/null 2>&1 || true
     $PSQL -f scripts/mobile/local-schema-drift.sql >/dev/null 2>&1 || true
