@@ -6,6 +6,7 @@
 // Blind like the rest of the till: the screen never shows a stock or expected figure,
 // only what the PT typed. Online only (no queue): a failed save keeps everything typed.
 // "From Office / an event" is a label: Office and event stock are never touched.
+import { useKiosk } from './kiosk'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { ScanLine, Trash2, Plus } from 'lucide-react'
@@ -16,7 +17,7 @@ import { newId } from '@/lib/cm/sync'
 import { cmBusinessDay } from '@/lib/cm/day'
 import { whatsappUrl } from '@/lib/cm/share'
 import {
-  INCOMING_SOURCES, NOT_SOLD_AT_CM, buildRestockMessage, sourceLabel, incomingProblem, lineName, mergeLines, resolveIncomingScan,
+  INCOMING_SOURCES, notSoldAt, buildRestockMessage, sourceLabel, incomingProblem, lineName, mergeLines, resolveIncomingScan,
   totalPairs, type IncomingPick, type IncomingSource,
 } from '@/lib/cm/incoming'
 import { PhotoCapture } from '@/components/photos/PhotoCapture'
@@ -37,7 +38,8 @@ export function Restock({ zones, shiftId, staffId, staffName, test, online, onBa
   online: boolean
   onBack: () => void
 }) {
-  // CM's list only: anything else is "not sold at Central Market".
+  const kiosk = useKiosk()
+  // This kiosk's list only: anything else is "not sold at <kiosk>".
   const listed = useMemo<IncomingPick[]>(() => zones.filter((z) => z.active).map((z) => ({
     product_id: z.product_id, sku: z.sku, name: z.name, barcode: z.barcode, image_url: z.image_url, category: z.category,
   })), [zones])
@@ -125,7 +127,7 @@ export function Restock({ zones, shiftId, staffId, staffName, test, online, onBa
   // ── Step 4: saved ──────────────────────────────────────────────────────
   if (step === 'done' && done && source) {
     const text = buildRestockMessage({
-      businessDay: done.businessDay, source, eventName, note: note.trim() || null, lines: merged, ptName: staffName, test,
+      businessDay: done.businessDay, source, eventName, note: note.trim() || null, lines: merged, ptName: staffName, kioskName: kiosk.name, test,
     })
     return (
       <FullScreen title="Restock count" onBack={onBack}>
@@ -274,7 +276,7 @@ export function Restock({ zones, shiftId, staffId, staffName, test, online, onBa
           onClose={() => setScanning(false)}
           onDetect={(code) => {
             const r = resolveIncomingScan(listed, code)
-            if (r.state === 'not_listed') return { tone: 'error', title: NOT_SOLD_AT_CM, detail: r.code, imageUrl: null }
+            if (r.state === 'not_listed') return { tone: 'error', title: notSoldAt(kiosk.name), detail: r.code, imageUrl: null }
             addLine(r.item, true)
             return { tone: 'ok', title: lineName(r.item.name), detail: '+1 pair', imageUrl: r.item.image_url }
           }}

@@ -65,7 +65,8 @@ export async function proxy(request: NextRequest) {
   // Central Market PIN POS — its own public route (not the event POS). The PT
   // screens use the xcms_cm PIN cookie checked by /api/cm/* (lib/cm/session.ts).
   // /api/admin/cm/* is NOT public: admin pages run the normal session + role check.
-  if (path === '/cm' || path.startsWith('/cm/')) {
+  // Kiosk tills: /cm (Central Market) and /sunway (Sunway Pyramid), same code and same rules.
+  if (path === '/cm' || path.startsWith('/cm/') || path === '/sunway' || path.startsWith('/sunway/')) {
     return NextResponse.next()
   }
 

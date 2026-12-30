@@ -1,5 +1,5 @@
 import { type NextRequest } from 'next/server'
-import { requireCmAdmin } from '@/lib/cm/auth'
+import { requireCmAdminKiosk } from '@/lib/cm/auth'
 import { loadCmZones } from '@/lib/cm/catalog'
 import { cmBusinessDay } from '@/lib/cm/day'
 import { fetchAll } from '@/lib/cm/fetch-all'
@@ -10,42 +10,42 @@ import { loadOpeningDraft, loadOpeningList } from '@/lib/cm/opening-db'
 import { countedOf } from '@/lib/cm/opening'
 
 export async function GET(request: NextRequest) {
-  const auth = await requireCmAdmin()
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db } = auth
+  const { db, kiosk } = auth
 
   const test = cmScope(request.nextUrl.searchParams)
   const today = cmBusinessDay()
   try {
-    const [settingsRes, shiftRes, zones, sales, flagsRes, parkedRes] = await Promise.all([
-      db.from('cm_settings').select('baseline_at').eq('id', 1).single(),
+    const [shiftRes, zones, sales, flagsRes, parkedRes] = await Promise.all([
       db.from('cm_shifts')
         .select('id, opening_float, started_at, cm_staff!staff_id(name)')
+        .eq('kiosk_id', kiosk.id)
         .eq('status', 'open')
         .eq('is_test', test)
         .maybeSingle(),
-      loadCmZones(db),
+      loadCmZones(db, { kiosk: kiosk.id }),
       fetchAll<{ total: number; payment_method: string; voided_at: string | null; discount_label: string | null; discount_amount: number }>((from, to) =>
         db.from('cm_sales')
           .select('total, payment_method, voided_at, discount_label, discount_amount')
+          .eq('kiosk_id', kiosk.id)
           .eq('business_day', today)
           .eq('is_test', test)
           .order('business_day')
           .order('sale_no')
           .range(from, to)),
-      db.from('cm_flags').select('id', { count: 'exact', head: true }).is('resolved_at', null).eq('is_test', test),
+      db.from('cm_flags').select('id', { count: 'exact', head: true }).eq('kiosk_id', kiosk.id).is('resolved_at', null).eq('is_test', test),
       // Parked sync items waiting for the admin. A missing table (migration not applied) reads as 0.
-      db.from('cm_parked_items').select('id', { count: 'exact', head: true }).eq('status', 'parked').eq('is_test', test),
+      db.from('cm_parked_items').select('id', { count: 'exact', head: true }).eq('kiosk_id', kiosk.id).eq('status', 'parked').eq('is_test', test),
     ])
-    if (settingsRes.error) return dbError(settingsRes.error)
     if (shiftRes.error) return dbError(shiftRes.error)
     if (flagsRes.error) return dbError(flagsRes.error)
 
-    const live = settingsRes.data?.baseline_at != null
+    const live = kiosk.baseline_at != null
     // Not live: the PT opening count on the till, in progress (SKUs counted / on the list).
     let opening: { counted: number; total: number } | null = null
     if (!live) {
-      const [list, draft] = await Promise.all([loadOpeningList(db, false), loadOpeningDraft(db, false)])
+      const [list, draft] = await Promise.all([loadOpeningList(db, false, kiosk.id), loadOpeningDraft(db, false, kiosk.id)])
       const onList = new Set(list.map((p) => p.product_id))
       opening = { counted: countedOf(draft.filter((d) => onList.has(d.product_id))), total: list.length }
     }
@@ -70,7 +70,7 @@ export async function GET(request: NextRequest) {
       .sort((a, b) => b.need - a.need || a.sku.localeCompare(b.sku))
 
     if (wantsCsv(request.nextUrl.searchParams)) {
-      return csvDownload(`cm-below-par-${today}`,
+      return csvDownload(`${kiosk.code}-below-par-${today}`,
         ['sku', 'name', 'display', 'par', 'need', 'back'],
         belowPar.map((r) => [r.sku, r.name, r.display, r.par, r.need, r.back]))
     }
@@ -78,7 +78,8 @@ export async function GET(request: NextRequest) {
     return json({
       scope: cmScopeName(test),
       live,
-      baseline_at: settingsRes.data?.baseline_at ?? null,
+      baseline_at: kiosk.baseline_at,
+      kiosk: { code: kiosk.code, name: kiosk.name },
       opening,
       business_day: today,
       on_shift: shift

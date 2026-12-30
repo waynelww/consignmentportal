@@ -1,29 +1,25 @@
 import { type NextRequest } from 'next/server'
 import { z } from 'zod'
-import { requireCmAdmin } from '@/lib/cm/auth'
+import { requireCmAdminKiosk } from '@/lib/cm/auth'
 import { loadCmZones } from '@/lib/cm/catalog'
 import { isCmEligible } from '@/lib/cm/eligibility'
 import { fetchAll } from '@/lib/cm/fetch-all'
 import { apiError, csvDownload, dbError, json, readBody, wantsCsv } from '@/lib/cm/admin-http'
 
 export async function GET(request: NextRequest) {
-  const auth = await requireCmAdmin()
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db } = auth
+  const { db, kiosk } = auth
 
   try {
-    const [settings, allZones] = await Promise.all([
-      db.from('cm_settings').select('location_id, baseline_at').eq('id', 1).single(),
-      loadCmZones(db),
-    ])
+    const allZones = await loadCmZones(db, { kiosk: kiosk.id })
     // Collab, Special Patches and PATCHES never appear, even as inactive rows.
     const zones = allZones.filter((z) => isCmEligible(z.name, z.sku))
-    if (settings.error) return dbError(settings.error)
 
     const levels = await fetchAll<{ product_id: string; quantity: number }>((a, b) =>
       db.from('location_stock')
         .select('product_id, quantity')
-        .eq('location_id', settings.data.location_id)
+        .eq('location_id', kiosk.location_id)
         .order('product_id')
         .range(a, b))
     const total = new Map(levels.map((l) => [l.product_id, Number(l.quantity)]))
@@ -47,12 +43,12 @@ export async function GET(request: NextRequest) {
     })
 
     if (wantsCsv(request.nextUrl.searchParams)) {
-      return csvDownload('cm-stock',
+      return csvDownload(`${kiosk.code}-stock`,
         ['sku', 'name', 'category', 'on_list', 'display', 'back', 'location_total', 'par', 'below_par_qty'],
         rows.map((r) => [r.sku, r.name, r.category, r.on_list, r.display, r.back, r.location_total, r.par, r.below_par_qty]))
     }
 
-    return json({ live: settings.data.baseline_at != null, rows })
+    return json({ live: kiosk.baseline_at != null, rows })
   } catch (e) {
     return dbError({ message: e instanceof Error ? e.message : String(e) })
   }
@@ -68,9 +64,9 @@ const ParSchema = z.object({
 
 /** Sets par (display target). One SKU, or every listed SKU with all: true. Never touches stock. */
 export async function PATCH(request: NextRequest) {
-  const auth = await requireCmAdmin()
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db } = auth
+  const { db, kiosk } = auth
 
   const body = await readBody(request, ParSchema)
   if ('error' in body) return body.error
@@ -80,22 +76,24 @@ export async function PATCH(request: NextRequest) {
   const now = new Date().toISOString()
   try {
     if (all) {
-      const ids = (await loadCmZones(db)).filter((z) => z.active).map((z) => z.product_id)
+      const ids = (await loadCmZones(db, { kiosk: kiosk.id })).filter((z) => z.active).map((z) => z.product_id)
       for (let i = 0; i < ids.length; i += 100) {
         const { error } = await db.from('cm_stock_zones')
           .update({ par_display: par, updated_at: now })
+          .eq('kiosk_id', kiosk.id)
           .in('product_id', ids.slice(i, i + 100))
-        if (error) return dbError(error)
+        if (error) return dbError(error, kiosk.name)
       }
       return json({ ok: true, updated: ids.length, par })
     }
 
     const { data, error } = await db.from('cm_stock_zones')
       .update({ par_display: par, updated_at: now })
+      .eq('kiosk_id', kiosk.id)
       .eq('product_id', product_id!)
       .select('product_id')
-    if (error) return dbError(error)
-    if (!data?.length) return apiError('That SKU is not on the Central Market stock list', 404)
+    if (error) return dbError(error, kiosk.name)
+    if (!data?.length) return apiError(`That SKU is not on the ${kiosk.name} stock list`, 404)
     return json({ ok: true, updated: 1, par })
   } catch (e) {
     return dbError({ message: e instanceof Error ? e.message : String(e) })
@@ -111,21 +109,21 @@ const AdjustSchema = z.object({
 
 /** Manual stock adjustment. The SQL function moves the zone and the location total together. */
 export async function POST(request: NextRequest) {
-  const auth = await requireCmAdmin()
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db, user } = auth
+  const { db, user, kiosk } = auth
 
   const body = await readBody(request, AdjustSchema)
   if ('error' in body) return body.error
   const { product_id, zone, delta, reason } = body.data
 
-  const { data, error } = await db.rpc('cm_admin_adjust', {
+  const { data, error } = await db.rpc('cm_admin_adjust', { p_kiosk: kiosk.id,
     p_actor: user.id,
     p_product_id: product_id,
     p_zone: zone,
     p_delta: delta,
     p_reason: reason,
   })
-  if (error) return dbError(error)
+  if (error) return dbError(error, kiosk.name)
   return json(data ?? { ok: true })
 }

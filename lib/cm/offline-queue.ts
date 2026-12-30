@@ -1,9 +1,16 @@
-// Central Market phone storage (browser only): the offline queue, a cache of the
+// Kiosk till phone storage (browser only): the offline queue, a cache of the
 // catalogue / session / last result, product photos and this device's sales.
 // Raw IndexedDB, no extra dependency. Never import this from server code.
+import { currentKiosk } from './client-kiosk'
+import { DEFAULT_KIOSK } from './kiosks'
 import type { CmCatalog, CmStaff, CmState, LastResult, QueueItem, SaleRecord } from './client-types'
 
-const DB_NAME = 'xcms-cm-pos'
+// One database per kiosk, so two kiosk tills on one phone never share a queue or a cache.
+// Central Market keeps the name it had before kiosks ('xcms-cm-pos'), so its queue carries over.
+const dbName = () => {
+  const k = currentKiosk()
+  return k === DEFAULT_KIOSK ? 'xcms-cm-pos' : `xcms-cm-pos-${k}`
+}
 const DB_VERSION = 1
 const KEY_PATH = { queue: 'id', cache: 'key', photos: 'url', sales: 'client_id' } as const
 type StoreName = keyof typeof KEY_PATH
@@ -13,7 +20,7 @@ let dbp: Promise<IDBDatabase> | null = null
 function db(): Promise<IDBDatabase> {
   if (!dbp) {
     dbp = new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, DB_VERSION)
+      const req = indexedDB.open(dbName(), DB_VERSION)
       req.onupgradeneeded = () => {
         for (const name of Object.keys(KEY_PATH) as StoreName[]) {
           if (!req.result.objectStoreNames.contains(name)) {

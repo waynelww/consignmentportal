@@ -1,23 +1,27 @@
 import { type NextRequest } from 'next/server'
 import { z } from 'zod'
-import { requireCmAdmin } from '@/lib/cm/auth'
+import { requireCmAdminKiosk } from '@/lib/cm/auth'
 import { apiError, dbError, json, readBody } from '@/lib/cm/admin-http'
 
-export async function GET() {
-  const auth = await requireCmAdmin()
+export async function GET(request: NextRequest) {
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db } = auth
+  const { db, kiosk } = auth
 
+  // Float, par, location and go-live are per kiosk (cm_kiosks). The two flag thresholds are
+  // global and stay in cm_settings.
   const { data, error } = await db.from('cm_settings')
-    .select('default_float, default_par, location_id, baseline_at, writeoff_flag_threshold, exchange_flag_threshold')
+    .select('writeoff_flag_threshold, exchange_flag_threshold')
     .eq('id', 1)
     .single()
-  if (error) return dbError(error)
+  if (error) return dbError(error, kiosk.name)
   return json({
-    default_float: Number(data.default_float),
-    default_par: data.default_par,
-    location_id: data.location_id,
-    baseline_at: data.baseline_at,
+    kiosk: { code: kiosk.code, name: kiosk.name },
+    default_float: Number(kiosk.default_float),
+    default_par: kiosk.default_par,
+    location_id: kiosk.location_id,
+    baseline_at: kiosk.baseline_at,
+    till_start: kiosk.till_start,
     writeoff_flag_threshold: data.writeoff_flag_threshold,
     exchange_flag_threshold: data.exchange_flag_threshold,
   })
@@ -33,32 +37,46 @@ const SettingsSchema = z.object({
 })
 
 /**
- * Default float (opening cash for the day's first shift), default par for new SKUs, and the
- * write-off / exchange flag thresholds.
+ * This kiosk's default float (opening cash for the day's first shift) and default par for new
+ * SKUs, and the global write-off / exchange flag thresholds (shared by every kiosk).
  */
 export async function PUT(request: NextRequest) {
-  const auth = await requireCmAdmin()
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db } = auth
+  const { db, kiosk } = auth
 
   const body = await readBody(request, SettingsSchema)
   if ('error' in body) return body.error
-  const update: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(body.data)) if (v !== undefined) update[k] = v
-  if (Object.keys(update).length === 0) return apiError('Nothing to save', 400)
-  update.updated_at = new Date().toISOString()
+  const { default_float, default_par, writeoff_flag_threshold, exchange_flag_threshold } = body.data
+  const kioskUpdate: Record<string, unknown> = {}
+  if (default_float !== undefined) kioskUpdate.default_float = default_float
+  if (default_par !== undefined) kioskUpdate.default_par = default_par
+  const globalUpdate: Record<string, unknown> = {}
+  if (writeoff_flag_threshold !== undefined) globalUpdate.writeoff_flag_threshold = writeoff_flag_threshold
+  if (exchange_flag_threshold !== undefined) globalUpdate.exchange_flag_threshold = exchange_flag_threshold
+  if (Object.keys(kioskUpdate).length === 0 && Object.keys(globalUpdate).length === 0) return apiError('Nothing to save', 400)
+  const now = new Date().toISOString()
 
-  const { data, error } = await db.from('cm_settings')
-    .update(update)
-    .eq('id', 1)
-    .select('default_float, default_par, writeoff_flag_threshold, exchange_flag_threshold')
-    .single()
-  if (error) return dbError(error)
+  let k = { default_float: kiosk.default_float, default_par: kiosk.default_par }
+  if (Object.keys(kioskUpdate).length > 0) {
+    const { data, error } = await db.from('cm_kiosks')
+      .update({ ...kioskUpdate, updated_at: now })
+      .eq('id', kiosk.id)
+      .select('default_float, default_par')
+      .single()
+    if (error) return dbError(error, kiosk.name)
+    k = data
+  }
+  const g = Object.keys(globalUpdate).length > 0
+    ? await db.from('cm_settings').update({ ...globalUpdate, updated_at: now }).eq('id', 1)
+      .select('writeoff_flag_threshold, exchange_flag_threshold').single()
+    : await db.from('cm_settings').select('writeoff_flag_threshold, exchange_flag_threshold').eq('id', 1).single()
+  if (g.error) return dbError(g.error, kiosk.name)
   return json({
     ok: true,
-    default_float: Number(data.default_float),
-    default_par: data.default_par,
-    writeoff_flag_threshold: data.writeoff_flag_threshold,
-    exchange_flag_threshold: data.exchange_flag_threshold,
+    default_float: Number(k.default_float),
+    default_par: k.default_par,
+    writeoff_flag_threshold: g.data.writeoff_flag_threshold,
+    exchange_flag_threshold: g.data.exchange_flag_threshold,
   })
 }

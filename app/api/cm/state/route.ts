@@ -1,5 +1,6 @@
 import { type NextRequest } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
+import { kioskFor } from '@/lib/cm/kiosk-db'
 import { cmDevicePts } from '@/lib/cm/session'
 import { cmBusinessDay } from '@/lib/cm/day'
 import { sumRm } from '@/lib/cm/money'
@@ -8,11 +9,13 @@ import { countedOf } from '@/lib/cm/opening'
 
 export const dynamic = 'force-dynamic'
 
-// GET — everything the /cm home screen needs: who is signed in, the open shift,
+// GET — everything the till home screen (/cm, /sunway) needs for its kiosk: who is signed in, the open shift,
 // whether it is the first shift of the day, the last handover count (for the
 // "I agree" check) and today's totals. No expected stock figures (blind counts).
 export async function GET(req: NextRequest) {
   const db = await createServiceClient()
+  const kiosk = await kioskFor(req, db)
+  if (kiosk instanceof Response) return kiosk
   const devicePts = await cmDevicePts(req, db)
   if (devicePts.length === 0) return Response.json({ error: 'Sign in with your PIN.' }, { status: 401 })
   const staff = devicePts[0]
@@ -20,12 +23,15 @@ export async function GET(req: NextRequest) {
   const testMode = devicePts.some((p) => p.is_test)
 
   const today = cmBusinessDay()
-  const [{ data: settings }, { data: openRows }, { data: lastClosed }, { data: todayShifts }, { data: todaySales }] = await Promise.all([
-    db.from('cm_settings').select('baseline_at, test_baseline_at, default_float').eq('id', 1).single(),
-    db.from('cm_shifts').select('id, staff_id, opening_float, started_at, business_day, cm_staff!staff_id(name)').eq('status', 'open').eq('is_test', testMode),
-    db.from('cm_shifts').select('id, ended_at, cash_counted').eq('status', 'closed').eq('is_test', testMode).order('ended_at', { ascending: false }).limit(1),
-    db.from('cm_shifts').select('id').eq('business_day', today).eq('is_test', testMode).limit(1),
-    db.from('cm_sales').select('payment_method, total, voided_at, shift_id').eq('business_day', today).eq('is_test', testMode),
+  const [{ data: openRows }, { data: lastClosed }, { data: todayShifts }, { data: todaySales }, { data: elsewhere }] = await Promise.all([
+    db.from('cm_shifts').select('id, staff_id, opening_float, started_at, business_day, cm_staff!staff_id(name)').eq('kiosk_id', kiosk.id).eq('status', 'open').eq('is_test', testMode),
+    db.from('cm_shifts').select('id, ended_at, cash_counted').eq('kiosk_id', kiosk.id).eq('status', 'closed').eq('is_test', testMode).order('ended_at', { ascending: false }).limit(1),
+    db.from('cm_shifts').select('id').eq('kiosk_id', kiosk.id).eq('business_day', today).eq('is_test', testMode).limit(1),
+    db.from('cm_sales').select('payment_method, total, voided_at, shift_id').eq('kiosk_id', kiosk.id).eq('business_day', today).eq('is_test', testMode),
+    // A PT on this device who is on an open shift at ANOTHER kiosk (owner or helper): the till says so.
+    db.from('cm_shift_staff').select('staff_id, cm_shifts!inner(kiosk_id, status, cm_kiosks(name))')
+      .in('staff_id', devicePts.map((p) => p.id)).is('left_at', null)
+      .eq('cm_shifts.status', 'open').neq('cm_shifts.kiosk_id', kiosk.id),
   ])
 
   const open = (openRows ?? [])[0] as unknown as
@@ -47,10 +53,10 @@ export async function GET(req: NextRequest) {
   }
 
   // Opening count progress (counts of SKUs only, no stock figures). Only while it is not done.
-  const baselineAt = testMode ? (settings as { test_baseline_at?: string | null } | null)?.test_baseline_at : settings?.baseline_at
-  let opening = { needed: !testMode && !settings?.baseline_at, practice_done: testMode && Boolean(baselineAt), counted_skus: 0, total_skus: 0 }
+  const baselineAt = testMode ? kiosk.test_baseline_at : kiosk.baseline_at
+  let opening = { needed: !testMode && !kiosk.baseline_at, practice_done: testMode && Boolean(baselineAt), counted_skus: 0, total_skus: 0 }
   if (!baselineAt) {
-    const [list, draft] = await Promise.all([loadOpeningList(db, testMode), loadOpeningDraft(db, testMode)])
+    const [list, draft] = await Promise.all([loadOpeningList(db, testMode, kiosk.id), loadOpeningDraft(db, testMode, kiosk.id)])
     const onList = new Set(list.map((p) => p.product_id))
     opening = { ...opening, total_skus: list.length, counted_skus: countedOf(draft.filter((d) => onList.has(d.product_id))) }
   }
@@ -60,14 +66,19 @@ export async function GET(req: NextRequest) {
   const sumBy = (m: string) => sumRm(live.filter((s) => s.payment_method === m).map((s) => s.total))
   const voidedSales = sales.filter((s) => s.voided_at !== null)
 
+  const otherKiosk = ((elsewhere ?? []) as unknown as { staff_id: string; cm_shifts: { cm_kiosks: { name: string } | null } | null }[])
+    .map((r) => ({ staff_id: r.staff_id, kiosk_name: r.cm_shifts?.cm_kiosks?.name ?? 'another kiosk' }))
+
   return Response.json({
+    kiosk: { code: kiosk.code, name: kiosk.name },
     staff,
     device_pts: devicePts,
+    open_elsewhere: otherKiosk,
     test_mode: testMode,
     // Test mode needs no go-live baseline (the SQL does not check it for is_test shifts).
-    live: testMode || Boolean(settings?.baseline_at),
+    live: testMode || Boolean(kiosk.baseline_at),
     opening,
-    default_float: Number(settings?.default_float ?? 200),
+    default_float: kiosk.default_float,
     first_of_day: (todayShifts ?? []).length === 0,
     open_shift: open
       ? {

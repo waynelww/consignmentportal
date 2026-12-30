@@ -60,6 +60,14 @@ async function main() {
   await db.from('cm_staff').delete().like('name', 'Test PT %')
   await db.from('cm_staff').delete().like('name', 'Test Sheet %')
 
+  // Kiosks: every till row names its kiosk. Central Market is 'cm'; Sunway Pyramid's till starts 2027-01-01.
+  const kioskRows = (await db.from('cm_kiosks').select('id, code, till_start').order('sort')).data as { id: string; code: string; till_start: string | null }[]
+  const CMK = kioskRows.find((k) => k.code === 'cm')!
+  const SWK = kioskRows.find((k) => k.code === 'sunway')!
+  const CM = CMK.id
+  const SW = SWK.id
+  assert.equal(SWK.till_start, '2027-01-01')
+
   const mk = async (name: string, bank: string | null, acct: string | null) => {
     const { data, error } = await db.from('cm_staff').insert({ name, phone: '0100000000', bank_name: bank, bank_account_no: acct }).select('id').single()
     if (error) throw error
@@ -81,8 +89,8 @@ async function main() {
   const myt = (day: string, h: number, m = 0) => new Date(Date.parse(`${day}T00:00:00Z`) + ((h - 8) * 60 + m) * 60_000).toISOString()
   let saleNo = 9000
   const { randomUUID } = await import('node:crypto')
-  async function tillShift(day: string, owner: string, crew: { staff: string; role: 'owner' | 'helper'; from: [number, number]; to: [number, number] | null }[], isTest = false) {
-    const { data, error } = await db.from('cm_shifts').insert({ client_id: randomUUID(), staff_id: owner, business_day: day, status: 'closed', first_of_day: true, opening_float: 0, is_test: isTest, started_at: myt(day, 9, 50), ended_at: myt(day, 22, 5) }).select('id').single()
+  async function tillShift(day: string, owner: string, crew: { staff: string; role: 'owner' | 'helper'; from: [number, number]; to: [number, number] | null }[], isTest = false, kiosk = CM) {
+    const { data, error } = await db.from('cm_shifts').insert({ kiosk_id: kiosk, client_id: randomUUID(), staff_id: owner, business_day: day, status: 'closed', first_of_day: true, opening_float: 0, is_test: isTest, started_at: myt(day, 9, 50), ended_at: myt(day, 22, 5) }).select('id').single()
     if (error) throw error
     for (const c of crew) {
       const r = await db.from('cm_shift_staff').insert({ shift_id: data.id, staff_id: c.staff, role: c.role, joined_at: myt(day, ...c.from), left_at: c.to ? myt(day, ...c.to) : null })
@@ -90,8 +98,8 @@ async function main() {
     }
     return data.id as string
   }
-  async function tillSale(shift: string, staff: string, day: string, h: number, total: number, o: { test?: boolean; voided?: boolean } = {}) {
-    const r = await db.from('cm_sales').insert({ client_id: randomUUID(), sale_no: saleNo++, shift_id: shift, staff_id: staff, business_day: day, is_test: Boolean(o.test), payment_method: 'cash', subtotal: total, total, created_at: myt(day, h, 20), voided_at: o.voided ? myt(day, h, 40) : null })
+  async function tillSale(shift: string, staff: string, day: string, h: number, total: number, o: { test?: boolean; voided?: boolean; kiosk?: string } = {}) {
+    const r = await db.from('cm_sales').insert({ kiosk_id: o.kiosk ?? CM, client_id: randomUUID(), sale_no: saleNo++, shift_id: shift, staff_id: staff, business_day: day, is_test: Boolean(o.test), payment_method: 'cash', subtotal: total, total, created_at: myt(day, h, 20), voided_at: o.voided ? myt(day, h, 40) : null })
     if (r.error) throw r.error
   }
 
@@ -125,19 +133,19 @@ async function main() {
 
   // ── Roster + calculate ────────────────────────────────────────────────────
   await step('roster: one slot per day+shift (upsert), nobody = null', async () => {
-    await P.saveRosterSlot(db, { business_day: '2026-12-17', shift: 'morning', staff_id: B, note: '' }, ADMIN)
-    await P.saveRosterSlot(db, { business_day: '2026-12-17', shift: 'morning', staff_id: A, note: 'swap' }, ADMIN) // replaces
-    await P.saveRosterSlot(db, { business_day: '2026-12-17', shift: 'evening', staff_id: B, note: '' }, ADMIN)
-    await P.saveRosterSlot(db, { business_day: '2026-12-19', shift: 'morning', staff_id: A, note: '' }, ADMIN)
-    await P.saveRosterSlot(db, { business_day: '2026-12-19', shift: 'evening', staff_id: A, note: '' }, ADMIN) // full weekend day
-    await P.saveRosterSlot(db, { business_day: '2026-12-20', shift: 'morning', staff_id: C, note: '' }, ADMIN) // RM0, no bank
-    await P.saveRosterSlot(db, { business_day: '2026-12-21', shift: 'morning', staff_id: null, note: 'closed?' }, OPS)
-    const r = await P.loadRoster(db, WEEK)
+    await P.saveRosterSlot(db, CM, { business_day: '2026-12-17', shift: 'morning', staff_id: B, note: '' }, ADMIN)
+    await P.saveRosterSlot(db, CM, { business_day: '2026-12-17', shift: 'morning', staff_id: A, note: 'swap' }, ADMIN) // replaces
+    await P.saveRosterSlot(db, CM, { business_day: '2026-12-17', shift: 'evening', staff_id: B, note: '' }, ADMIN)
+    await P.saveRosterSlot(db, CM, { business_day: '2026-12-19', shift: 'morning', staff_id: A, note: '' }, ADMIN)
+    await P.saveRosterSlot(db, CM, { business_day: '2026-12-19', shift: 'evening', staff_id: A, note: '' }, ADMIN) // full weekend day
+    await P.saveRosterSlot(db, CM, { business_day: '2026-12-20', shift: 'morning', staff_id: C, note: '' }, ADMIN) // RM0, no bank
+    await P.saveRosterSlot(db, CM, { business_day: '2026-12-21', shift: 'morning', staff_id: null, note: 'closed?' }, OPS)
+    const r = await P.loadRoster(db, WEEK, CM)
     assert.equal(r.length, 6)
     assert.equal(r.find((x) => x.business_day === '2026-12-17' && x.shift === 'morning')!.staff_id, A)
-    const dup = await db.from('cm_pt_roster').insert({ business_day: '2026-12-17', shift: 'morning', staff_id: B })
+    const dup = await db.from('cm_pt_roster').insert({ kiosk_id: CM, business_day: '2026-12-17', shift: 'morning', staff_id: B })
     assert.ok(dup.error && /duplicate|unique/i.test(dup.error.message))
-    const bad = await db.from('cm_pt_roster').insert({ business_day: '2026-12-18', shift: 'night' })
+    const bad = await db.from('cm_pt_roster').insert({ kiosk_id: CM, business_day: '2026-12-18', shift: 'night' })
     assert.ok(bad.error)
   })
 
@@ -195,7 +203,7 @@ async function main() {
     assert.match(upd.error?.message ?? '', /PAY_LOCKED/)
     const del = await db.from('cm_pay_lines').delete().eq('pay_week_id', w.id).select('id')
     assert.match(del.error?.message ?? '', /PAY_LOCKED/)
-    const ins = await db.from('cm_pay_lines').insert({ pay_week_id: w.id, business_day: '2026-12-22', shift: 'evening', staff_id: A, staff_name: 'x', hours: 6, sales: 0, base_pay: 60, commission: 0, commission_tier: 0, pay: 60 })
+    const ins = await db.from('cm_pay_lines').insert({ kiosk_id: CM, pay_week_id: w.id, business_day: '2026-12-22', shift: 'evening', staff_id: A, staff_name: 'x', hours: 6, sales: 0, base_pay: 60, commission: 0, commission_tier: 0, pay: 60 })
     assert.match(ins.error?.message ?? '', /PAY_LOCKED/)
     const tw = await db.from('cm_pay_weeks').update({ totals: {} }).eq('id', w.id).select('id')
     assert.match(tw.error?.message ?? '', /PAY_LOCKED/)
@@ -268,7 +276,7 @@ async function main() {
     const mark = await db.rpc('cm_pay_mark_sheet', { p_week_id: w.id, p_actor: ADMIN, p_summary: {}, p_detail: {} })
     assert.match(mark.error?.message ?? '', /PAY_NOT_APPROVED/)
     await assert.rejects(P.writeWeekToSheet(db, d, ADMIN), /Only an approved week/)
-    await P.saveRosterSlot(db, { business_day: '2026-12-19', shift: 'morning', staff_id: B, note: 'fixed' }, OPS)
+    await P.saveRosterSlot(db, CM, { business_day: '2026-12-19', shift: 'morning', staff_id: B, note: 'fixed' }, OPS)
     const { week } = await P.calculateWeek(db, WEEK, OPS, 'calculated', fakeShopify)
     const sat = (await P.loadLines(db, week.id)).filter((l) => l.business_day === '2026-12-19')
     assert.deepEqual(sat.map((l) => [l.staff_name, l.hours]), [['Test PT Badrul', 7], ['Test PT Aina', 7]])
@@ -278,8 +286,8 @@ async function main() {
   })
 
   await step('cron draft: saved with no actor, kind cron_draft; never approves; a draft cannot be approved without an actor', async () => {
-    await P.saveRosterSlot(db, { business_day: LATE, shift: 'morning', staff_id: A, note: '' }, ADMIN)
-    await P.saveRosterSlot(db, { business_day: '2027-01-02', shift: 'evening', staff_id: B, note: '' }, ADMIN)
+    await P.saveRosterSlot(db, CM, { business_day: LATE, shift: 'morning', staff_id: A, note: '' }, ADMIN)
+    await P.saveRosterSlot(db, CM, { business_day: '2027-01-02', shift: 'evening', staff_id: B, note: '' }, ADMIN)
     // Fully after the switch: the till pays, Shopify only checked (nothing there).
     sales = []
     const s1 = await tillShift(LATE, A, [{ staff: A, role: 'owner', from: [9, 50], to: null }])
@@ -287,9 +295,12 @@ async function main() {
     const s2 = await tillShift('2027-01-02', B, [{ staff: B, role: 'owner', from: [14, 0], to: null }])
     await tillSale(s2, B, '2027-01-02', 21, 1200)
     const { week } = await P.calculateWeek(db, LATE, null, 'cron_draft', fakeShopify)
-    assert.ok(week.sales_source_note.startsWith('Sales: XCMS till 31 Dec–6 Jan'), week.sales_source_note)
+    // Sunway Pyramid's till starts 1 Jan, so this week covers both kiosks (Sunway: no sales yet).
+    assert.ok(week.sales_source_note.startsWith('CM: Sales: XCMS till 31 Dec–6 Jan · Sunway: Sales: not open 31 Dec · XCMS till 1–6 Jan'), week.sales_source_note)
     assert.deepEqual((week.hourly_sales as { src: string }[]).map((h) => h.src), ['till', 'till'])
-    assert.deepEqual((week.totals.flags ?? []).filter((f) => f.kind === 'till_no_sales').map((f) => (f as { business_day: string }).business_day), ['2027-01-01', '2027-01-03', '2027-01-04', '2027-01-05', '2027-01-06'])
+    const noSales = (k: string) => (week.totals.flags ?? []).filter((f) => f.kind === 'till_no_sales' && f.kiosk === k).map((f) => (f as { business_day: string }).business_day)
+    assert.deepEqual(noSales('CM'), ['2027-01-01', '2027-01-03', '2027-01-04', '2027-01-05', '2027-01-06'])
+    assert.deepEqual(noSales('Sunway'), ['2027-01-01', '2027-01-02', '2027-01-03', '2027-01-04', '2027-01-05', '2027-01-06'], 'Sunway: no flag before its till start')
     assert.equal(week.status, 'draft'); assert.equal(week.calculated_by, null); assert.equal(week.week_end, '2027-01-06')
     assert.equal(Number(week.totals.total_pay), 60 + 50 + 70 + 100)
     const ev = await P.loadEvents(db, week.id)
@@ -302,7 +313,7 @@ async function main() {
     await assert.rejects(P.calculateWeek(db, '2026-12-18', ADMIN, 'calculated', fakeShopify), /Thursday/)
     const r = await db.rpc('cm_pay_save_week', { p_week_start: '2026-12-18', p_lines: [], p_totals: {}, p_hourly: [], p_source_note: '', p_fetched_at: null, p_actor: ADMIN, p_kind: 'calculated' })
     assert.match(r.error?.message ?? '', /PAY_NOT_THURSDAY/)
-    const out = await db.rpc('cm_pay_save_week', { p_week_start: '2027-01-07', p_lines: [{ business_day: '2027-01-20', shift: 'morning', staff_id: A, staff_name: 'x', hours: 6, sales: 0, base_pay: 60, commission: 0, commission_tier: 0, pay: 60 }], p_totals: {}, p_hourly: [], p_source_note: '', p_fetched_at: null, p_actor: ADMIN, p_kind: 'calculated' })
+    const out = await db.rpc('cm_pay_save_week', { p_week_start: '2027-01-07', p_lines: [{ kiosk_id: CM, business_day: '2027-01-20', shift: 'morning', staff_id: A, staff_name: 'x', hours: 6, sales: 0, base_pay: 60, commission: 0, commission_tier: 0, pay: 60 }], p_totals: {}, p_hourly: [], p_source_note: '', p_fetched_at: null, p_actor: ADMIN, p_kind: 'calculated' })
     assert.match(out.error?.message ?? '', /PAY_LINE_OUTSIDE_WEEK/)
     assert.equal(await P.loadWeek(db, '2027-01-07'), null, 'failed save rolled back')
   })
@@ -310,8 +321,8 @@ async function main() {
 
   // ── Sales source by date (CM_TILL_START = 2026-12-29; 28 Dec is still Shopify) ─────────────────────
   await step('week spanning the switch: Shopify for 24–28 Dec, XCMS till (not test, not voided) for 29–30; flags', async () => {
-    await P.saveRosterSlot(db, { business_day: '2026-12-24', shift: 'morning', staff_id: A, note: '' }, ADMIN)
-    await P.saveRosterSlot(db, { business_day: '2026-12-29', shift: 'morning', staff_id: B, note: '' }, ADMIN)
+    await P.saveRosterSlot(db, CM, { business_day: '2026-12-24', shift: 'morning', staff_id: A, note: '' }, ADMIN)
+    await P.saveRosterSlot(db, CM, { business_day: '2026-12-29', shift: 'morning', staff_id: B, note: '' }, ADMIN)
     const sh = await tillShift('2026-12-29', B, [
       { staff: B, role: 'owner', from: [9, 55], to: [16, 5] },
       { staff: A, role: 'helper', from: [15, 0], to: [22, 0] },
@@ -344,25 +355,116 @@ async function main() {
   })
 
   await step('roster suggestions from till sign-ins (not test); nothing saved', async () => {
-    const before = (await P.loadRoster(db, SPAN)).length
-    const sug = await P.rosterSuggestions(db, SPAN, new Set())
+    const before = (await P.loadRoster(db, SPAN, CM)).length
+    const sug = await P.rosterSuggestions(db, SPAN, CMK, new Set())
     assert.deepEqual(sug.map((x) => [x.business_day, x.shift, x.staff_id, x.minutes, x.others.map((o) => o.staff_id)]), [
       ['2026-12-29', 'morning', B, 360, [A]], // B 10:00–16:00, A 15:00–16:00 (60 min); test shift ignored
       ['2026-12-29', 'evening', A, 360, []], // B's 5 min after 4pm is under 30 min
     ])
-    assert.equal((await P.loadRoster(db, SPAN)).length, before, 'suggestions saved a roster slot')
-    assert.deepEqual(await P.rosterSuggestions(db, WEEK, new Set()), [], 'no suggestions before the till switch')
+    assert.equal((await P.loadRoster(db, SPAN, CM)).length, before, 'suggestions saved a roster slot')
+    assert.deepEqual(await P.rosterSuggestions(db, WEEK, CMK, new Set()), [], 'no suggestions before the till switch')
   })
 
   await step('Shopify down: a till-only week still calculates (flagged); a week with Shopify days fails', async () => {
     shopifyDown = true
     try {
-      await P.saveRosterSlot(db, { business_day: '2027-01-08', shift: 'morning', staff_id: A, note: '' }, ADMIN)
+      await P.saveRosterSlot(db, CM, { business_day: '2027-01-08', shift: 'morning', staff_id: A, note: '' }, ADMIN)
       const { week } = await P.calculateWeek(db, '2027-01-07', ADMIN, 'calculated', fakeShopify)
       assert.ok((week.totals.flags ?? []).some((f) => f.kind === 'shopify_check_failed'))
       const { PtSalesError } = await import('../lib/cm/pt-pay-shopify')
       await assert.rejects(P.calculateWeek(db, SPAN, ADMIN, 'calculated', fakeShopify), (e) => e instanceof PtSalesError && /403/.test(code(e)))
     } finally { shopifyDown = false }
+  })
+
+  // ── Two kiosks in one week (Central Market + Sunway Pyramid) ─────────────
+  await step('two kiosks: roster per kiosk, sales from each till, tiers per shift per kiosk, one payout per PT, labelled lines', async () => {
+    const W2 = '2027-01-14' // Thu 14 – Wed 20 Jan 2027
+    // Roster per kiosk: the same slot can hold a different PT at each kiosk.
+    await P.saveRosterSlot(db, CM, { business_day: '2027-01-14', shift: 'morning', staff_id: A, note: '' }, ADMIN)
+    await P.saveRosterSlot(db, SW, { business_day: '2027-01-14', shift: 'evening', staff_id: A, note: '' }, ADMIN)
+    await P.saveRosterSlot(db, CM, { business_day: '2027-01-15', shift: 'morning', staff_id: C, note: '' }, ADMIN)
+    await P.saveRosterSlot(db, SW, { business_day: '2027-01-15', shift: 'morning', staff_id: C, note: 'double booked' }, ADMIN)
+    await P.saveRosterSlot(db, SW, { business_day: '2027-01-16', shift: 'morning', staff_id: A, note: '' }, ADMIN)
+    await P.saveRosterSlot(db, SW, { business_day: '2027-01-16', shift: 'evening', staff_id: B, note: '' }, ADMIN)
+    assert.deepEqual((await P.loadRoster(db, W2, CM)).map((r) => [r.business_day, r.shift, r.staff_id]).sort(), [['2027-01-14', 'morning', A], ['2027-01-15', 'morning', C]])
+    assert.equal((await P.loadRoster(db, W2, SW)).length, 4)
+    // Saving Sunway's slot did not touch Central Market's.
+    await P.saveRosterSlot(db, SW, { business_day: '2027-01-14', shift: 'morning', staff_id: B, note: '' }, ADMIN)
+    assert.equal((await P.loadRoster(db, W2, CM)).find((r) => r.business_day === '2027-01-14' && r.shift === 'morning')!.staff_id, A)
+    await P.saveRosterSlot(db, SW, { business_day: '2027-01-14', shift: 'morning', staff_id: null, note: '' }, ADMIN)
+
+    // Till sales at each kiosk.
+    const cmThu = await tillShift('2027-01-14', A, [{ staff: A, role: 'owner', from: [9, 50], to: [16, 0] }])
+    await tillSale(cmThu, A, '2027-01-14', 11, 450) // CM morning: +20
+    const swThu = await tillShift('2027-01-14', A, [{ staff: A, role: 'owner', from: [16, 0], to: [22, 0] }], false, SW)
+    await tillSale(swThu, A, '2027-01-14', 18, 650, { kiosk: SW }) // Sunway evening: +50 (not added to CM's 450)
+    const cmSat = await tillShift('2027-01-16', B, [{ staff: B, role: 'owner', from: [9, 50], to: [22, 0] }])
+    await tillSale(cmSat, B, '2027-01-16', 11, 999) // CM Saturday: nobody rostered at CM
+    const swSat = await tillShift('2027-01-16', A, [{ staff: A, role: 'owner', from: [9, 50], to: [17, 0] }, { staff: B, role: 'helper', from: [15, 0], to: [22, 0] }], false, SW)
+    await tillSale(swSat, A, '2027-01-16', 11, 300, { kiosk: SW })
+    await tillSale(swSat, A, '2027-01-16', 15, 200, { kiosk: SW }) // 3–5pm overlap: 100 each
+    await tillSale(swSat, B, '2027-01-16', 20, 1100, { kiosk: SW })
+    sales = []
+    const { week } = await P.calculateWeek(db, W2, ADMIN, 'calculated', fakeShopify)
+    const lines = await P.loadLines(db, week.id)
+    assert.deepEqual(lines.map((l) => [l.business_day, l.kiosk, l.shift, l.staff_name, Number(l.sales), l.commission_tier, l.pay === null ? null : Number(l.pay)]), [
+      ['2027-01-14', 'CM', 'morning', 'Test PT Aina', 450, 20, 80],
+      ['2027-01-14', 'Sunway', 'evening', 'Test PT Aina', 650, 50, 110],
+      ['2027-01-15', 'CM', 'morning', 'Test PT Chong', 0, 0, 60],
+      ['2027-01-15', 'Sunway', 'morning', 'Test PT Chong', 0, 0, 60],
+      ['2027-01-16', 'Sunway', 'morning', 'Test PT Aina', 400, 20, 90],
+      ['2027-01-16', 'Sunway', 'evening', 'Test PT Badrul', 1200, 100, 170],
+    ])
+    assert.ok(lines.every((l) => l.kiosk_id === (l.kiosk === 'CM' ? CM : SW)))
+    const t = week.totals
+    assert.deepEqual(t.per_pt!.map((p) => [p.staff_name, p.shifts, p.pay]), [['Test PT Aina', 3, 280], ['Test PT Chong', 2, 120], ['Test PT Badrul', 1, 170]])
+    assert.equal(Number(t.total_pay), 570)
+    assert.equal(Number(t.total_sales), 450 + 650 + 999 + 300 + 200 + 1100)
+    assert.equal(Number(t.unassigned_sales), 999)
+    const flags = (t.flags ?? []).map((f) => [f.kind, f.kiosk ?? null, (f as { business_day?: string }).business_day ?? null])
+    assert.deepEqual(flags.filter((f) => f[0] === 'no_pt'), [['no_pt', 'CM', '2027-01-16']], 'CM sales with nobody rostered at CM; Sunway unaffected')
+    assert.deepEqual(flags.filter((f) => f[0] === 'two_kiosks'), [['two_kiosks', null, '2027-01-15']])
+    assert.equal(flags.filter((f) => f[0] === 'missing_bank').length, 1, 'bank flag once per PT, not per kiosk')
+    assert.deepEqual(t.kiosk_sources!.map((k) => k.kiosk), ['CM', 'Sunway'])
+    assert.deepEqual(t.days!.map((d) => d.kiosk).filter((k, i, a) => a.indexOf(k) === i), ['CM', 'Sunway'])
+    assert.ok(week.sales_source_note.startsWith('CM: Sales: XCMS till 14–20 Jan · Sunway: Sales: XCMS till 14–20 Jan'), week.sales_source_note)
+    // Approve once: covers both kiosks.
+    await P.approveWeek(db, week.id, ADMIN, week.calculated_at!)
+    const a = (await P.loadWeek(db, W2))!
+    const payout = await P.weekPayout(db, a)
+    assert.deepEqual(payout.map((p) => [p.name, p.total]), [['Test PT Aina', 280], ['Test PT Chong', 120], ['Test PT Badrul', 170]])
+    // Sheet: CM shifts in the day rows (H–K), Sunway shifts below the summary with a "Sunway" prefix; R sums both.
+    const res = await P.writeWeekToSheet(db, a, ADMIN, new Date('2027-01-14T04:00:00Z'))
+    const grid = g.state.grid as (string | number)[][]
+    const label = res.summary.label_row - 1
+    assert.equal(grid[label][14], '14/1 - 20/1')
+    const sw = grid.slice(label + 4, label + 4 + 3).map((r) => r.slice(14, 18))
+    assert.deepEqual(sw, [
+      ['Sunway · Thu 14/1 · Evening', 'Test PT Aina', '6h · RM650.00', 110],
+      ['Sunway · Fri 15/1 · Morning', 'Test PT Chong', '6h · RM0.00', 60],
+      ['Sunway · Sat 16/1 · Morning', 'Test PT Aina', '7h · RM400.00', 90],
+    ])
+    const ainaRow = grid[label + 1]
+    assert.equal(ainaRow[14], 'Test PT Aina')
+    assert.match(String(ainaRow[17]), new RegExp(`^=SUM\\(J\\d+,R${label + 5},R${label + 7}\\)$`), String(ainaRow[17]))
+    assert.equal(res.summary.rows, 1 + 3 + 4)
+    // The CM day row has CM's line only.
+    const thu = grid.findIndex((row, i) => row[0] === '14' && i > grid.findIndex((x) => x[0] === 'JAN'))
+    assert.deepEqual([grid[thu][2], grid[thu][8], grid[thu][9]], ['Test PT Aina', 450, 80])
+    assert.notEqual(grid[thu + 1][2], 'Test PT Aina', 'Sunway evening not written into the CM evening row')
+  })
+
+  await step('two kiosks: roster suggestions and till sales are read per kiosk', async () => {
+    const W2 = '2027-01-14'
+    const cmS = await P.rosterSuggestions(db, W2, CMK, new Set())
+    const swS = await P.rosterSuggestions(db, W2, SWK, new Set())
+    assert.deepEqual(cmS.map((x) => [x.business_day, x.shift, x.staff_id]), [['2027-01-14', 'morning', A], ['2027-01-16', 'morning', B], ['2027-01-16', 'evening', B]])
+    assert.deepEqual(swS.map((x) => [x.business_day, x.shift, x.staff_id]), [['2027-01-14', 'evening', A], ['2027-01-16', 'morning', A], ['2027-01-16', 'evening', B]])
+    assert.equal((await P.loadTillHourly(db, W2, CMK)).reduce((s, h) => s + h.s, 0), 450 + 999)
+    assert.equal((await P.loadTillHourly(db, W2, SWK)).reduce((s, h) => s + h.s, 0), 650 + 300 + 200 + 1100)
+    // Before Sunway's till start: nothing read for Sunway.
+    assert.deepEqual(await P.loadTillHourly(db, SPAN, SWK), [])
+    assert.deepEqual(await P.rosterSuggestions(db, SPAN, SWK, new Set()), [])
   })
 
   // ── Import ────────────────────────────────────────────────────────────────

@@ -1,6 +1,6 @@
 import { type NextRequest } from 'next/server'
 import { z } from 'zod'
-import { requireCmAdmin } from '@/lib/cm/auth'
+import { requireCmAdminKiosk } from '@/lib/cm/auth'
 import { loadCmZones } from '@/lib/cm/catalog'
 import { isCmEligible } from '@/lib/cm/eligibility'
 import { fetchAll } from '@/lib/cm/fetch-all'
@@ -20,22 +20,18 @@ interface DraftLine {
  * the opening count against the XCMS quantity it replaced (the 'opening' adjustments), with a CSV.
  */
 export async function GET(request: NextRequest) {
-  const auth = await requireCmAdmin()
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db } = auth
+  const { db, kiosk } = auth
 
   try {
-    const [settings, allZones] = await Promise.all([
-      db.from('cm_settings').select('location_id, baseline_at').eq('id', 1).single(),
-      loadCmZones(db),
-    ])
+    const allZones = await loadCmZones(db, { kiosk: kiosk.id })
     const zones = allZones.filter((z) => isCmEligible(z.name, z.sku))
-    if (settings.error) return dbError(settings.error)
 
     const levels = await fetchAll<{ product_id: string; quantity: number }>((a, b) =>
       db.from('location_stock')
         .select('product_id, quantity')
-        .eq('location_id', settings.data.location_id)
+        .eq('location_id', kiosk.location_id)
         .order('product_id')
         .range(a, b))
     const total = new Map(levels.map((l) => [l.product_id, Number(l.quantity)]))
@@ -43,8 +39,9 @@ export async function GET(request: NextRequest) {
     // The draft lines PTs typed on the till (kept after the confirm as the record).
     const [draftRes, status] = await Promise.all([
       db.from('cm_opening_draft_lines')
-        .select('product_id, display, back, counted_by_staff, counted_by_user, counted_at, updated_at, confirmed_at, prev_display, prev_back, prev_total'),
-      loadOpeningStatus(db),
+        .select('product_id, display, back, counted_by_staff, counted_by_user, counted_at, updated_at, confirmed_at, prev_display, prev_back, prev_total')
+        .eq('kiosk_id', kiosk.id),
+      loadOpeningStatus(db, kiosk.id),
     ])
     if (draftRes.error) return dbError(draftRes.error)
     const draft = (draftRes.data ?? []) as DraftLine[]
@@ -60,7 +57,7 @@ export async function GET(request: NextRequest) {
     for (const r of (userRes.data ?? []) as { id: string; full_name: string | null }[]) who.set(r.id, r.full_name || 'Admin')
     const counter = (d: DraftLine | undefined) => (d ? who.get(d.counted_by_staff ?? '') ?? who.get(d.counted_by_user ?? '') ?? null : null)
 
-    const live = settings.data.baseline_at != null
+    const live = kiosk.baseline_at != null
     const rows = zones.map((z) => {
       const d = byId.get(z.product_id)
       return {
@@ -104,21 +101,22 @@ export async function GET(request: NextRequest) {
     if (wantsCsv(params)) {
       if (live) {
         const confirmedRows = rows.filter((r) => r.prev_total != null)
-        return csvDownload('cm-opening-vs-previous',
+        return csvDownload(`${kiosk.code}-opening-vs-previous`,
           ['sku', 'name', 'group', 'previous_xcms_display', 'previous_xcms_back', 'previous_xcms_total',
             'opening_display', 'opening_back', 'opening_total', 'difference', 'counted_by', 'counted_at', 'confirmed_by', 'confirmed_at'],
           confirmedRows.map((r) => [r.sku, r.name, r.group, r.prev_display, r.prev_back, r.prev_total,
             r.pt_display, r.pt_back, (r.pt_display ?? 0) + (r.pt_back ?? 0), r.difference, r.counted_by, r.counted_at,
             status.by_name, status.baseline_at]))
       }
-      return csvDownload('cm-opening-count',
+      return csvDownload(`${kiosk.code}-opening-count`,
         ['sku', 'name', 'category', 'on_list', 'xcms_qty', 'display', 'back', 'pt_display', 'pt_back', 'counted_by', 'counted_at'],
         rows.map((r) => [r.sku, r.name, r.category, r.on_list, r.xcms_qty, r.display, r.back, r.pt_display, r.pt_back, r.counted_by, r.counted_at]))
     }
     return json({
       live,
-      baseline_at: settings.data.baseline_at,
-      confirmed: live ? { at: settings.data.baseline_at, by_name: status.by_name } : null,
+      kiosk: { code: kiosk.code, name: kiosk.name },
+      baseline_at: kiosk.baseline_at,
+      confirmed: live ? { at: kiosk.baseline_at, by_name: status.by_name } : null,
       draft: draftSummary,
       rows,
     })
@@ -127,41 +125,93 @@ export async function GET(request: NextRequest) {
   }
 }
 
-const OpeningSchema = z.object({
-  rows: z.array(z.object({
-    product_id: z.uuid(),
-    display: z.number().int().min(0).max(999_999),
-    back: z.number().int().min(0).max(999_999),
-  })).min(1, 'Count every SKU on the list'),
-})
+const OpeningSchema = z.union([
+  // Count per SKU (Display and Back each), every SKU on the list.
+  z.object({
+    rows: z.array(z.object({
+      product_id: z.uuid(),
+      display: z.number().int().min(0).max(999_999),
+      back: z.number().int().min(0).max(999_999),
+    })).min(1, 'Count every SKU on the list'),
+  }),
+  // Pasted list (SKU + qty, like Add stock) into Display or Back. Every other on-list SKU is
+  // set to 0. preview: true returns what the confirm would set and changes nothing.
+  z.object({
+    paste: z.array(z.object({
+      product_id: z.uuid(),
+      quantity: z.number().int().min(0).max(999_999),
+    })).min(1, 'Paste at least one SKU'),
+    zone: z.enum(['display', 'back']),
+    preview: z.boolean().optional(),
+  }),
+])
 
-/** Confirms the go-live opening count. The SQL refuses it once baseline_at is set. */
+/**
+ * Confirms the go-live opening count (admins; the PT does the same on the till). The SQL
+ * refuses it once baseline_at is set. With a pasted list, preview first, then confirm.
+ */
 export async function POST(request: NextRequest) {
-  const auth = await requireCmAdmin()
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db, user } = auth
+  const { db, user, kiosk } = auth
 
   const body = await readBody(request, OpeningSchema)
   if ('error' in body) return body.error
-  const rows = body.data.rows
-
-  if (new Set(rows.map((r) => r.product_id)).size !== rows.length) {
-    return apiError('Each SKU can appear only once in the count', 400)
-  }
 
   try {
     // Already confirmed: say so before the coverage check, so the message is the real reason.
-    const settings = await db.from('cm_settings').select('baseline_at').eq('id', 1).single()
-    if (settings.error) return dbError(settings.error)
-    if (settings.data.baseline_at) return apiError('The go-live opening count is already confirmed.', 409)
+    if (kiosk.baseline_at) return apiError(`The ${kiosk.name} go-live opening count is already confirmed.`, 409)
 
-    const onList = (await loadCmZones(db)).filter((z) => z.active).map((z) => z.product_id)
-    const counted = new Set(rows.map((r) => r.product_id))
-    const missing = onList.filter((id) => !counted.has(id)).length
-    if (missing > 0) return apiError(`${missing} SKU${missing === 1 ? '' : 's'} on the list ${missing === 1 ? 'has' : 'have'} no count yet`, 400)
+    const listed = (await loadCmZones(db, { kiosk: kiosk.id })).filter((z) => z.active)
+    const onList = listed.map((z) => z.product_id)
 
-    const { data, error } = await db.rpc('cm_confirm_opening', { p_actor: user.id, p_rows: rows })
-    if (error) return dbError(error)
+    let rows: { product_id: string; display: number; back: number }[]
+    if ('paste' in body.data) {
+      const { paste, zone, preview } = body.data
+      const listedIds = new Set(onList)
+      const qty = new Map<string, number>()
+      const notListed: string[] = []
+      for (const p of paste) {
+        if (!listedIds.has(p.product_id)) { notListed.push(p.product_id); continue }
+        qty.set(p.product_id, (qty.get(p.product_id) ?? 0) + p.quantity)
+      }
+      if (notListed.length > 0) {
+        const { data: prods } = await db.from('products').select('id, sku').in('id', [...new Set(notListed)])
+        const skus = (prods ?? []).map((p) => p.sku as string).sort()
+        return apiError(`Not on the ${kiosk.name} list: ${skus.join(', ') || notListed.length + ' SKU(s)'}. Put them on the list first or take them out of the paste.`, 400)
+      }
+      rows = onList.map((id) => {
+        const q = qty.get(id) ?? 0
+        return { product_id: id, display: zone === 'display' ? q : 0, back: zone === 'back' ? q : 0 }
+      })
+      if (preview) {
+        const bySku = new Map(listed.map((z) => [z.product_id, z]))
+        const lines = rows
+          .filter((r) => r.display + r.back > 0)
+          .map((r) => ({ product_id: r.product_id, sku: bySku.get(r.product_id)?.sku ?? '', name: bySku.get(r.product_id)?.name ?? '', display: r.display, back: r.back }))
+          .sort((a, b) => a.sku.localeCompare(b.sku))
+        return json({
+          preview: true,
+          zone,
+          skus_with_stock: lines.length,
+          skus_at_zero: rows.length - lines.length,
+          skus_on_list: rows.length,
+          pairs: lines.reduce((n, l) => n + l.display + l.back, 0),
+          lines,
+        })
+      }
+    } else {
+      rows = body.data.rows
+      if (new Set(rows.map((r) => r.product_id)).size !== rows.length) {
+        return apiError('Each SKU can appear only once in the count', 400)
+      }
+      const counted = new Set(rows.map((r) => r.product_id))
+      const missing = onList.filter((id) => !counted.has(id)).length
+      if (missing > 0) return apiError(`${missing} SKU${missing === 1 ? '' : 's'} on the list ${missing === 1 ? 'has' : 'have'} no count yet`, 400)
+    }
+
+    const { data, error } = await db.rpc('cm_confirm_opening', { p_kiosk: kiosk.id, p_actor: user.id, p_rows: rows })
+    if (error) return dbError(error, kiosk.name)
     return json(data ?? { ok: true })
   } catch (e) {
     return dbError({ message: e instanceof Error ? e.message : String(e) })

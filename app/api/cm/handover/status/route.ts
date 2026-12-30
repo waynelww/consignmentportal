@@ -1,5 +1,6 @@
 import { type NextRequest } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
+import { kioskFor } from '@/lib/cm/kiosk-db'
 import { cmSession } from '@/lib/cm/session'
 import { loadHandoverById } from '@/lib/cm/handover-db'
 import { outgoingStatusFor } from '@/lib/cm/handover-responses'
@@ -12,7 +13,9 @@ export async function GET(req: NextRequest) {
   const id = req.nextUrl.searchParams.get('id') ?? ''
   if (!/^[0-9a-f-]{36}$/i.test(id)) return Response.json({ error: 'Handover not found.' }, { status: 404 })
   const db = await createServiceClient()
-  const h = await loadHandoverById(db, id)
+  const kiosk = await kioskFor(req, db)
+  if (kiosk instanceof Response) return kiosk
+  const h = await loadHandoverById(db, kiosk.id, id)
   if (!h) return Response.json({ error: 'Handover not found.' }, { status: 404 })
   const me = await cmSession(req, db, h.outgoing_staff_id)
   if (!me) return Response.json({ error: 'Sign in with your PIN first.' }, { status: 401 })

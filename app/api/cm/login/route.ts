@@ -1,7 +1,8 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
-import { CM_COOKIE, CM_PIN_PATTERN, checkCmPin, cmCookieOptions, cmCookieWithPt, cmDevicePts, pinHashOf } from '@/lib/cm/session'
+import { kioskFor } from '@/lib/cm/kiosk-db'
+import { cmCookieFor, CM_PIN_PATTERN, checkCmPin, cmCookieOptions, cmCookieWithPt, cmDevicePts, pinHashOf } from '@/lib/cm/session'
 
 export const dynamic = 'force-dynamic'
 
@@ -15,8 +16,10 @@ export async function POST(req: NextRequest) {
   const { staff_id, pin } = parsed.data
 
   const db = await createServiceClient()
+  const kiosk = await kioskFor(req, db)
+  if (kiosk instanceof Response) return kiosk
   const { data: staff } = await db.from('cm_staff').select('id, name, active, is_test').eq('id', staff_id).maybeSingle()
-  if (!staff || !staff.active) return Response.json({ error: 'Not a Central Market PT.' }, { status: 404 })
+  if (!staff || !staff.active) return Response.json({ error: 'Not a kiosk PT.' }, { status: 404 })
 
   const result = await checkCmPin(db, req, staff_id, pin)
   if (result === 'locked') return Response.json({ error: 'Too many wrong PINs. Wait 5 minutes and try again.' }, { status: 429 })
@@ -32,6 +35,6 @@ export async function POST(req: NextRequest) {
 
   const hash = await pinHashOf(db, staff_id)
   const res = NextResponse.json({ ok: true, staff: { id: staff.id, name: staff.name } })
-  res.cookies.set(CM_COOKIE, cmCookieWithPt(req, staff_id, hash!), cmCookieOptions())
+  res.cookies.set(cmCookieFor(req), cmCookieWithPt(req, staff_id, hash!), cmCookieOptions())
   return res
 }

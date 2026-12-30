@@ -1,5 +1,6 @@
 import { type NextRequest } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
+import { kioskFor } from '@/lib/cm/kiosk-db'
 import { cmDevicePts } from '@/lib/cm/session'
 
 export const dynamic = 'force-dynamic'
@@ -9,6 +10,8 @@ export const dynamic = 'force-dynamic'
 // Test events (events.is_test) are left out.
 export async function GET(req: NextRequest) {
   const db = await createServiceClient()
+  const kiosk = await kioskFor(req, db)
+  if (kiosk instanceof Response) return kiosk
   const pts = await cmDevicePts(req, db)
   if (pts.length === 0) return Response.json({ error: 'Sign in with your PIN.' }, { status: 401 })
 

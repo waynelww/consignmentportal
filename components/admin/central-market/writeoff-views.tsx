@@ -8,7 +8,7 @@ import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { X } from 'lucide-react'
 import {
-  BTN_DARK, BTN_LINE, Badge, Card, CsvLink, Empty, ErrorBanner, INPUT, TABLE_WRAP, TD, TH, cmFetch, fmtDay, fmtTime, qs, useCmData,
+  BTN_DARK, BTN_LINE, Badge, Card, CsvLink, Empty, ErrorBanner, INPUT, TABLE_WRAP, TD, TH, cmFetch, fmtDay, fmtTime, qs, useCmData, KLink,
 } from './ui'
 import { ResponsiveTable } from '@/components/shared/mobile'
 
@@ -137,7 +137,7 @@ export function WriteoffTable({ data, onChanged, showShift = true }: { data: Wri
                   <td className={TD}><PhotoThumb url={r.photo_url} /></td>
                   <td className={TD}>{fmtTime(r.created_at)}{r.offline && <span className="block text-[11px] text-gray-400">sent offline</span>}</td>
                   <td className={TD}>{r.staff}{r.flagged && !r.voided_at && <span className="ml-1"><Badge tone="warn">Flagged</Badge></span>}</td>
-                  {showShift && <td className={TD}><a className="underline text-xs" href={`/admin/central-market/shifts/${r.shift_id}`}>{fmtDay(r.business_day)}</a></td>}
+                  {showShift && <td className={TD}><KLink className="underline text-xs" href={`/admin/central-market/shifts/${r.shift_id}`}>{fmtDay(r.business_day)}</KLink></td>}
                   <td className={TD}><span className="font-mono">{r.sku}</span><span className="block text-[11px] text-gray-400 max-w-[220px] truncate">{r.name}</span></td>
                   <td className={TD}>{r.qty}{r.qty_taken < r.qty && <span className="block text-[11px] text-amber-700">{r.qty - r.qty_taken} not in stock on sync</span>}</td>
                   <td className={TD}>{r.zone === 'display' ? 'Display' : 'Back'}</td>
@@ -177,7 +177,7 @@ export function ExchangeTable({ data, onChanged, showShift = true }: { data: Exc
                   <td className={TD}><PhotoThumb url={r.photo_url} /></td>
                   <td className={TD}>{fmtTime(r.created_at)}{r.offline && <span className="block text-[11px] text-gray-400">sent offline</span>}</td>
                   <td className={TD}>{r.staff}{r.flagged && !r.voided_at && <span className="ml-1"><Badge tone="warn">Flagged</Badge></span>}</td>
-                  {showShift && <td className={TD}><a className="underline text-xs" href={`/admin/central-market/shifts/${r.shift_id}`}>{fmtDay(r.business_day)}</a></td>}
+                  {showShift && <td className={TD}><KLink className="underline text-xs" href={`/admin/central-market/shifts/${r.shift_id}`}>{fmtDay(r.business_day)}</KLink></td>}
                   <td className={TD}>{r.customer_name}{r.customer_phone && <span className="block text-xs text-gray-500">{r.customer_phone}</span>}</td>
                   <td className={`${TD} whitespace-normal min-w-[140px] font-mono text-xs`}>{list(r.returned)}</td>
                   <td className={`${TD} whitespace-normal min-w-[160px] font-mono text-xs`}>

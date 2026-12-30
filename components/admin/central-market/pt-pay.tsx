@@ -1,6 +1,8 @@
 'use client'
 
-// Central Market → PT pay (admin only: super_admin / ops_manager; every API call checks).
+// Kiosks → PT pay (admin only: super_admin / ops_manager; every API call checks).
+// The roster is per kiosk (the URL's kiosk). The pay week, payout list and history cover every
+// kiosk at once (one payout per PT per week; each shift line is labelled with its kiosk).
 // Roster, week (calculate / approve / reopen / CSV / write to sheet), payout list,
 // history, PT details (bank masked to the last 4) and the one-time import from the sheet.
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
@@ -8,7 +10,7 @@ import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
-import { Badge, BTN_DARK, BTN_LINE, Card, CmNav, CsvLink, Empty, ErrorBanner, INPUT, TABLE_WRAP, TD, TH, cmFetch, fmtTime, rm, useCmData } from './ui'
+import { Badge, BTN_DARK, BTN_LINE, Card, CmNav, CsvLink, Empty, ErrorBanner, INPUT, TABLE_WRAP, TD, TH, cmFetch, fmtTime, rm, useCmData, KLink, kioskApi, useAdminKiosk } from './ui'
 import { addDays, isDay, lastFinishedWeek, mytDay, weekLabel, weekStartOf } from '@/lib/cm/pt-pay'
 import { SHIFT_LABEL, type PtShift } from '@/lib/cm/pt-pay-config'
 
@@ -32,15 +34,17 @@ function PtShell({ children }: { children: ReactNode }) {
   const path = usePathname()
   const sp = useSearchParams()
   const w = sp.get('w')
+  const kiosk = useAdminKiosk()
   return (
     <div className="space-y-5">
       <CmNav />
       <nav className="flex gap-2 flex-wrap" aria-label="PT pay">
         {SUB.map((t) => {
-          const active = t.href === SUB[0].href ? path === t.href : path.startsWith(t.href)
+          const href = kiosk.href(t.href)
+          const active = t.href === SUB[0].href ? path === href : path.startsWith(href)
           const keepWeek = w && t.href !== '/admin/central-market/pt-pay/history' && t.href !== '/admin/central-market/pt-pay/staff'
           return (
-            <Link key={t.href} href={keepWeek ? `${t.href}?w=${w}` : t.href} data-testid={`ptpay-tab-${t.label.toLowerCase().replace(/\s+/g, '-')}`}
+            <Link key={t.href} href={keepWeek ? `${href}?w=${w}` : href} data-testid={`ptpay-tab-${t.label.toLowerCase().replace(/\s+/g, '-')}`}
               className={cn('px-3 py-1.5 rounded-full text-xs font-medium border inline-flex items-center', TAP,
                 active ? 'border-[#0A0A0A] text-[#0A0A0A] bg-white' : 'border-gray-200 text-gray-500 hover:bg-gray-50')}>
               {t.label}
@@ -80,7 +84,7 @@ function WeekPicker({ week, onChange }: { week: string; onChange: (w: string) =>
 type RosterData = {
   week_start: string
   week_status: 'draft' | 'approved' | null
-  days: { business_day: string; kind: 'weekday' | 'weekend'; source: 'shopify' | 'till'; slots: { shift: PtShift; time: string; staff_id: string | null; note: string; suggestion: null | { staff_id: string; name: string; minutes: number; others: string[] } }[] }[]
+  days: { business_day: string; kind: 'weekday' | 'weekend'; source: 'shopify' | 'till' | 'none'; slots: { shift: PtShift; time: string; staff_id: string | null; note: string; suggestion: null | { staff_id: string; name: string; minutes: number; others: string[] } }[] }[]
   staff: { id: string; name: string; active: boolean }[]
 }
 
@@ -88,6 +92,7 @@ export function RosterPage() {
   return <PtShell><RosterInner /></PtShell>
 }
 function RosterInner() {
+  const kiosk = useAdminKiosk()
   const [week, setWeek] = useWeek('current')
   const { data, error, loading, reload } = useCmData<RosterData>(`/api/admin/cm/pt-pay/roster?week=${week}`)
   const [busy, setBusy] = useState<string | null>(null)
@@ -109,7 +114,7 @@ function RosterInner() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <h1 className="text-lg font-semibold text-gray-900">PT roster</h1>
+        <h1 className="text-lg font-semibold text-gray-900" data-testid="ptpay-roster-title">PT roster · {kiosk.name}</h1>
         <WeekPicker week={week} onChange={setWeek} />
       </div>
       <ErrorBanner message={error} />
@@ -124,7 +129,10 @@ function RosterInner() {
             <section key={d.business_day} className="bg-white rounded-xl shadow-sm border border-gray-100 p-4 space-y-3" data-testid={`ptpay-roster-day-${d.business_day}`}>
               <div className="flex items-baseline justify-between">
                 <h2 className="text-sm font-semibold text-gray-900">{dayTitle(d.business_day)}</h2>
-                {d.kind === 'weekend' && <Badge tone="neutral">Weekend</Badge>}
+                <span className="flex gap-1">
+                  {d.source === 'none' && <Badge tone="neutral">Not open</Badge>}
+                  {d.kind === 'weekend' && <Badge tone="neutral">Weekend</Badge>}
+                </span>
               </div>
               {d.slots.map((s) => (
                 <RosterCell key={s.shift} day={d.business_day} slot={s} staff={data.staff} busy={busy === `${d.business_day}|${s.shift}`} onSave={save} />
@@ -133,6 +141,7 @@ function RosterInner() {
           ))}
         </div>
       )}
+      <p className="text-xs text-gray-500">Each kiosk has its own roster. The pay week adds up every kiosk: one payout per PT.</p>
       <p className="text-xs text-gray-500">From the till switch, &quot;Suggested from till&quot; shows who was signed in on the XCMS till during the shift. It is only a suggestion: press Use to put that PT on the roster.</p>
       <p className="text-xs text-gray-500">Weekdays: morning 10am–4pm, evening 4pm–10pm. Weekends: morning 10am–5pm, evening 3pm–10pm (3–5pm sales split 50/50). Same PT on both shifts = full day (12 hours).</p>
     </div>
@@ -176,7 +185,7 @@ function RosterCell({ day, slot, staff, busy, onSave }: {
 }
 
 // ── Week ────────────────────────────────────────────────────────────────────
-type Line = { business_day: string; shift: PtShift; staff_id: string; staff_name: string; hours: number | null; sales: number; base_pay: number | null; commission: number; commission_tier: number; pay: number | null; full_day: boolean; note: string }
+type Line = { business_day: string; shift: PtShift; staff_id: string; staff_name: string; hours: number | null; sales: number; base_pay: number | null; commission: number; commission_tier: number; pay: number | null; full_day: boolean; note: string; kiosk_id?: string; kiosk?: string }
 type WeekData = {
   week_start: string; week_end: string; label: string
   sales_sources: string
@@ -186,8 +195,9 @@ type WeekData = {
     sheet_summary: { label_row: number; rows: number; label: string } | null
   }
   lines: Line[]
-  days: { business_day: string; kind: string; overlap_sales: number; outside_sales: number; slots: { shift: PtShift; start: number; end: number; sales: number; staff_id: string | null; staff_name: string | null; tier: number }[] }[]
-  flags: { kind: string; text: string; business_day?: string; shift?: PtShift; sales?: number; staff_name?: string }[]
+  days: { business_day: string; kind: string; overlap_sales: number; outside_sales: number; kiosk_id?: string; kiosk?: string; slots: { shift: PtShift; start: number; end: number; sales: number; staff_id: string | null; staff_name: string | null; tier: number }[] }[]
+  flags: { kind: string; text: string; business_day?: string; shift?: PtShift; sales?: number; staff_name?: string; kiosk?: string }[]
+  kiosks: string[]
   per_pt: { staff_id: string; staff_name: string; shifts: number; hours: number; sales: number; commission: number; pay: number }[]
   total_pay: number; total_sales: number; total_commission: number; unassigned_sales: number
   events: { id: string; kind: string; actor: string; reason: string | null; at: string; total_pay: number | null }[]
@@ -200,6 +210,7 @@ export function WeekPage() {
   return <PtShell><WeekInner /></PtShell>
 }
 function WeekInner() {
+  const kiosk = useAdminKiosk()
   const [week, setWeek] = useWeek('last')
   const { data, error, loading, reload } = useCmData<WeekData>(`/api/admin/cm/pt-pay/weeks/${week}`)
   const [busy, setBusy] = useState<string | null>(null)
@@ -214,7 +225,7 @@ function WeekInner() {
     setBusy(action)
     if (action === 'sheet') setSheetMsg(null)
     try {
-      const res = await fetch(`/api/admin/cm/pt-pay/weeks/${week}`, { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ...extra }) })
+      const res = await fetch(kioskApi(`/api/admin/cm/pt-pay/weeks/${week}`, kiosk.code), { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ...extra }) })
       const body = (await res.json().catch(() => ({}))) as { error?: string; client_email?: string | null; no_access?: boolean; written_at?: string; warnings?: string[]; summary?: { label_row: number } }
       if (!res.ok) {
         if (action === 'sheet') setSheetMsg({ ok: false, text: body.error ?? `Request failed (${res.status})`, email: body.no_access ? body.client_email : null })
@@ -235,13 +246,15 @@ function WeekInner() {
     }
   }
 
-  const lineBy = useMemo(() => new Map((data?.lines ?? []).map((l) => [`${l.business_day}|${l.shift}`, l])), [data?.lines])
+  // A line belongs to a day view of the same kiosk (old weeks have no kiosk: Central Market).
+  const lineBy = useMemo(() => new Map((data?.lines ?? []).map((l) => [`${l.kiosk_id ?? ''}|${l.business_day}|${l.shift}`, l])), [data?.lines])
+  const multi = (data?.kiosks.length ?? 0) > 1
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <h1 className="text-lg font-semibold text-gray-900 flex items-center gap-2">
-          PT pay week
+        <h1 className="text-lg font-semibold text-gray-900 flex items-center gap-2 flex-wrap">
+          PT pay week{multi && <span className="text-sm font-normal text-gray-500" data-testid="ptpay-kiosks">· {data!.kiosks.join(' + ')}</span>}
           {w && <span data-testid="ptpay-status"><Badge tone={w.status === 'approved' ? 'ok' : 'warn'}>{w.status === 'approved' ? 'Approved' : 'Draft'}</Badge></span>}
         </h1>
         <WeekPicker week={week} onChange={setWeek} />
@@ -261,11 +274,11 @@ function WeekInner() {
             {w?.status === 'approved' && !reopening && (
               <button type="button" className={B_LINE} disabled={!!busy} onClick={() => setReopening(true)} data-testid="ptpay-reopen">Reopen</button>
             )}
-            {w && <a href={`/api/admin/cm/pt-pay/weeks/${week}?format=csv`} className={cn(B_LINE, 'inline-flex items-center')} data-testid="ptpay-csv">Export CSV</a>}
+            {w && <a href={kiosk.api(`/api/admin/cm/pt-pay/weeks/${week}?format=csv`)} className={cn(B_LINE, 'inline-flex items-center')} data-testid="ptpay-csv">Export CSV</a>}
             {w?.status === 'approved' && (
               <button type="button" className={B_LINE} disabled={!!busy} onClick={() => act('sheet')} data-testid="ptpay-sheet">{busy === 'sheet' ? 'Writing…' : 'Write to sheet'}</button>
             )}
-            {w && <Link href={`/admin/central-market/pt-pay/payout?w=${week}`} className={cn(B_LINE, 'inline-flex items-center')} data-testid="ptpay-open-payout">Payout list</Link>}
+            {w && <KLink href={`/admin/central-market/pt-pay/payout?w=${week}`} className={cn(B_LINE, 'inline-flex items-center')} data-testid="ptpay-open-payout">Payout list</KLink>}
           </div>
 
           {confirmApprove && w && (
@@ -308,7 +321,7 @@ function WeekInner() {
                   <ul className="text-sm text-amber-900 list-disc pl-5 space-y-0.5">
                     {data.flags.map((f, i) => (
                       <li key={i} data-testid={`ptpay-flag-${f.kind}`}>
-                        {f.text}
+                        {f.kiosk && multi && <b>{f.kiosk}: </b>}{f.text}
                         {f.business_day && <> · {dayTitle(f.business_day)}</>}{f.shift && <> {SHIFT_LABEL[f.shift].toLowerCase()}</>}
                         {f.staff_name && <> · {f.staff_name}</>}{f.sales != null && <> · {rm(f.sales)}</>}
                       </li>
@@ -328,18 +341,21 @@ function WeekInner() {
                 <div className={TABLE_WRAP}>
                   <table className="min-w-full" data-testid="ptpay-lines">
                     <thead className="bg-gray-50"><tr>
-                      <th className={TH}>Day</th><th className={TH}>Shift</th><th className={TH}>PT</th><th className={cn(TH, 'text-right')}>Hours</th>
+                      <th className={TH}>Day</th>{multi && <th className={TH}>Kiosk</th>}<th className={TH}>Shift</th><th className={TH}>PT</th><th className={cn(TH, 'text-right')}>Hours</th>
                       <th className={cn(TH, 'text-right')}>Sales</th><th className={cn(TH, 'text-right')}>Tier</th><th className={cn(TH, 'text-right')}>Pay</th><th className={TH}>Notes</th>
                     </tr></thead>
                     <tbody>
-                      {data.days.flatMap((d) => d.slots.map((s, i) => {
-                        const l = lineBy.get(`${d.business_day}|${s.shift}`)
+                      {data.days.flatMap((d, di) => d.slots.map((s, i) => {
+                        const l = lineBy.get(`${d.kiosk_id ?? ''}|${d.business_day}|${s.shift}`)
+                        const firstOfDay = i === 0 && (di === 0 || data.days[di - 1].business_day !== d.business_day)
                         const notes = [l?.full_day && s.shift === 'morning' ? 'Full day (pay on this line)' : '', l?.full_day && s.shift === 'evening' ? 'Full day: pay on morning line' : '', l?.note ?? '',
                           !l && s.sales > 0 ? 'Sales with no PT rostered' : '', l && l.sales === 0 ? 'RM0 sales' : '',
                           d.kind === 'weekend' && s.shift === 'morning' ? `incl. ½ of 3–5pm (${rm(d.overlap_sales / 2)})` : ''].filter(Boolean).join(' · ')
                         return (
-                          <tr key={`${d.business_day}-${s.shift}`} className={cn('border-t border-gray-100', !l && s.sales > 0 && 'bg-amber-50/60')} data-testid={`ptpay-line-${d.business_day}-${s.shift}`}>
-                            <td className={TD}>{i === 0 ? dayTitle(d.business_day) : ''}</td>
+                          <tr key={`${d.kiosk_id ?? ''}-${d.business_day}-${s.shift}`} className={cn('border-t border-gray-100', !l && s.sales > 0 && 'bg-amber-50/60')}
+                            data-testid={`ptpay-line-${multi && d.kiosk ? `${d.kiosk.toLowerCase()}-` : ''}${d.business_day}-${s.shift}`}>
+                            <td className={TD}>{firstOfDay ? dayTitle(d.business_day) : ''}</td>
+                            {multi && <td className={cn(TD, 'text-xs font-medium')}>{d.kiosk ?? 'CM'}</td>}
                             <td className={TD}>{SHIFT_LABEL[s.shift]} <span className="text-xs text-gray-400">{hourLabel(s.start)}–{hourLabel(s.end)}</span></td>
                             <td className={TD}>{l?.staff_name ?? <span className="text-gray-400">—</span>}</td>
                             <td className={cn(TD, 'text-right tabular-nums')}>{l?.hours ?? ''}</td>
@@ -482,7 +498,7 @@ function HistoryInner() {
                     <td className={cn(TD, 'text-right')}>{r.pts}</td>
                     <td className={TD}>{r.approved_at ? `${r.approved_by ?? '—'} · ${fmtTime(r.approved_at)}` : '—'}</td>
                     <td className={TD}>{r.sheet_written_at ? fmtTime(r.sheet_written_at) : '—'}</td>
-                    <td className={TD}><Link href={`/admin/central-market/pt-pay/week?w=${r.week_start}`} className={cn(B_LINE, 'inline-flex items-center')} data-testid={`ptpay-history-open-${r.week_start}`}>Open</Link></td>
+                    <td className={TD}><KLink href={`/admin/central-market/pt-pay/week?w=${r.week_start}`} className={cn(B_LINE, 'inline-flex items-center')} data-testid={`ptpay-history-open-${r.week_start}`}>Open</KLink></td>
                   </tr>
                 ))}
               </tbody>
@@ -511,7 +527,7 @@ function StaffInner() {
         <h1 className="text-lg font-semibold text-gray-900">PTs and bank details</h1>
         <div className="flex gap-2 flex-wrap">
           <button type="button" className={B_DARK} onClick={() => { setAdding(true); setEditing(null) }} data-testid="ptpay-staff-add">Add PT</button>
-          <Link href="/admin/central-market/pt-pay/import" className={cn(B_LINE, 'inline-flex items-center')} data-testid="ptpay-staff-import">Import PTs from sheet</Link>
+          <KLink href="/admin/central-market/pt-pay/import" className={cn(B_LINE, 'inline-flex items-center')} data-testid="ptpay-staff-import">Import PTs from sheet</KLink>
         </div>
       </div>
       <ErrorBanner message={error} />
@@ -639,7 +655,7 @@ function ImportInner() {
       <p className="text-sm text-gray-600">Reads names, phones and bank details from the &quot;CM PT&quot; tab (read-only; IC numbers are never read). Nothing is saved until you confirm. A PT already in XCMS only gets empty fields filled in.</p>
       <div className="flex gap-2 flex-wrap">
         <button type="button" className={B_DARK} disabled={!!busy} onClick={preview} data-testid="ptpay-import-preview">{busy === 'preview' ? 'Reading the sheet…' : rows ? 'Read again' : 'Read the sheet'}</button>
-        <Link href="/admin/central-market/pt-pay/staff" className={cn(B_LINE, 'inline-flex items-center')} data-testid="ptpay-import-back">Back to PTs</Link>
+        <KLink href="/admin/central-market/pt-pay/staff" className={cn(B_LINE, 'inline-flex items-center')} data-testid="ptpay-import-back">Back to PTs</KLink>
       </div>
       <ErrorBanner message={err} />
       {done && <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-sm px-4 py-3" data-testid="ptpay-import-done">{done}</div>}

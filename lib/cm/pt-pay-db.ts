@@ -3,11 +3,15 @@
 // Bank account numbers are never logged.
 
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { CM_TILL_START, type PtShift } from './pt-pay-config'
+import { CM_TILL_START, kioskSourceFor, type PtShift } from './pt-pay-config'
+
+const CM_TILL_START_TEXT = CM_TILL_START
 import {
-  addDays, computeWeek, isThursday, payoutList, weekDays, weekLabel,
-  type HourlySale, type PayLine, type PtStaff, type RosterSlot, type WeekResult,
+  addDays, combineKioskWeeks, computeWeek, isThursday, payoutList, weekDays, weekLabel,
+  type HourlySale, type KioskFlag, type PayLine, type PtStaff, type RosterSlot, type WeekResult,
 } from './pt-pay'
+import { loadKiosks, type KioskRow } from './kiosk-db'
+import { kioskShort } from './kiosks'
 import { fetchShopifySales, PtSalesError } from './pt-pay-shopify'
 import {
   mergeSources, salesSourceText, suggestRoster, tillToHourly,
@@ -38,9 +42,12 @@ export type PayWeekRow = {
   created_at: string
   updated_at: string
 }
-export type WeekTotals = Pick<WeekResult, 'days' | 'flags' | 'per_pt' | 'total_pay' | 'total_sales' | 'total_commission' | 'unassigned_sales'> & {
-  /** Which source each day's sales came from (Shopify POS before CM_TILL_START, XCMS till from it). */
+export type WeekTotals = Pick<WeekResult, 'days' | 'per_pt' | 'total_pay' | 'total_sales' | 'total_commission' | 'unassigned_sales'> & {
+  flags: KioskFlag[]
+  /** Central Market's source per day (Shopify POS before CM_TILL_START, XCMS till from it). */
   day_sources?: DaySource[]
+  /** Every kiosk's source per day (weeks calculated since kiosks). */
+  kiosk_sources?: { kiosk: string; day_sources: DaySource[] }[]
   payout?: { staff_id: string; name: string; bank_name: string; bank_account_no: string; total: number }[]
 }
 
@@ -53,9 +60,10 @@ export async function loadStaff(db: SupabaseClient): Promise<(PtStaff & { phone:
   return (data ?? []).map((s) => ({ ...s, is_test: Boolean(s.is_test) })) as (PtStaff & { phone: string | null; is_test: boolean })[]
 }
 
-export async function loadRoster(db: SupabaseClient, weekStart: string): Promise<(RosterSlot & { note: string })[]> {
+/** A kiosk's roster for the week (each kiosk has its own). */
+export async function loadRoster(db: SupabaseClient, weekStart: string, kioskId: string): Promise<(RosterSlot & { note: string })[]> {
   const { data, error } = await db.from('cm_pt_roster').select('business_day, shift, staff_id, note')
-    .gte('business_day', weekStart).lte('business_day', addDays(weekStart, 6))
+    .eq('kiosk_id', kioskId).gte('business_day', weekStart).lte('business_day', addDays(weekStart, 6))
   if (error) throw error
   return (data ?? []) as (RosterSlot & { note: string })[]
 }
@@ -68,14 +76,19 @@ export async function loadWeek(db: SupabaseClient, weekStart: string): Promise<P
 
 export async function loadLines(db: SupabaseClient, weekId: string): Promise<PayLine[]> {
   const { data, error } = await db.from('cm_pay_lines')
-    .select('business_day, shift, staff_id, staff_name, hours, sales, base_pay, commission, commission_tier, pay, full_day, note')
+    .select('business_day, shift, staff_id, staff_name, hours, sales, base_pay, commission, commission_tier, pay, full_day, note, kiosk_id, cm_kiosks(code, sort)')
     .eq('pay_week_id', weekId).order('business_day').order('shift', { ascending: false })
   if (error) throw error
   const n = (v: unknown) => (v === null || v === undefined ? null : Number(v))
-  return (data ?? []).map((l) => ({
-    ...l, hours: n(l.hours), sales: Number(l.sales), base_pay: n(l.base_pay), commission: Number(l.commission),
-    commission_tier: Number(l.commission_tier) as 0 | 20 | 50 | 100, pay: n(l.pay),
-  })) as PayLine[]
+  return (data ?? []).map((row) => {
+    const { cm_kiosks: k, ...l } = row as typeof row & { cm_kiosks: { code: string; sort: number } | null }
+    return {
+      ...l, hours: n(l.hours), sales: Number(l.sales), base_pay: n(l.base_pay), commission: Number(l.commission),
+      commission_tier: Number(l.commission_tier) as 0 | 20 | 50 | 100, pay: n(l.pay),
+      kiosk: kioskShort(k?.code ?? 'cm'), sort: k?.sort ?? 0,
+    }
+  }).sort((a, b) => a.business_day.localeCompare(b.business_day) || a.sort - b.sort || (a.shift === b.shift ? 0 : a.shift === 'morning' ? -1 : 1))
+    .map(({ sort: _sort, ...l }) => l) as PayLine[]
 }
 
 export async function loadEvents(db: SupabaseClient, weekId: string) {
@@ -105,15 +118,24 @@ export function ptNow(): Date {
   return Number.isFinite(d.getTime()) ? d : new Date()
 }
 
-/** XCMS till sales (cm_sales) for the week's till days: not test, not voided → hourly. */
-export async function loadTillHourly(db: SupabaseClient, weekStart: string): Promise<HourlySale[]> {
+type PayKiosk = { id: string; code: string; till_start: string | null }
+
+/** First till day of a kiosk in the week (or null when its till has not started by the week's end). */
+function tillFrom(kiosk: PayKiosk, weekStart: string): string | null {
   const end = addDays(weekStart, 6)
-  const from = weekStart > CM_TILL_START ? weekStart : CM_TILL_START
-  if (from > end) return []
+  const from = weekDays(weekStart).find((d) => kioskSourceFor(kiosk)(d) === 'till')
+  return from && from <= end ? from : null
+}
+
+/** A kiosk's XCMS till sales (cm_sales) for the week's till days: not test, not voided → hourly. */
+export async function loadTillHourly(db: SupabaseClient, weekStart: string, kiosk: PayKiosk): Promise<HourlySale[]> {
+  const end = addDays(weekStart, 6)
+  const from = tillFrom(kiosk, weekStart)
+  if (!from) return []
   const rows: TillSaleRow[] = []
   for (let page = 0; ; page++) {
     const { data, error } = await db.from('cm_sales').select('id, business_day, created_at, total, is_test, voided_at')
-      .gte('business_day', from).lte('business_day', end).eq('is_test', false).is('voided_at', null)
+      .eq('kiosk_id', kiosk.id).gte('business_day', from).lte('business_day', end).eq('is_test', false).is('voided_at', null)
       .order('created_at').order('id').range(page * PAGE, page * PAGE + PAGE - 1)
     if (error) throw error
     rows.push(...((data ?? []) as TillSaleRow[]))
@@ -122,13 +144,13 @@ export async function loadTillHourly(db: SupabaseClient, weekStart: string): Pro
   return tillToHourly(rows)
 }
 
-/** Till sign-ins (cm_shifts + cm_shift_staff, not test) for the week's till days. */
-export async function loadTillSignIns(db: SupabaseClient, weekStart: string, now = new Date()): Promise<SignIn[]> {
+/** A kiosk's till sign-ins (cm_shifts + cm_shift_staff, not test) for the week's till days. */
+export async function loadTillSignIns(db: SupabaseClient, weekStart: string, kiosk: PayKiosk, now = new Date()): Promise<SignIn[]> {
   const end = addDays(weekStart, 6)
-  const from = weekStart > CM_TILL_START ? weekStart : CM_TILL_START
-  if (from > end) return []
+  const from = tillFrom(kiosk, weekStart)
+  if (!from) return []
   const { data: shifts, error } = await db.from('cm_shifts').select('id, business_day, ended_at')
-    .gte('business_day', from).lte('business_day', end).eq('is_test', false)
+    .eq('kiosk_id', kiosk.id).gte('business_day', from).lte('business_day', end).eq('is_test', false)
   if (error) throw error
   if (!shifts?.length) return []
   const byId = new Map(shifts.map((s) => [s.id as string, s]))
@@ -141,52 +163,79 @@ export async function loadTillSignIns(db: SupabaseClient, weekStart: string, now
 }
 
 /** "Suggested from till" for the roster page: never saved, never approved by itself. */
-export async function rosterSuggestions(db: SupabaseClient, weekStart: string, testStaffIds: Set<string>, now = ptNow()): Promise<Suggestion[]> {
-  const signins = (await loadTillSignIns(db, weekStart, now)).filter((s) => !testStaffIds.has(s.staff_id))
-  return suggestRoster(weekStart, signins)
+export async function rosterSuggestions(db: SupabaseClient, weekStart: string, kiosk: PayKiosk, testStaffIds: Set<string>, now = ptNow()): Promise<Suggestion[]> {
+  const signins = (await loadTillSignIns(db, weekStart, kiosk, now)).filter((s) => !testStaffIds.has(s.staff_id))
+  return suggestRoster(weekStart, signins, kioskSourceFor(kiosk))
 }
 
 export type SalesSources = {
+  /** Central Market's Shopify POS (the only kiosk that was ever on Shopify). */
   shopify: (weekStart: string, now: Date) => Promise<ShopifyFetch>
-  till: (db: SupabaseClient, weekStart: string) => Promise<HourlySale[]>
+  till: (db: SupabaseClient, weekStart: string, kiosk: PayKiosk) => Promise<HourlySale[]>
 }
 const DEFAULT_SOURCES: SalesSources = { shopify: fetchShopifySales, till: loadTillHourly }
 
 /**
- * Calculate (or recalculate) a draft week. Each day reads its own source: Shopify POS orders
- * before CM_TILL_START, XCMS's till (cm_sales) from it. Builds the lines and saves them in one
- * transaction (cm_pay_save_week refuses an approved week).
+ * Calculate (or recalculate) a draft week, for every kiosk at once (one week, one payout per PT).
+ * Each kiosk is worked out on its own sales and roster: Central Market reads Shopify POS orders
+ * before CM_TILL_START and its till (cm_sales) from it; any other kiosk reads only its own till,
+ * from its till_start. The lines (labelled by kiosk) are saved in one transaction
+ * (cm_pay_save_week refuses an approved week).
  */
 export async function calculateWeek(db: SupabaseClient, weekStart: string, actor: string | null, kind: 'calculated' | 'cron_draft', sources: SalesSources = DEFAULT_SOURCES, now: Date = ptNow()): Promise<{ week: PayWeekRow; result: WeekResult }> {
   if (!isThursday(weekStart)) throw Object.assign(new Error('A pay week starts on a Thursday.'), { status: 400 })
   const existing = await loadWeek(db, weekStart)
   if (existing?.status === 'approved') throw Object.assign(new Error('This pay week is approved and locked. Reopen it (with a reason) to change it.'), { status: 409 })
-  const [shopify, till, roster, staff] = await Promise.all([sources.shopify(weekStart, now), sources.till(db, weekStart), loadRoster(db, weekStart), loadStaff(db)])
-  const hasShopifyDay = weekStart < CM_TILL_START
-  if ('error' in shopify && hasShopifyDay) throw new PtSalesError(shopify.error)
-  const merged = mergeSources({ weekStart, shopify, till, now })
-  const result = computeWeek({ weekStart, hourly: merged.hourly, roster, staff, sourceFlags: merged.flags })
+  const [kiosks, staff] = await Promise.all([loadKiosks(db), loadStaff(db)])
+  const cm = kiosks.find((k) => k.code === 'cm')
+  if (!cm) throw new Error('Central Market kiosk is missing')
+  const shopify = await sources.shopify(weekStart, now)
+
+  const parts: { kiosk: KioskRow; label: string; result: WeekResult; merged: ReturnType<typeof mergeSources> }[] = []
+  for (const k of kiosks) {
+    const sourceFor = kioskSourceFor(k)
+    const days = weekDays(weekStart).map(sourceFor)
+    const isCm = k.code === 'cm'
+    // A kiosk that is not open at all this week (and was never on Shopify) adds nothing.
+    if (!isCm && days.every((d) => d === 'none')) continue
+    const [till, roster] = await Promise.all([sources.till(db, weekStart, k), loadRoster(db, weekStart, k.id)])
+    if (isCm && 'error' in shopify && days.includes('shopify')) throw new PtSalesError(shopify.error)
+    const merged = mergeSources({ weekStart, shopify: isCm ? shopify : null, till, now, sourceFor })
+    const result = computeWeek({ weekStart, hourly: merged.hourly, roster, staff, sourceFlags: merged.flags })
+    parts.push({ kiosk: k, label: kioskShort(k.code), result, merged })
+  }
+  const combined = combineKioskWeeks(parts.map((p) => ({ kiosk_id: p.kiosk.id, kiosk: p.label, result: p.result })), staff)
+  const cmPart = parts.find((p) => p.kiosk.code === 'cm')!
   const fetchedAt = new Date().toISOString()
   const totals: WeekTotals = {
-    days: result.days, flags: result.flags, per_pt: result.per_pt, total_pay: result.total_pay,
-    total_sales: result.total_sales, total_commission: result.total_commission, unassigned_sales: result.unassigned_sales,
-    day_sources: merged.day_sources,
+    days: combined.days, flags: combined.flags, per_pt: combined.per_pt, total_pay: combined.total_pay,
+    total_sales: combined.total_sales, total_commission: combined.total_commission, unassigned_sales: combined.unassigned_sales,
+    day_sources: cmPart.merged.day_sources,
+    kiosk_sources: parts.map((p) => ({ kiosk: p.label, day_sources: p.merged.day_sources })),
   }
-  const parts = [salesSourceText(merged.day_sources)]
-  const shopDays = merged.day_sources.filter((d) => d.source === 'shopify').length
-  if (!('error' in shopify)) parts.push(`${shopify.method === 'orders' ? 'Shopify orders' : 'ShopifyQL'}${shopDays ? '' : ' (checked only for sales still rung on Shopify)'}: ${shopify.detail}`)
-  else parts.push(`Shopify check failed: ${shopify.error.slice(0, 200)}`)
-  if (shopDays < 7) parts.push(`XCMS till: cm_sales, not test, not voided, by MYT hour of created_at, from ${CM_TILL_START}.`)
-  parts.push(`${merged.hourly.length} hours with sales.`)
-  const note = parts.join(' · ')
+  const multi = parts.length > 1
+  const parts2: string[] = []
+  for (const p of parts) {
+    const text = salesSourceText(p.merged.day_sources)
+    parts2.push(multi ? `${p.label}: ${text}` : text)
+  }
+  const shopDays = cmPart.merged.day_sources.filter((d) => d.source === 'shopify').length
+  if (!('error' in shopify)) parts2.push(`${shopify.method === 'orders' ? 'Shopify orders' : 'ShopifyQL'}${shopDays ? '' : ' (checked only for sales still rung on Shopify)'}: ${shopify.detail}`)
+  else parts2.push(`Shopify check failed: ${shopify.error.slice(0, 200)}`)
+  parts2.push(`XCMS till: cm_sales of each kiosk, not test, not voided, by MYT hour of created_at, from each kiosk's till start (${parts.map((p) => `${p.label} ${p.kiosk.code === 'cm' ? CM_TILL_START_TEXT : p.kiosk.till_start ?? '—'}`).join(', ')}).`)
+  const hours = parts.reduce((n, p) => n + p.merged.hourly.length, 0)
+  parts2.push(`${hours} hours with sales.`)
+  const note = parts2.join(' · ')
+  // The cached hourly sales, labelled by kiosk so an approved week keeps what it was paid on.
+  const hourly = parts.flatMap((p) => p.merged.hourly.map((h) => (multi ? { ...h, k: p.label } : h)))
   const { error } = await db.rpc('cm_pay_save_week', {
-    p_week_start: weekStart, p_lines: result.lines, p_totals: totals, p_hourly: merged.hourly,
+    p_week_start: weekStart, p_lines: combined.lines, p_totals: totals, p_hourly: hourly,
     p_source_note: note, p_fetched_at: fetchedAt, p_actor: actor, p_kind: kind,
   })
   if (error) throw error
   const week = await loadWeek(db, weekStart)
   if (!week) throw new Error('Pay week was not saved')
-  return { week, result }
+  return { week, result: { ...combined, flags: combined.flags } }
 }
 
 export async function approveWeek(db: SupabaseClient, weekId: string, actor: string, calculatedAt: string) {
@@ -282,10 +331,10 @@ export async function importConfirm(db: SupabaseClient, keys: string[], now = ne
 }
 
 // ── Roster ──────────────────────────────────────────────────────────────────
-export async function saveRosterSlot(db: SupabaseClient, slot: { business_day: string; shift: PtShift; staff_id: string | null; note: string }, actor: string) {
+export async function saveRosterSlot(db: SupabaseClient, kioskId: string, slot: { business_day: string; shift: PtShift; staff_id: string | null; note: string }, actor: string) {
   const { error } = await db.from('cm_pt_roster').upsert(
-    { ...slot, updated_by: actor, updated_at: new Date().toISOString() },
-    { onConflict: 'business_day,shift' },
+    { ...slot, kiosk_id: kioskId, updated_by: actor, updated_at: new Date().toISOString() },
+    { onConflict: 'kiosk_id,business_day,shift' },
   )
   if (error) throw error
 }

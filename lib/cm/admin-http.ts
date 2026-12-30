@@ -15,8 +15,8 @@ export function zodError(err: z.ZodError): Response {
 }
 
 /** Maps a Postgres/PostgREST error (CM:CODE raised by the SQL functions) to a readable response. */
-export function dbError(err: { message: string }): Response {
-  const mapped = cmDbError(err.message)
+export function dbError(err: { message: string }, kiosk?: string): Response {
+  const mapped = cmDbError(err.message, kiosk)
   return apiError(mapped.error, mapped.status)
 }
 

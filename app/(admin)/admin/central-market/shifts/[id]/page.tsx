@@ -6,7 +6,7 @@ import { useParams } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
 import { toast } from 'sonner'
 import {
-  Badge, Card, CmNav, CsvLink, Empty, ErrorBanner, Stat, TABLE_WRAP, TD, TH, fmtDay, fmtTime, rm, signed, useCmData,
+  Badge, Card, CmNav, CsvLink, Empty, ErrorBanner, Stat, TABLE_WRAP, TD, TH, fmtDay, fmtTime, rm, signed, useCmData, KLink, useAdminKiosk,
 } from '@/components/admin/central-market/ui'
 import { ShiftWriteoffsExchanges } from '@/components/admin/central-market/writeoff-views'
 import { HandoverCard } from '@/components/admin/central-market/shift-views'
@@ -49,6 +49,7 @@ interface Detail {
 
 /** The cash count by note and coin, and the WhatsApp cash message for this shift. */
 function CashBreakdownCard({ shift }: { shift: Detail['shift'] }) {
+  const kiosk = useAdminKiosk()
   const b = shift.cash_breakdown
   if (!b) {
     return (
@@ -61,6 +62,7 @@ function CashBreakdownCard({ shift }: { shift: Detail['shift'] }) {
     kind: shift.closing_day ? 'closing' : 'handover',
     businessDay: shift.business_day,
     breakdown: b,
+    kioskName: kiosk.name,
   })
   const total = breakdownSen(b)
   return (
@@ -141,7 +143,7 @@ export default function CmShiftDetailPage() {
       )}
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3">
-          <Link href={test ? '/admin/central-market/test-activity' : '/admin/central-market/shifts'} className="text-gray-500 hover:text-gray-800"><ArrowLeft size={18} /></Link>
+          <KLink href={test ? '/admin/central-market/test-activity' : '/admin/central-market/shifts'} className="text-gray-500 hover:text-gray-800"><ArrowLeft size={18} /></KLink>
           <CmNav />
         </div>
         {data && <CsvLink href={`/api/admin/cm/shifts/${id}${test ? '?scope=test&format=csv' : '?format=csv'}`} label="Sales CSV" />}

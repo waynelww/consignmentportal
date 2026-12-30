@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Badge, Card, CmNav, CsvLink, DateRange, Empty, ErrorBanner, Stat, TABLE_WRAP, TD, TH, fmtDay, fmtTime, qs, useCmData } from '@/components/admin/central-market/ui'
+import { Badge, Card, CmNav, CsvLink, DateRange, Empty, ErrorBanner, Stat, TABLE_WRAP, TD, TH, fmtDay, fmtTime, qs, useCmData, KLink, useAdminKiosk } from '@/components/admin/central-market/ui'
 import { PhotoThumb, VoidButton } from '@/components/admin/central-market/writeoff-views'
 import { ResponsiveTable } from '@/components/shared/mobile'
 import { whatsappUrl } from '@/lib/cm/share'
@@ -24,6 +24,7 @@ interface RestockData {
 // Restock counts: deliveries the PT on shift counted straight into CM BACK stock.
 // "From Office / an event" is a label only: no Office or event stock was moved.
 export default function CmRestockPage() {
+  const kiosk = useAdminKiosk()
   const today = cmBusinessDay()
   const [range, setRange] = useState({ from: today, to: today })
   const [test, setTest] = useState(false)
@@ -47,7 +48,7 @@ export default function CmRestockPage() {
           </button>
         </div>
         <p className="text-xs text-gray-500 mb-4">
-          Socks the PT on shift counted in when a delivery arrived. Each line was added to Central Market <b>back</b> stock from nothing
+          Socks the PT on shift counted in when a delivery arrived. Each line was added to {kiosk.name} <b>back</b> stock from nothing
           (like Add stock), logged in the stock ledger. &quot;From&quot; is a label only: Office and event stock were not touched.
           Voiding takes the pairs off back stock again, and is refused if back stock no longer holds them.
         </p>
@@ -83,7 +84,7 @@ function RestockTable({ rows, onChanged }: { rows: RestockRow[]; onChanged: () =
             <tr key={r.id} className={`border-t border-gray-100 align-top ${r.voided_at ? 'opacity-60' : ''}`}>
               <td className={TD}>{fmtTime(r.created_at)}</td>
               <td className={TD}>{r.staff}</td>
-              <td className={TD}><a className="underline text-xs" href={`/admin/central-market/shifts/${r.shift_id}`}>{fmtDay(r.business_day)}</a></td>
+              <td className={TD}><KLink className="underline text-xs" href={`/admin/central-market/shifts/${r.shift_id}`}>{fmtDay(r.business_day)}</KLink></td>
               <td className={`${TD} whitespace-normal min-w-[140px]`}>{r.from_label}</td>
               <td className={`${TD} whitespace-normal min-w-[220px]`}>
                 <ul className="space-y-0.5">

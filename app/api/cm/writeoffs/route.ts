@@ -1,6 +1,7 @@
 import { type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
+import { kioskFor } from '@/lib/cm/kiosk-db'
 import { cmSession } from '@/lib/cm/session'
 import { cmDbError } from '@/lib/cm/errors'
 import { CM_PHOTO_BUCKET, cmPhotoPath, isCmSock } from '@/lib/cm/writeoffs'
@@ -28,6 +29,8 @@ const Body = z.object({
 // overwrites its own photo. Offline replays are never refused for stock (the SQL records any shortfall).
 export async function POST(req: NextRequest) {
   const db = await createServiceClient()
+  const kiosk = await kioskFor(req, db)
+  if (kiosk instanceof Response) return kiosk
   const parsed = Body.safeParse(await req.json().catch(() => null))
   const staff = await cmSession(req, db, parsed.success ? parsed.data.staff_id : null)
   if (!staff) return Response.json({ error: 'Sign in with your PIN.' }, { status: 401 })
@@ -37,7 +40,7 @@ export async function POST(req: NextRequest) {
 
   const { data: product } = await db.from('products').select('sku, name').eq('id', b.product_id).maybeSingle()
   if (!product || !isCmSock(product.name, product.sku)) {
-    return Response.json({ error: 'Only socks on the Central Market list can be written off.' }, { status: 400 })
+    return Response.json({ error: `Only socks on the ${kiosk.name} list can be written off.` }, { status: 400 })
   }
 
   // Already recorded (a retry): answer from the database without touching the photo.
@@ -49,7 +52,7 @@ export async function POST(req: NextRequest) {
     photoPath = stored.path
   }
 
-  const { data, error } = await db.rpc('cm_record_writeoff', {
+  const { data, error } = await db.rpc('cm_record_writeoff', { p_kiosk: kiosk.id,
     p_client_id: b.client_id,
     p_shift_id: b.shift_id,
     p_staff_id: staff.id,
@@ -62,7 +65,7 @@ export async function POST(req: NextRequest) {
     p_offline: b.offline,
   })
   if (error) {
-    const mapped = cmDbError(error.message)
+    const mapped = cmDbError(error.message, kiosk.name)
     // Refused (not a server fault): the photo has no record, so remove it.
     if (photoPath && mapped.status < 500) await removePhotos(db, CM_PHOTO_BUCKET, [photoPath])
     return Response.json({ error: mapped.error }, { status: mapped.status })

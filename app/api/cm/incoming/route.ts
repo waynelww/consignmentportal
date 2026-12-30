@@ -1,10 +1,11 @@
 import { type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
+import { kioskFor } from '@/lib/cm/kiosk-db'
 import { cmSession } from '@/lib/cm/session'
 import { cmDbError } from '@/lib/cm/errors'
 import { CM_PHOTO_BUCKET } from '@/lib/cm/writeoffs'
-import { NOT_SOLD_AT_CM, incomingPhotoPath } from '@/lib/cm/incoming'
+import { notSoldAt, incomingPhotoPath } from '@/lib/cm/incoming'
 import { removePhotos, storePhoto } from '@/lib/photos/server'
 
 export const dynamic = 'force-dynamic'
@@ -28,6 +29,8 @@ const Body = z.object({
 // "From Office / an event" is a label: Office and event stock are never read or changed.
 export async function POST(req: NextRequest) {
   const db = await createServiceClient()
+  const kiosk = await kioskFor(req, db)
+  if (kiosk instanceof Response) return kiosk
   const parsed = Body.safeParse(await req.json().catch(() => null))
   const staff = await cmSession(req, db, parsed.success ? parsed.data.staff_id : null)
   if (!staff) return Response.json({ error: 'Sign in with your PIN.' }, { status: 401 })
@@ -44,7 +47,7 @@ export async function POST(req: NextRequest) {
     photoPath = stored.path
   }
 
-  const { data, error } = await db.rpc('cm_receive_incoming', {
+  const { data, error } = await db.rpc('cm_receive_incoming', { p_kiosk: kiosk.id,
     p_client_id: b.client_id,
     p_shift_id: b.shift_id,
     p_staff_id: staff.id,
@@ -55,11 +58,11 @@ export async function POST(req: NextRequest) {
     p_items: b.items,
   })
   if (error) {
-    const mapped = cmDbError(error.message)
+    const mapped = cmDbError(error.message, kiosk.name)
     // Refused (not a server fault): the photo has no record, so remove it.
     if (photoPath && mapped.status < 500) await removePhotos(db, CM_PHOTO_BUCKET, [photoPath])
     const notListed = /CM:NOT_ON_LIST:/.test(error.message)
-    return Response.json({ error: notListed ? NOT_SOLD_AT_CM : mapped.error }, { status: mapped.status })
+    return Response.json({ error: notListed ? notSoldAt(kiosk.name) : mapped.error }, { status: mapped.status })
   }
   const res = data as { incoming_id: string; total_pairs: number; duplicate: boolean }
   const { data: row } = await db.from('cm_incoming').select('business_day').eq('id', res.incoming_id).maybeSingle()

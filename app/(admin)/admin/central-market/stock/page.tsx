@@ -4,7 +4,7 @@ import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import {
   BTN_DARK, Card, CmNav, CsvLink, DateRange, Empty, ErrorBanner, INPUT, TABLE_WRAP, TD, TH, cmFetch, fmtTime,
-  qs, useCmData,
+  qs, useAdminKiosk, useCmData,
 } from '@/components/admin/central-market/ui'
 import { CmStockMove } from '@/components/admin/central-market/stock-move'
 import { cmBusinessDay } from '@/lib/cm/day'
@@ -19,13 +19,11 @@ interface StockRow {
 interface Refill { id: string; date: string; created_at: string; staff: string; sku: string; name: string; qty: number }
 interface Added { id: string; date: string; type: 'office' | 'added' | 'removed'; sku: string; name: string; qty: number; reason: string }
 
-const ADDED_TYPE_LABEL: Record<Added['type'], string> = {
-  office: 'Office → CM',
-  added: 'CM added',
-  removed: 'CM removed',
-}
+const addedTypeLabel = (t: Added['type'], short: string) =>
+  t === 'office' ? `Office → ${short}` : t === 'added' ? `${short} added` : `${short} removed`
 
 export default function CmStockPage() {
+  const kiosk = useAdminKiosk()
   const stock = useCmData<{ live: boolean; rows: StockRow[] }>('/api/admin/cm/stock')
   const rows = stock.data?.rows ?? []
   const listed = rows.filter((r) => r.on_list)
@@ -45,7 +43,7 @@ export default function CmStockPage() {
         {stock.loading && !stock.data ? (
           <div className="h-40 bg-gray-100 animate-pulse rounded-lg mt-4" />
         ) : rows.length === 0 ? (
-          <Empty>No SKUs on the Central Market list yet.</Empty>
+          <Empty>No SKUs on the {kiosk.name} list yet.</Empty>
         ) : (
           <div className={cn(TABLE_WRAP, 'mt-4')}>
             <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">
@@ -254,13 +252,14 @@ function RefillHistory() {
 }
 
 function StockAdded() {
+  const kiosk = useAdminKiosk()
   const today = cmBusinessDay()
   const [range, setRange] = useState({ from: today, to: today })
   const { data, error, loading } = useCmData<{ rows: Added[] }>(`/api/admin/cm/stock/received${qs(range)}`)
   return (
     <Card title="Stock added" action={<CsvLink href={`/api/admin/cm/stock/received${qs({ ...range, format: 'csv' })}`} />}>
       <p className="text-xs text-gray-500 mb-4">
-        Pairs added to or removed from the Central Market location in this range, plus the old Office → CM transfers for history.
+        Pairs added to or removed from the {kiosk.name} location in this range, plus the old Office → {kiosk.short} transfers for history.
       </p>
       <div className="mb-4"><DateRange from={range.from} to={range.to} onChange={setRange} /></div>
       <ErrorBanner message={error} />
@@ -275,7 +274,7 @@ function StockAdded() {
                 {data.rows.map((r) => (
                   <tr key={r.id}>
                     <td className={TD}>{r.date}</td>
-                    <td className={TD}>{ADDED_TYPE_LABEL[r.type]}</td>
+                    <td className={TD}>{addedTypeLabel(r.type, kiosk.short)}</td>
                     <td className={TD + ' font-medium'}>{r.sku}</td>
                     <td className={TD}>{r.name}</td>
                     <td className={TD + ' tabular-nums'}>{r.qty}</td>

@@ -36,15 +36,18 @@ const expectedClosing = [
 ].join('\n')
 
 assert.equal(
-  buildCashMessage({ kind: 'closing', businessDay: '2026-12-09', breakdown: example }),
+  buildCashMessage({ kind: 'closing', businessDay: '2026-12-09', breakdown: example, kioskName: 'Central Market' }),
   expectedClosing,
   'cash message matches the brief exactly',
 )
 
 // Handover wording, and a total with sen.
 const withSen = { ...example, '0.5': 3, '0.05': 1 } // + RM1.50 + RM0.05 = 795 + 1.55 = 796.55
-const handover = buildCashMessage({ kind: 'handover', businessDay: '2026-12-09', breakdown: withSen })
+const handover = buildCashMessage({ kind: 'handover', businessDay: '2026-12-09', breakdown: withSen, kioskName: 'Central Market' })
 assert.ok(handover.split('\n')[1] === 'Handover Central Market', 'handover wording')
+// Another kiosk: its own name on the second line.
+assert.equal(buildCashMessage({ kind: 'closing', businessDay: '2027-01-01', breakdown: example, kioskName: 'Sunway Pyramid' }).split('\n')[1], 'Closing Sunway Pyramid')
+assert.equal(buildCashMessage({ kind: 'handover', businessDay: '2027-01-01', breakdown: example, kioskName: 'Sunway Pyramid' }).split('\n')[1], 'Handover Sunway Pyramid')
 assert.ok(handover.includes('50 sen - 3 (RM1.50)'), 'coin line shows sen properly (3 x 50 sen = RM1.50)')
 assert.ok(handover.includes('5 sen - 1 (RM0.05)'), 'a single 5 sen shows RM0.05')
 assert.ok(handover.endsWith('Total = RM 796.55'), 'total with sen: "RM 796.55"')
@@ -61,7 +64,7 @@ assert.equal(formatBusinessDay('2026-10-31'), '31/10/2026')
 assert.throws(() => formatBusinessDay('9/12/2026'))
 
 // An all-zero count still reads correctly.
-const zero = buildCashMessage({ kind: 'closing', businessDay: '2026-12-10', breakdown: emptyBreakdown() })
+const zero = buildCashMessage({ kind: 'closing', businessDay: '2026-12-10', breakdown: emptyBreakdown(), kioskName: 'Central Market' })
 assert.ok(zero.endsWith('Total = RM 0'), 'an empty count totals RM 0')
 assert.ok(zero.includes('RM 100 - 0 (RM0)'), 'a zero note line reads RM0')
 

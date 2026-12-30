@@ -1,5 +1,5 @@
 import { type NextRequest } from 'next/server'
-import { requireCmAdmin } from '@/lib/cm/auth'
+import { requireCmAdminKiosk } from '@/lib/cm/auth'
 import { fetchAll } from '@/lib/cm/fetch-all'
 import { csvDownload, dbError, json, wantsCsv } from '@/lib/cm/admin-http'
 import { parseRange } from '@/lib/cm/range'
@@ -17,9 +17,9 @@ type Item = { direction: 'returned' | 'given'; sku: string; name: string; qty: n
  * signed URLs. Not sales: no money, never in any sales or cash/card/QR figure.
  */
 export async function GET(request: NextRequest) {
-  const auth = await requireCmAdmin()
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db } = auth
+  const { db, kiosk } = auth
 
   const sp = request.nextUrl.searchParams
   const test = cmScope(sp)
@@ -34,6 +34,7 @@ export async function GET(request: NextRequest) {
     const raw = await fetchAll<Record<string, unknown>>((a, b) => {
       let q = db.from('cm_exchanges')
         .select('id, created_at, business_day, shift_id, staff_id, customer_name, customer_phone, note, photo_path, offline, voided_at, void_reason, staff:cm_staff!staff_id(name), voider:profiles!voided_by(full_name), cm_exchange_items(direction, sku, name, qty, zone, qty_taken)')
+        .eq('kiosk_id', kiosk.id)
         .eq('is_test', test)
       if (shiftId) q = q.eq('shift_id', shiftId)
       else if (!('error' in range)) q = q.gte('business_day', range.from).lte('business_day', range.to)

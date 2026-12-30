@@ -3,7 +3,7 @@
 // Shift and variance tables shared by the real Shifts / Variance pages and the Test activity page.
 // Pure presentation: each caller loads its own rows (with or without ?scope=test).
 import Link from 'next/link'
-import { Badge, Card, Empty, ErrorBanner, TABLE_WRAP, TD, TH, fmtDay, fmtTime, rm, signed, useCmData } from './ui'
+import { Badge, Card, Empty, ErrorBanner, TABLE_WRAP, TD, TH, fmtDay, fmtTime, rm, signed, useCmData, KLink } from './ui'
 import { ResponsiveTable } from '@/components/shared/mobile'
 
 export interface ShiftRow {
@@ -63,7 +63,7 @@ export function ShiftsTable({ shifts, hrefSuffix = '' }: { shifts: ShiftRow[]; h
               <td className={TD + ' tabular-nums'}>{s.over_count || '—'}</td>
               <td className={TD}>{s.handover_disputed ? <Badge tone="bad">Disputed</Badge> : <Badge tone="ok">Agreed</Badge>}</td>
               <td className={TD}>
-                <Link href={`/admin/central-market/shifts/${s.id}${hrefSuffix}`} className="text-xs font-medium underline">Open</Link>
+                <KLink href={`/admin/central-market/shifts/${s.id}${hrefSuffix}`} className="text-xs font-medium underline">Open</KLink>
               </td>
             </tr>
           ))}

@@ -45,6 +45,7 @@ import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
 import type { Profile } from '@/types'
 import { isHrAdminEmail } from '@/lib/hr/admins'
+import { DEFAULT_KIOSK, KIOSKS, adminBase } from '@/lib/cm/kiosks'
 import { toast } from 'sonner'
 import dynamic from 'next/dynamic'
 const AiAssistant = dynamic(() => import('@/components/AiAssistant'), { ssr: false })
@@ -90,6 +91,13 @@ const NAV_SECTIONS = [
     section: 'Central Market',
     items: [
       { label: 'Central Market', href: '/admin/central-market', icon: ShoppingBasket },
+    ],
+  },
+  {
+    // Same pages as Central Market (one code path); the URL picks the kiosk.
+    section: 'Sunway Pyramid',
+    items: [
+      { label: 'Sunway Pyramid', href: '/admin/sunway', icon: ShoppingBasket },
     ],
   },
   {
@@ -169,6 +177,7 @@ function getPageTitle(pathname: string): string {
     [/^\/admin\/stores\/[^/]+$/, 'Store'],
     [/^\/admin\/products\/import$/, 'Import products'],
     [/^\/admin\/central-market\/shifts\/[^/]+$/, 'Central Market · Shift'],
+    [/^\/admin\/sunway\/shifts\/[^/]+$/, 'Sunway Pyramid · Shift'],
     [/^\/admin\/whatsapp\/onboard$/, 'WhatsApp · Onboard'],
     [/^\/admin\/orders\/[^/]+$/, 'Order'],
     [/^\/admin\/shopee\/settings$/, 'Shopee orders · Settings'],
@@ -231,6 +240,14 @@ function getPageTitle(pathname: string): string {
     '/admin/hr/manage': 'HR Admin',
     '/admin/settings': 'Settings',
     '/admin/profile': 'My Profile',
+  }
+  // Kiosk pages other than Central Market share its pages: same titles, the kiosk's name.
+  for (const k of KIOSKS) {
+    const base = adminBase(k.code)
+    if (k.code === DEFAULT_KIOSK || !(pathname === base || pathname.startsWith(`${base}/`))) continue
+    const cmPath = `/admin/central-market${pathname.slice(base.length)}`
+    const cmTitle = Object.entries(map).find(([key]) => key.startsWith('/admin/central-market') && cmPath.includes(key))?.[1]
+    return cmTitle ? cmTitle.replace('Central Market', k.name) : k.name
   }
   for (const [key, val] of Object.entries(map)) {
     if (pathname.includes(key)) return val

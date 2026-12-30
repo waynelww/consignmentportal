@@ -1,9 +1,10 @@
 import { type NextRequest } from 'next/server'
-import { requireCmAdmin } from '@/lib/cm/auth'
+import { requireCmAdminKiosk } from '@/lib/cm/auth'
 import { cmBusinessDay } from '@/lib/cm/day'
 import { fetchAll } from '@/lib/cm/fetch-all'
 import { CM_ADD_REASON, CM_REMOVE_PREFIX } from '@/lib/cm/stock-move'
 import { csvDownload, dbError, json, wantsCsv } from '@/lib/cm/admin-http'
+import { kioskShort } from '@/lib/cm/kiosks'
 import { klDayEnd, klDayStart, parseRange } from '@/lib/cm/range'
 
 type Kind = 'office' | 'added' | 'removed'
@@ -14,14 +15,14 @@ interface TransferRow {
 }
 
 /**
- * "Stock added" report: Office -> CM transfers (history), plus the CM add and
- * remove rows made from Central Market → Stock. Office is only read for this
+ * "Stock added" report for one kiosk: Office -> kiosk transfers (history), plus the add and
+ * remove rows made from <kiosk> → Stock. Office is only read for this
  * history list; nothing here writes to it.
  */
 export async function GET(request: NextRequest) {
-  const auth = await requireCmAdmin()
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db } = auth
+  const { db, kiosk } = auth
 
   const sp = request.nextUrl.searchParams
   const range = parseRange(sp)
@@ -29,15 +30,11 @@ export async function GET(request: NextRequest) {
   const { from, to } = range
 
   try {
-    const [settings, office] = await Promise.all([
-      db.from('cm_settings').select('location_id').eq('id', 1).single(),
-      db.from('stock_locations').select('id').eq('type', 'office').limit(1).maybeSingle(),
-    ])
-    if (settings.error) return dbError(settings.error)
+    const office = await db.from('stock_locations').select('id').eq('type', 'office').limit(1).maybeSingle()
     if (office.error) return dbError(office.error)
     if (!office.data) return json({ error: 'No Office location found' }, 404)
 
-    const cmId = settings.data.location_id as string
+    const cmId = kiosk.location_id
     const officeId = office.data.id as string
     const since = klDayStart(from)
     const until = klDayEnd(to)
@@ -81,9 +78,9 @@ export async function GET(request: NextRequest) {
     })
 
     if (wantsCsv(sp)) {
-      return csvDownload(`cm-stock-added-${from}-to-${to}`,
+      return csvDownload(`${kiosk.code}-stock-added-${from}-to-${to}`,
         ['date', 'type', 'sku', 'name', 'qty', 'reason'],
-        rows.map((r) => [r.date, TYPE_LABEL[r.type], r.sku, r.name, r.qty, r.reason]))
+        rows.map((r) => [r.date, typeLabel(r.type, kioskShort(kiosk.code)), r.sku, r.name, r.qty, r.reason]))
     }
     return json({ from, to, rows, today: cmBusinessDay() })
   } catch (e) {
@@ -91,8 +88,5 @@ export async function GET(request: NextRequest) {
   }
 }
 
-const TYPE_LABEL: Record<Kind, string> = {
-  office: 'Office to CM',
-  added: 'CM added',
-  removed: 'CM removed',
-}
+const typeLabel = (kind: Kind, k: string): string =>
+  kind === 'office' ? `Office to ${k}` : kind === 'added' ? `${k} added` : `${k} removed`

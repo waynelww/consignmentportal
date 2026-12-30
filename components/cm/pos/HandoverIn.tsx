@@ -7,6 +7,7 @@
 //   3. Wait for the outgoing PT. On a match the shift changes hands. On a mismatch you both
 //      count the same SKUs (and cash) again, separately, until you agree.
 // Nothing here shows stock, the expected count or which SKU was picked for a reason.
+import { useKiosk } from './kiosk'
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
@@ -52,6 +53,7 @@ export function HandoverIn({ pending, staffList, onSignIn, onDone, onCancel, onS
   /** Full sync: refreshes the stock figures and the Sync list. */
   onSync: () => Promise<unknown>
 }) {
+  const kiosk = useKiosk()
   const [picked, setPicked] = useState<CmStaff | null>(null)
   const [who, setWho] = useState<CmStaff | null>(null)
   const [view, setView] = useState<IncomingView | null>(null)
@@ -99,7 +101,7 @@ export function HandoverIn({ pending, staffList, onSignIn, onDone, onCancel, onS
           {pending.token ? 'You opened a handover QR code.' : `Code ${pending.shortCode}.`} Pick your name and sign in with your own PIN.
         </p>
         {staffList.length === 0 ? (
-          <Banner tone="warn">No Central Market part-timers on this phone yet. Connect to the internet once, then try again.</Banner>
+          <Banner tone="warn">No {kiosk.name} part-timers on this phone yet. Connect to the internet once, then try again.</Banner>
         ) : (
           <div className="grid grid-cols-2 gap-3">
             {staffList.map((s) => (

@@ -1,6 +1,7 @@
 import { type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
+import { kioskFor } from '@/lib/cm/kiosk-db'
 import { cmSession } from '@/lib/cm/session'
 import { loadCmCatalog } from '@/lib/cm/catalog'
 import { priceCart } from '@/lib/cm/pricing'
@@ -21,12 +22,14 @@ const Body = z.object({
 // Read-only: it marks nothing. The sale re-checks everything when it is recorded.
 export async function POST(req: NextRequest) {
   const db = await createServiceClient()
+  const kiosk = await kioskFor(req, db)
+  if (kiosk instanceof Response) return kiosk
   const parsed = Body.safeParse(await req.json().catch(() => null))
   const staff = await cmSession(req, db, parsed.success ? parsed.data.staff_id : null)
   if (!staff) return Response.json({ error: 'Sign in with your PIN.' }, { status: 401 })
   if (!parsed.success) return Response.json({ error: 'Check the cart and try again.' }, { status: 400 })
 
-  const { tiles } = await loadCmCatalog(db, { test: staff.is_test })
+  const { tiles } = await loadCmCatalog(db, { test: staff.is_test, kiosk: kiosk.id })
   const priced = priceCart(tiles, parsed.data.lines.map((l) => ({ key: l.key, qty: l.qty })), [], null)
   if (!priced.ok) return Response.json({ error: priced.error }, { status: 400 })
 

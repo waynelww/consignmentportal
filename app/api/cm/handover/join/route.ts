@@ -2,6 +2,7 @@ import { type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/server'
+import { kioskFor } from '@/lib/cm/kiosk-db'
 import { cmSession } from '@/lib/cm/session'
 import { cryptoRand, isHandoverTokenShape } from '@/lib/cm/handover-token'
 import { handoverClosedMessage, normalizeShortCode, pickSpotSkus, type SpotLine } from '@/lib/cm/handover-rules'
@@ -40,6 +41,8 @@ async function recordWrongCode(db: SupabaseClient, staffId: string, req: NextReq
 // count: no quantity, no expected figure.
 export async function POST(req: NextRequest) {
   const db = await createServiceClient()
+  const kiosk = await kioskFor(req, db)
+  if (kiosk instanceof Response) return kiosk
   const parsed = Body.safeParse(await req.json().catch(() => null))
   if (!parsed.success) return Response.json({ error: 'Scan the QR code or type the code.' }, { status: 400 })
   const body = parsed.data
@@ -49,14 +52,14 @@ export async function POST(req: NextRequest) {
 
   let h: HandoverRow | null
   if (body.token !== undefined) {
-    h = isHandoverTokenShape(body.token) ? await loadHandoverByTokenHash(db, body.token) : null
+    h = isHandoverTokenShape(body.token) ? await loadHandoverByTokenHash(db, kiosk.id, body.token) : null
     if (!h) return Response.json({ error: 'This handover link is not valid. Ask the outgoing PT to show the code again.' }, { status: 404 })
   } else {
     if (await codeLocked(db, me.id)) {
       return Response.json({ error: 'Too many wrong codes. Wait 10 minutes and try again.' }, { status: 429 })
     }
     const code = normalizeShortCode(body.short_code ?? '')
-    h = code ? await loadOpenHandoverByCode(db, code) : null
+    h = code ? await loadOpenHandoverByCode(db, kiosk.id, code) : null
     if (!h) {
       await recordWrongCode(db, me.id, req)
       return Response.json({ error: 'No open handover has that code. Check the code, or ask the outgoing PT to tap Hand over again.' }, { status: 404 })
@@ -82,19 +85,19 @@ export async function POST(req: NextRequest) {
   // never sent. The picks come from the server's crypto RNG.
   const settings = await handoverSettings(db)
   const outgoingCount = new Map((h.outgoing_payload as OutgoingPayload).display.map((d) => [d.product_id, d.counted]))
-  const lines: SpotLine[] = (await activeZoneRows(db, h.is_test))
+  const lines: SpotLine[] = (await activeZoneRows(db, h.kiosk_id, h.is_test))
     .filter((z) => outgoingCount.has(z.product_id))
     .map((z) => ({ product_id: z.product_id, expected: z.expected, outgoing: outgoingCount.get(z.product_id) as number }))
   const picked = pickSpotSkus(lines, settings.spotSkus, cryptoRand)
 
-  const { error } = await db.rpc('cm_handover_join', {
+  const { error } = await db.rpc('cm_handover_join', { p_kiosk: kiosk.id,
     p_handover_id: h.id, p_incoming_staff_id: me.id, p_picked: picked,
   })
   if (error) {
-    const mapped = rpcError(error.message)
+    const mapped = rpcError(error.message, kiosk.name)
     return Response.json({ error: mapped.error }, { status: mapped.status })
   }
-  const joined = await loadHandoverById(db, h.id)
+  const joined = await loadHandoverById(db, kiosk.id, h.id)
   if (!joined) return Response.json({ error: 'Handover not found.' }, { status: 404 })
   return Response.json(await incomingViewFor(db, joined))
 }

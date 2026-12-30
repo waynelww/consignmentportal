@@ -1,5 +1,5 @@
 import { type NextRequest } from 'next/server'
-import { requireCmAdmin } from '@/lib/cm/auth'
+import { requireCmAdminKiosk } from '@/lib/cm/auth'
 import { csvDownload, dbError, json, wantsCsv } from '@/lib/cm/admin-http'
 import { summariseShift, type ShiftRow, type CountRow } from '@/lib/cm/shift-report'
 import { cmScope, cmScopeName } from '@/lib/cm/scope'
@@ -12,16 +12,16 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const auth = await requireCmAdmin()
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db } = auth
+  const { db, kiosk } = auth
   const { id } = await params
   const test = cmScope(request.nextUrl.searchParams)
 
-  const shiftRes = await db.from('cm_shifts').select('*, cm_staff!staff_id(name)').eq('id', id).eq('is_test', test).maybeSingle()
+  const shiftRes = await db.from('cm_shifts').select('*, cm_staff!staff_id(name)').eq('id', id).eq('kiosk_id', kiosk.id).eq('is_test', test).maybeSingle()
   if (shiftRes.error) return dbError(shiftRes.error)
   const s = shiftRes.data
-  // A shift of the other scope is not found here: real and test rows never mix on one page.
+  // A shift of the other scope or another kiosk is not found here: real and test rows never mix on one page.
   if (!s) return json({ error: 'Shift not found' }, 404)
 
   // Every PT on this shift: the owner plus helpers (helpers have left_at once they logged out).

@@ -1,9 +1,10 @@
 'use client'
 
-// In-till guide for the Central Market phone: the "?" button in every top bar, the help sheet
+// In-till guide for the kiosk till phone (the kiosk's name is swapped into the Central Market text): the "?" button in every top bar, the help sheet
 // (steps for the screen, all topics), the BM | EN switch and the first-time walkthrough.
 // Read-only: it shows the steps and never changes what the till does. Closed, it draws nothing,
 // so it never covers the till's buttons.
+import { useKiosk } from '@/components/cm/pos/kiosk'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode, type TouchEvent } from 'react'
 import { ChevronLeft, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -203,12 +204,13 @@ function TopicList({ lang, onPick, onWalkthrough }: { lang: Lang; onPick: (topic
 
 function TopicSteps({ lang, topic }: { lang: Lang; topic: number }) {
   const steps = stepsForTopic(topic)
+  const kiosk = useKiosk()
   if (steps.length === 0) return <p className="py-10 text-center text-sm text-gray-500">{t('noSteps', lang)}</p>
   return (
     <ol className="rounded-xl bg-white border border-gray-200 divide-y divide-gray-100 overflow-hidden">
       {steps.map((s) => {
-        const text = lang === 'en' ? s.text_en : s.text_bm
-        const title = lang === 'en' ? s.title_en : s.title_bm
+        const text = kiosk.t(lang === 'en' ? s.text_en : s.text_bm)
+        const title = kiosk.t(lang === 'en' ? s.title_en : s.title_bm)
         return (
           <li key={s.id} className="flex items-center gap-3 px-3 py-3">
             <span className="w-8 h-8 shrink-0 rounded-full bg-[#008060] text-white text-sm font-bold flex items-center justify-center" aria-hidden="true">{s.step}</span>
@@ -231,6 +233,7 @@ function Walkthrough({ top, lang, setLang, index, onIndex, onFinish }: {
   onIndex: (i: number) => void
   onFinish: () => void
 }) {
+  const kiosk = useKiosk()
   const card = WALKTHROUGH[index]
   const last = index === WALKTHROUGH.length - 1
   const startX = useRef<number | null>(null)
@@ -247,8 +250,8 @@ function Walkthrough({ top, lang, setLang, index, onIndex, onFinish }: {
   }
 
   if (!card) return null
-  const title = lang === 'en' ? card.title_en : card.title_bm
-  const text = lang === 'en' ? card.text_en : card.text_bm
+  const title = kiosk.t(lang === 'en' ? card.title_en : card.title_bm)
+  const text = kiosk.t(lang === 'en' ? card.text_en : card.text_bm)
 
   return (
     <div className={cn('fixed inset-x-0 bottom-0 z-[55] flex flex-col bg-white', top)} role="dialog" aria-modal="true" aria-label={t('howItWorks', lang)}
