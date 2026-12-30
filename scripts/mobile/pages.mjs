@@ -22,6 +22,7 @@ export const EVENT_PAGES = [
 /** PR 2: everything else under app/(admin)/admin. */
 export const OTHER_PAGES = [
   '/admin/dashboard',
+  '/admin/offline-sales',
   '/admin/stores',
   `/admin/stores/${STORE_ID}`,
   '/admin/stores/new',

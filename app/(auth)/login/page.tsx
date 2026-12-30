@@ -82,7 +82,9 @@ export default function LoginPage() {
     if (profile?.role === 'store_owner') {
       router.push('/store/dashboard')
     } else {
-      router.push('/admin/dashboard')
+      // Opened from the "Xocks Sales" home-screen app: go back to it. Only this one page is accepted.
+      const next = new URLSearchParams(window.location.search).get('next')
+      router.push(next === '/admin/offline-sales' ? next : '/admin/dashboard')
     }
   }
 
