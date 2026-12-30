@@ -119,7 +119,6 @@ async function main() {
     const r = await db.rpc('cm_confirm_opening_by_staff', { p_kiosk: k.id, p_staff: B, p_rows: list.map((z) => ({ product_id: z.product_id, display: 6, back: 4 })) })
     assert.equal(r.error, null, r.error?.message)
   }
-  psql(`update public.cm_kiosks set gift_set_patches = array['Tapir','Hornbill'] where id = '${SW.id}'`)
   // An invented Xocks Card member and card (10%, min spend RM30), local only.
   psql(`${dropCard}
         insert into public.crm_members (first_name, privacy_notice_version, privacy_consented_at) values ('Test Member Gift', 'test', now());
@@ -146,8 +145,10 @@ async function main() {
   const P1 = pairs[0], P2 = pairs[1]
   const cmPair = cmCat.tiles.find((t: any) => t.in_stock && t.is_pair && !t.unlimited)
 
-  await step('catalogue: gift set config at Sunway (RM29, 3 for RM69, the patch list); none at Central Market', async () => {
-    assert.deepEqual(swCat.gift_set, { enabled: true, price: 29, bundle_price: 69, patches: ['Tapir', 'Hornbill'] })
+  const PATCH = swCat.tiles.find((t: any) => t.sku === 'PATCHES' && t.unlimited)
+  await step('catalogue: gift set config at Sunway (RM29, 3 for RM69, no patch list); none at Central Market', async () => {
+    assert.deepEqual(swCat.gift_set, { enabled: true, price: 29, bundle_price: 69 })
+    assert.ok(PATCH, 'the till has the PATCHES product')
     assert.equal(cmCat.gift_set, null)
     assert.ok(P1 && P2, 'two Sunway pairs in stock')
   })
@@ -163,8 +164,8 @@ async function main() {
     const r = await swPhone.call('POST', '/api/cm/sales', {
       client_id: randomUUID(), shift_id: swShift, staff_id: B, payment: 'cash', cash_received: 500,
       lines: [{ key: P2.id, qty: 1 }],
-      // A tampered phone: prices and totals it sends are ignored.
-      gift_sets: [{ pair_key: P1.id, patch: 'Tapir', price: 1 }, { pair_key: P1.id, patch: 'Hornbill', price: 1 }, { pair_key: P2.id, patch: 'Tapir', price: 1 }],
+      // A tampered phone: prices, totals and a patch design it sends are ignored.
+      gift_sets: [{ pair_key: P1.id, price: 1 }, { pair_key: P1.id, patch: 'Hornbill', price: 1 }, { pair_key: P2.id, price: 1 }],
       total: 1, subtotal: 1,
     })
     assert.equal(r.status, 200, r.raw)
@@ -179,8 +180,9 @@ async function main() {
     const items = psql(`select string_agg(kind || ':' || sku || ':' || coalesce(gift_set_no::text, '-') || ':' || unit_price || ':' || is_pair || ':' || name, ',' order by kind, gift_set_no) from public.cm_sale_items where sale_id = '${giftSaleId}'`).split(',')
     assert.deepEqual(items.filter((i) => i.startsWith('gift_pair')), [
       `gift_pair:${P1.sku}:1:29.00:true:${P1.name}`, `gift_pair:${P1.sku}:2:29.00:true:${P1.name}`, `gift_pair:${P2.sku}:3:29.00:true:${P2.name}`])
-    assert.deepEqual(items.filter((i) => i.startsWith('gift_patch')), [
-      'gift_patch:PATCHES:1:0.00:false:Patch Tapir', 'gift_patch:PATCHES:2:0.00:false:Patch Hornbill', 'gift_patch:PATCHES:3:0.00:false:Patch Tapir'])
+    // Each set's patch is the till's PATCHES product, qty 1, RM0, "Patch (gift set)": no design.
+    assert.deepEqual(items.filter((i) => i.startsWith('gift_patch')), [1, 2, 3].map((n) => `gift_patch:PATCHES:${n}:0.00:false:Patch (gift set)`))
+    assert.equal(psql(`select count(*) from public.cm_sale_items where sale_id = '${giftSaleId}' and kind = 'gift_patch' and product_id = '${PATCH.product_id}' and qty = 1 and stock_qty = 0`), '3', 'gift_patch rows = PATCHES product, qty 1, no stock')
     assert.equal(items.filter((i) => i.startsWith('stock')).length, 1)
     // Stock: P1 −2 (two sets), P2 −2 (one set + one loose), off DISPLAY and the location.
     assert.deepEqual(zone(SW.id, P1.product_id).split(':').map(Number), [z1[0] - 2, z1[1]])
@@ -201,13 +203,13 @@ async function main() {
   await step('Central Market refuses a gift set: 403 CM:GIFT_SET_OFF (BM/EN), nothing recorded', async () => {
     const before = rows(CM.id) + '|' + zone(CM.id, cmPair.product_id)
     const r = await cmPhone.call('POST', '/api/cm/sales', {
-      client_id: randomUUID(), shift_id: cmShift, staff_id: A, payment: 'card', lines: [], gift_sets: [{ pair_key: cmPair.id, patch: 'Tapir' }],
+      client_id: randomUUID(), shift_id: cmShift, staff_id: A, payment: 'card', lines: [], gift_sets: [{ pair_key: cmPair.id }],
     })
     assert.equal(r.status, 403, r.raw)
     assert.equal(r.data.code, 'CM:GIFT_SET_OFF')
     assert.match(r.data.error, /tak dijual/); assert.match(r.data.error, /not sold at this kiosk/)
     const card = await cmPhone.call('POST', '/api/cm/xocks-card/check', {
-      staff_id: A, code: 'XC-TEST-0000', lines: [], gift_sets: [{ pair_key: cmPair.id, patch: 'Tapir' }],
+      staff_id: A, code: 'XC-TEST-0000', lines: [], gift_sets: [{ pair_key: cmPair.id }],
     })
     assert.equal(card.status, 403, card.raw); assert.match(card.data.error, /not sold at this kiosk/)
     assert.equal(rows(CM.id) + '|' + zone(CM.id, cmPair.product_id), before)
@@ -217,7 +219,7 @@ async function main() {
     psqlErr(`select public.cm_record_sale('${kiosk}', '${randomUUID()}', '${shift}', '${staff}', 'card', ${money.sub}, null, 0, ${money.total}, null, null, '${JSON.stringify(items)}'::jsonb, false)`)
   const giftItems = (pid: string, price: number, patchPrice = 0, no = 1) => [
     { product_id: pid, sku: 'X', name: 'X', kind: 'gift_pair', qty: 1, stock_qty: 1, unit_price: price, is_pair: true, gift_set_no: no },
-    { product_id: (swCat.tiles.find((t: any) => t.sku === 'PATCHES') ?? P1).product_id, sku: 'PATCHES', name: 'Patch Tapir', kind: 'gift_patch', qty: 1, stock_qty: 0, unit_price: patchPrice, is_pair: false, gift_set_no: no },
+    { product_id: PATCH.product_id, sku: 'PATCHES', name: 'Patch (gift set)', kind: 'gift_patch', qty: 1, stock_qty: 0, unit_price: patchPrice, is_pair: false, gift_set_no: no },
   ]
   await step('SQL: gift set at a kiosk with it off = CM:GIFT_SET_OFF; tampered sets = CM:GIFT_SET_INVALID', async () => {
     const before = rows(CM.id) + '|' + rows(SW.id)
@@ -235,6 +237,7 @@ async function main() {
     const z1 = zone(SW.id, P1.product_id).split(':').map(Number)
     const body = {
       client_id: randomUUID(), shift_id: swShift, staff_id: B, payment: 'qr', offline: true,
+      // Queued by a till from before the patch became automatic: its `patch` field is ignored.
       lines: [], gift_sets: [{ pair_key: P1.id, patch: 'Hornbill' }],
     }
     const r1 = await swPhone.call('POST', '/api/cm/sales', body)
@@ -242,18 +245,19 @@ async function main() {
     const r2 = await swPhone.call('POST', '/api/cm/sales', body)
     assert.equal(r2.status, 200, r2.raw)
     assert.equal(psql(`select count(*) || ':' || bool_and(offline) || ':' || sum(gift_sets) || ':' || sum(total) from public.cm_sales where client_id = '${body.client_id}'`), '1:true:1:29.00')
+    assert.equal(psql(`select string_agg(i.name, ',') from public.cm_sale_items i join public.cm_sales s on s.id = i.sale_id where s.client_id = '${body.client_id}' and i.kind = 'gift_patch'`), 'Patch (gift set)')
     assert.deepEqual(zone(SW.id, P1.product_id).split(':').map(Number), [z1[0] - 1, z1[1]])
   })
 
   await step('Xocks Card at Sunway: sets never count for the min spend and never get the %; loose items do', async () => {
     const price = Number(P2.price)
     // Loose RM < min spend RM30, sets push the cart far over: still refused (sets don't count).
-    const low = await swPhone.call('POST', '/api/cm/xocks-card/check', { staff_id: B, code: CARD, lines: [{ key: P2.id, qty: 1 }], gift_sets: [{ pair_key: P1.id, patch: 'Tapir' }, { pair_key: P1.id, patch: 'Tapir' }, { pair_key: P1.id, patch: 'Tapir' }] })
+    const low = await swPhone.call('POST', '/api/cm/xocks-card/check', { staff_id: B, code: CARD, lines: [{ key: P2.id, qty: 1 }], gift_sets: [{ pair_key: P1.id }, { pair_key: P1.id }, { pair_key: P1.id }] })
     assert.equal(low.status, 400, low.raw); assert.match(low.data.error, /at least RM30/)
     const qty = Math.ceil(30 / price)
     const loose = Math.round(qty * price * 100) / 100
     const disc = Math.round(loose * 10) / 100
-    const sets3 = [{ pair_key: P1.id, patch: 'Tapir' }, { pair_key: P2.id, patch: 'Hornbill' }, { pair_key: P1.id, patch: 'Tapir' }]
+    const sets3 = [{ pair_key: P1.id }, { pair_key: P2.id }, { pair_key: P1.id }]
     const chk = await swPhone.call('POST', '/api/cm/xocks-card/check', { staff_id: B, code: CARD, lines: [{ key: P2.id, qty }], gift_sets: sets3 })
     assert.equal(chk.status, 200, chk.raw)
     assert.equal(chk.data.discount_amount, disc)
@@ -270,7 +274,7 @@ async function main() {
   await step('a second cash gift sale (2 sets + loose) for the shift totals', async () => {
     const r = await swPhone.call('POST', '/api/cm/sales', {
       client_id: randomUUID(), shift_id: swShift, staff_id: B, payment: 'cash', cash_received: 100,
-      lines: [{ key: P2.id, qty: 1 }], gift_sets: [{ pair_key: P2.id, patch: 'Tapir' }, { pair_key: P1.id, patch: 'Tapir' }],
+      lines: [{ key: P2.id, qty: 1 }], gift_sets: [{ pair_key: P2.id }, { pair_key: P1.id }],
     })
     assert.equal(r.status, 200, r.raw)
     cardCashSale = r.data.total
@@ -318,7 +322,7 @@ async function main() {
         ${cleanPts}
         delete from public.cm_adjustments where kind = 'opening'; delete from public.cm_opening_draft_lines where true;
         delete from public.stock_transfers where created_at > now() - interval '1 hour' and (reason like 'CM%' or reason like 'Kiosk%' or reason like 'Sunway%' or reason like 'Central Market%');
-        update public.cm_kiosks k set baseline_at = s.baseline_at, baseline_by_staff = s.baseline_by_staff, baseline_by_user = s.baseline_by_user, gift_set_patches = s.gift_set_patches from public._t_gs_kiosks s where s.id = k.id;
+        update public.cm_kiosks k set baseline_at = s.baseline_at, baseline_by_staff = s.baseline_by_staff, baseline_by_user = s.baseline_by_user from public._t_gs_kiosks s where s.id = k.id;
         update public.cm_stock_zones z set display_qty = s.display_qty, back_qty = s.back_qty, active = s.active from public._t_gs_zones s where s.kiosk_id = z.kiosk_id and s.product_id = z.product_id;
         update public.location_stock l set quantity = s.quantity from public._t_gs_ls s where s.location_id = l.location_id and s.product_id = l.product_id;
         delete from public.location_stock l where not exists (select 1 from public._t_gs_ls s where s.location_id = l.location_id and s.product_id = l.product_id);

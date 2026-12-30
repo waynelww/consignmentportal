@@ -82,18 +82,21 @@ export function priceCart(
 // One gift set = 1 pair (any on-list sock) + box + card + 1 patch, at the kiosk's set price.
 // Every GIFT_SET_BUNDLE sets in one sale cost the bundle price (3 for RM69). Set pairs and set
 // patches never count towards or get any other discount; the normal discount (and a Xocks Card)
-// apply to the loose items only. Box and card are packaging (no stock); the patch is unlimited.
+// apply to the loose items only. Box and card are packaging (no stock). The patch is added
+// automatically: one line of the till's unlimited PATCHES product per set, at RM0. The PT never
+// types or picks it; the customer chooses the physical patch from the board (no design recorded).
 // cm_record_sale re-checks the set price, the 3-for price and the total in SQL.
 
 export const GIFT_SET_BUNDLE = 3
 export const GIFT_SET_MAX = 30
-export const GIFT_PATCH_MAX = 40
+/** The name of a gift set's patch line on the sale (no design is recorded). */
+export const GIFT_PATCH_NAME = 'Patch (gift set)'
 
-/** A kiosk's gift set settings (cm_kiosks.gift_set_*). */
-export interface GiftSetConfig { enabled: boolean; price: number; bundle_price: number; patches: string[] }
+/** A kiosk's gift set settings (cm_kiosks.gift_set_enabled / _price / _bundle_price). */
+export interface GiftSetConfig { enabled: boolean; price: number; bundle_price: number }
 
-/** One gift set as the till sends it: the pair's tile id and the patch design. */
-export interface GiftSetInput { pair_key: string; patch: string }
+/** One gift set as the till sends it: the pair's tile id. The patch is added by the server. */
+export interface GiftSetInput { pair_key: string }
 
 /** Shown (and returned by the API) when a kiosk without gift sets is sent one. */
 export const GIFT_SET_OFF_MESSAGE = 'Gift set tak dijual di kiosk ini. / Gift sets are not sold at this kiosk.'
@@ -105,12 +108,6 @@ export function giftSetTotals(n: number, cfg: Pick<GiftSetConfig, 'price' | 'bun
   const list = n * price
   const total = Math.floor(n / GIFT_SET_BUNDLE) * bundle + (n % GIFT_SET_BUNDLE) * price
   return { list: fromSen(list), total: fromSen(total), saving: fromSen(list - total) }
-}
-
-/** The patch line's name on the sale, e.g. "Patch Tapir". */
-export function giftPatchName(patch: string): string {
-  const p = patch.trim().replace(/\s+/g, ' ')
-  return /^patch\b/i.test(p) ? p : `Patch ${p}`
 }
 
 /** The tiles a gift set pair can be: on-list socks (not patches, not add-ons). */
@@ -170,19 +167,14 @@ export function priceSale(
   const items: PricedItem[] = []
   sets.forEach((g, i) => {
     const pair = tiles.find((t) => t.id === g?.pair_key)
-    const patch = typeof g?.patch === 'string' ? g.patch.trim() : ''
     if (!pair || !isGiftPairTile(pair)) { items.length = 0; return }
-    if (!patch || patch.length > GIFT_PATCH_MAX) { items.length = 0; return }
     items.push(
       { product_id: pair.product_id, sku: pair.sku, name: pair.name, kind: 'gift_pair', qty: 1, stock_qty: pair.stock_per_unit, unit_price: gift.price, is_pair: true, gift_set_no: i + 1 },
-      { product_id: patchTile.product_id, sku: patchTile.sku, name: giftPatchName(patch), kind: 'gift_patch', qty: 1, stock_qty: 0, unit_price: 0, is_pair: false, gift_set_no: i + 1 },
+      { product_id: patchTile.product_id, sku: patchTile.sku, name: GIFT_PATCH_NAME, kind: 'gift_patch', qty: 1, stock_qty: 0, unit_price: 0, is_pair: false, gift_set_no: i + 1 },
     )
   })
   if (items.length !== sets.length * 2) {
-    const badPair = sets.find((g) => { const t = tiles.find((x) => x.id === g?.pair_key); return !t || !isGiftPairTile(t) })
-    return { ok: false, error: badPair
-      ? 'A gift set pair is not a sock on this kiosk\'s list any more. Remove the set and try again.'
-      : 'Pick a patch for every gift set.' }
+    return { ok: false, error: 'A gift set pair is not a sock on this kiosk\'s list any more. Remove the set and try again.' }
   }
 
   const g = giftSetTotals(sets.length, gift)

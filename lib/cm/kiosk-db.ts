@@ -24,10 +24,9 @@ export interface KioskRow {
   gift_set_enabled: boolean
   gift_set_price: number
   gift_set_bundle_price: number
-  gift_set_patches: string[]
 }
 
-export const KIOSK_COLS = 'id, code, name, location_id, default_float, default_par, baseline_at, baseline_by_staff, baseline_by_user, test_baseline_at, test_baseline_by_staff, till_start, active, sort, gift_set_enabled, gift_set_price, gift_set_bundle_price, gift_set_patches'
+export const KIOSK_COLS = 'id, code, name, location_id, default_float, default_par, baseline_at, baseline_by_staff, baseline_by_user, test_baseline_at, test_baseline_by_staff, till_start, active, sort, gift_set_enabled, gift_set_price, gift_set_bundle_price'
 
 /** The kiosk code a request asks for (?kiosk= first, then the header). '' = not given. */
 export function requestedKioskCode(req: NextRequest | Request): string {
@@ -48,13 +47,12 @@ function normalise(r: Record<string, unknown>): KioskRow {
     gift_set_enabled: r.gift_set_enabled === true,
     gift_set_price: Number(r.gift_set_price ?? 0),
     gift_set_bundle_price: Number(r.gift_set_bundle_price ?? 0),
-    gift_set_patches: Array.isArray(r.gift_set_patches) ? (r.gift_set_patches as string[]) : [],
   }
 }
 
 /** The kiosk's gift set settings, as the pricing and the till use them. */
 export function giftSetConfigOf(k: KioskRow): GiftSetConfig {
-  return { enabled: k.gift_set_enabled, price: k.gift_set_price, bundle_price: k.gift_set_bundle_price, patches: k.gift_set_patches }
+  return { enabled: k.gift_set_enabled, price: k.gift_set_price, bundle_price: k.gift_set_bundle_price }
 }
 
 export async function loadKiosk(db: SupabaseClient, code: string): Promise<KioskRow | null> {

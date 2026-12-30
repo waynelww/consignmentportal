@@ -1,10 +1,12 @@
 // E2E for the Sunway gift set. On the BUILT app, LOCAL TEST STACK ONLY, invented PTs ("Test PT Gift E2E …").
 // Runs twice, at desktop (1280) and phone (390):
 //   /cm:     sign in, Start shift, Sell: no gift set tile (Central Market never shows it)
-//   /sunway: sign in, Start shift, Sell: the "Gift set (RM29.00)" tile → sheet: Add disabled until pair + patch;
-//            search a pair, Change pair, pick again, patch chip, Add; Scan the pair with the camera (a fake
-//            camera playing an EAN-13 of the pair), patch, Add; a 3rd by search; a 4th then Remove it; a loose
-//            sock; View cart: 3 gift set lines + "3 gift sets RM69.00 −RM18.00"; pay Cash (exact) → server row;
+//   /sunway: sign in, Start shift, Sell: the "Gift set (RM29.00)" tile → sheet ("Includes gift box, card and
+//            1 patch", no patch step): Add disabled until a pair; search a pair, Change pair, pick again, Add;
+//            Scan the pair with the camera (a fake camera playing an EAN-13 of the pair), Add; a 3rd by
+//            search; a 4th then Remove it; cart lines "Gift set · <SKU> + 1 patch · RM29.00"; a loose
+//            sock; View cart: 3 gift set lines + "3 gift sets RM69.00 −RM18.00"; pay Cash (exact) → server row
+//            (each set's patch = the PATCHES product, RM0, "Patch (gift set)");
 //            then 1 set by Card terminal, 1 set by Company QR; Void the QR sale → its pair back on DISPLAY
 //   admin:   Sunway Overview "Gift sets sold today", Shifts column + per-day line, Sales CSV and Shifts CSV
 //            downloads (gift set columns and lines), the shift page (Gift sets stat, item text), Settings →
@@ -103,7 +105,7 @@ function restore() {
         delete from public.products where name = 'Test PATCHES (local E2E)';
         update public.products p set barcode = s.barcode from public._e2e_gift_barcodes s where s.id = p.id and p.barcode is distinct from s.barcode;
         update public.cm_kiosks k set baseline_at = s.baseline_at, baseline_by_staff = s.baseline_by_staff, baseline_by_user = s.baseline_by_user,
-          gift_set_enabled = s.gift_set_enabled, gift_set_price = s.gift_set_price, gift_set_bundle_price = s.gift_set_bundle_price, gift_set_patches = s.gift_set_patches
+          gift_set_enabled = s.gift_set_enabled, gift_set_price = s.gift_set_price, gift_set_bundle_price = s.gift_set_bundle_price
           from public._e2e_gift_kiosks s where s.id = k.id;
         update public.cm_stock_zones z set display_qty = s.display_qty, back_qty = s.back_qty, active = s.active from public._e2e_gift_zones s where s.kiosk_id = z.kiosk_id and s.product_id = z.product_id;
         update public.location_stock l set quantity = s.quantity from public._e2e_gift_ls s where s.location_id = l.location_id and s.product_id = l.product_id;
@@ -168,10 +170,9 @@ async function pickBySearch(page, sku) {
   await tap(sheet(page).getByTestId('gift-pair-option').filter({ hasText: sku }).first())
   await sheet(page).getByRole('button', { name: 'Change pair' }).waitFor()
 }
-async function addSetBySearch(page, sku, patch) {
+async function addSetBySearch(page, sku) {
   await tap(page.getByTestId('gift-set-tile'))
   await pickBySearch(page, sku)
-  await tap(sheet(page).getByTestId('gift-patch-option').filter({ hasText: new RegExp(`^${patch}$`) }))
   await tap(addBtn(page))
   await sheet(page).waitFor({ state: 'detached' })
 }
@@ -223,8 +224,8 @@ async function runAt(browser, width) {
   const vp = { width, height: width === 390 ? 844 : 900 }
   restore()
   psql(`update public.cm_kiosks set baseline_at = coalesce(baseline_at, now()) where code = 'cm'`)
-  // Sunway as on the real system: gift set on (the migration), the patch list set, and the PATCHES product.
-  psql(`update public.cm_kiosks set gift_set_enabled = true, gift_set_price = 29, gift_set_bundle_price = 69, gift_set_patches = array['Tapir','Hornbill','Durian'] where code = 'sunway';
+  // Sunway as on the real system: gift set on (the migration) and the PATCHES product.
+  psql(`update public.cm_kiosks set gift_set_enabled = true, gift_set_price = 29, gift_set_bundle_price = 69 where code = 'sunway';
         insert into public.products (sku, name, category, color, selling_price, cost_price, is_active)
           select 'PATCHES', 'Test PATCHES (local E2E)', 'ankle', '-', 4, 1, true where not exists (select 1 from public.products where sku ilike 'PATCHES' and is_active);`)
   ok(psql(`select gift_set_enabled from public.cm_kiosks where code = 'cm'`) === 'f', 'CM gift set off')
@@ -279,32 +280,34 @@ async function runAt(browser, width) {
     ok(t.includes('Gift set (RM29.00)') && t.includes('3 for RM69.00'), t)
     if (width === 390) await noSideways(pB)
   })
-  await check(S, '/sunway gift sheet: Add disabled until pair and patch; search, Change pair, pick again, patch chip, Add', async () => {
+  await check(S, '/sunway gift sheet: "Includes gift box, card and 1 patch", no patch step; Add disabled until a pair; search, Change pair, pick again, Add', async () => {
     await tap(pB.getByTestId('gift-set-tile'))
     await sheet(pB).waitFor()
+    ok((await sheet(pB).getByTestId('gift-set-includes').innerText()).trim() === 'Includes gift box, card and 1 patch.', 'includes text')
+    const txt = await sheet(pB).innerText()
+    ok(!/pick the patch/i.test(txt), 'no "Pick the patch" step')
+    ok(await sheet(pB).getByTestId('gift-patch-option').count() === 0 && await sheet(pB).getByLabel('Patch design').count() === 0, 'no patch buttons or typed field')
     ok(await addBtn(pB).isDisabled(), 'Add enabled with nothing picked')
     await pickBySearch(pB, P1)
-    ok(await addBtn(pB).isDisabled(), 'Add enabled without a patch')
+    ok(await addBtn(pB).isEnabled(), 'Add disabled with a pair picked')
     await tap(sheet(pB).getByRole('button', { name: 'Change pair' }))
     await sheet(pB).getByLabel('Search the pair').waitFor()
+    ok(await addBtn(pB).isDisabled(), 'Add enabled after Change pair')
     await pickBySearch(pB, P1)
-    const patches = await sheet(pB).getByTestId('gift-patch-option').allInnerTexts()
-    ok(patches.join(',') === 'Tapir,Hornbill,Durian', `patches: ${patches}`)
-    await tap(sheet(pB).getByTestId('gift-patch-option').filter({ hasText: /^Tapir$/ }))
     ok(await addBtn(pB).isEnabled(), 'Add still disabled')
+    if (process.env.SHOTS_OK) await pB.screenshot({ path: path.join(process.env.SHOTS_OK, `${width}-gift-sheet.png`) })
     ok((await addBtn(pB).innerText()).includes('RM29.00'), 'Add shows RM29.00')
     if (width === 390) await noSideways(pB)
     await tap(addBtn(pB))
     await sheet(pB).waitFor({ state: 'detached' })
     ok((await pB.getByTestId('gift-set-tile').innerText()).includes('1'), 'tile badge 1')
   })
-  await check(S, '/sunway gift sheet: Scan the pair with the camera (EAN-13 on a fake camera) → pair picked; Hornbill; Add', async () => {
+  await check(S, '/sunway gift sheet: Scan the pair with the camera (EAN-13 on a fake camera) → pair picked; Add', async () => {
     await tap(pB.getByTestId('gift-set-tile'))
     await tap(sheet(pB).getByRole('button', { name: 'Scan the pair' }))
     await sheet(pB).getByRole('button', { name: 'Change pair' }).waitFor({ timeout: 20000 })
     ok((await sheet(pB).innerText()).includes(P2), `scanned pair is ${P2}`)
     await pB.getByRole('button', { name: 'Close scanner' }).click({ timeout: 1500 }).catch(() => {})
-    await tap(sheet(pB).getByTestId('gift-patch-option').filter({ hasText: /^Hornbill$/ }))
     await tap(addBtn(pB))
     await sheet(pB).waitFor({ state: 'detached' })
   })
@@ -312,8 +315,8 @@ async function runAt(browser, width) {
     await tap(pB.getByTestId('gift-set-tile'))
     await tap(sheet(pB).locator('..').locator('..').getByRole('button', { name: 'Close' }).first())
     await sheet(pB).waitFor({ state: 'detached' })
-    await addSetBySearch(pB, P3, 'Durian')
-    await addSetBySearch(pB, P1, 'Tapir')
+    await addSetBySearch(pB, P3)
+    await addSetBySearch(pB, P1)
     await tap(pB.getByRole('button', { name: /^View cart · 4 items/ }))
     ok(await pB.getByTestId('gift-set-line').count() === 4, '4 gift set lines')
     const s = await pB.getByTestId('gift-set-saving').innerText()
@@ -321,7 +324,8 @@ async function runAt(browser, width) {
     await tap(pB.getByRole('button', { name: 'Remove gift set 4' }))
     ok(await pB.getByTestId('gift-set-line').count() === 3, '3 gift set lines after Remove')
     const lines = await pB.getByTestId('gift-set-line').allInnerTexts()
-    ok(lines[0].includes(`Gift set · ${P1} + Patch Tapir`) && lines[1].includes(`Gift set · ${P2} + Patch Hornbill`) && lines[2].includes(`Gift set · ${P3} + Patch Durian`), lines.join(' / '))
+    ok([P1, P2, P3].every((sku, i) => lines[i].includes(`Gift set · ${sku} + 1 patch · RM29.00`)), lines.join(' / '))
+    if (process.env.SHOTS_OK) await pB.screenshot({ path: path.join(process.env.SHOTS_OK, `${width}-gift-cart.png`) })
     if (width === 390) await noSideways(pB)
     await tap(pB.getByRole('button', { name: 'Back' }).first())
     await pB.getByTestId('gift-set-tile').waitFor()
@@ -339,10 +343,15 @@ async function runAt(browser, width) {
     ok(Number(sub) === Math.round((loose + 87) * 100) / 100 && Number(total) === Math.round((loose + 69 - Number(disc)) * 100) / 100, `sub ${sub} total ${total}`)
     const after = [P1, P2, P3, LOOSE].map(display)
     ok(after.join() === [before[0] - 1, before[1] - 1, before[2] - 1, before[3] - 1].join(), `display ${before} → ${after}`)
+    const patchRows = psql(`select string_agg(i.sku || ':' || i.name || ':' || i.qty || ':' || i.unit_price || ':' || (i.product_id = p.id), ',' order by i.gift_set_no)
+      from public.cm_sale_items i join public.cm_sales s on s.id = i.sale_id
+      join public.products p on p.sku ilike 'PATCHES' and p.is_active
+      where s.staff_id = '${B}' and i.kind = 'gift_patch'`)
+    ok(patchRows === ['PATCHES:Patch (gift set):1:0.00:true', 'PATCHES:Patch (gift set):1:0.00:true', 'PATCHES:Patch (gift set):1:0.00:true'].join(','), `gift_patch rows: ${patchRows}`)
     clean(wB, '/sunway cash sale')
   })
   await check(S, '/sunway: 1 set paid by Card terminal (RM29.00, no 3-for)', async () => {
-    await addSetBySearch(pB, P1, 'Hornbill')
+    await addSetBySearch(pB, P1)
     ok(await pB.getByTestId('gift-set-saving').count() === 0, 'no saving line for 1 set')
     await pay(pB, 'Card terminal', false)
     ok(await waitFor(() => salesBy(B), 2) === 2, 'two sales')
@@ -350,7 +359,7 @@ async function runAt(browser, width) {
     ok(method === 'card' && Number(total) === 29 && Number(sets) === 1 && Number(saving) === 0, `${method} ${total} ${sets} ${saving}`)
   })
   await check(S, '/sunway: 1 set paid by Company QR (RM29.00)', async () => {
-    await addSetBySearch(pB, P3, 'Tapir')
+    await addSetBySearch(pB, P3)
     await pay(pB, 'Company QR', false)
     ok(await waitFor(() => salesBy(B), 3) === 3, 'three sales')
     const [, method, , , total, sets] = lastSale(B)
@@ -363,7 +372,7 @@ async function runAt(browser, width) {
     const before = display(P3)
     await tap(homeBtn(pB, 'Void'))
     const row = pB.getByRole('button').filter({ hasText: 'Gift set' }).filter({ hasText: 'qr' }).first()
-    ok((await row.innerText()).includes(`Gift set · ${P3} + Patch Tapir`), await row.innerText())
+    ok((await row.innerText()).includes(`Gift set · ${P3} + 1 patch`), await row.innerText())
     await tap(row)
     await tap(pB.getByRole('button', { name: 'Wrong item rung up' }))
     await tap(pB.getByRole('button', { name: 'Void this sale' }))
@@ -413,7 +422,7 @@ async function runAt(browser, width) {
     const [head, ...rows] = sales.trim().split('\n')
     for (const c of ['gift_sets', 'gift_set_total', 'gift_set_saving']) ok(head.includes(c), `Sales CSV header misses ${c}`)
     const cash = rows.find((r) => r.includes(',cash,') && r.includes('Gift set 3'))
-    ok(cash && cash.includes(`Gift set 1 · ${P1} + Patch Tapir`) && cash.includes(`Gift set 2 · ${P2} + Patch Hornbill`) && cash.includes(',3,69,18,'), `cash row: ${cash}`)
+    ok(cash && cash.includes(`Gift set 1 · ${P1} + 1 patch`) && cash.includes(`Gift set 2 · ${P2} + 1 patch`) && cash.includes(`Gift set 3 · ${P3} + 1 patch`) && !/Tapir|Hornbill/.test(cash) && cash.includes(',3,69,18,'), `cash row: ${cash}`)
     const [sh, ...srows] = parseCsv(await download('Download CSV'))
     const col = sh.indexOf('gift_sets'), tot = sh.indexOf('gift_set_total'), pt = sh.indexOf('pt_name')
     ok(col > 0 && tot > 0, 'Shifts CSV gift set columns')
@@ -427,21 +436,22 @@ async function runAt(browser, width) {
     await pAd.waitForLoadState('networkidle').catch(() => {})
     const text = await pAd.locator('main').innerText()
     ok(/Gift sets\s*\n?\s*4/.test(text), 'Gift sets stat 4')
-    ok(text.includes(`Gift set 1 · ${P1} + Patch Tapir`), 'item text names the set')
+    ok(text.includes(`Gift set 1 · ${P1} + 1 patch`), 'item text names the set')
     if (width === 390) await noSideways(pAd)
     clean(wAd, 'shift detail')
   })
-  await check(S, 'admin Sunway Settings → Gift set tab: shows on/29/69/patches; refuses 3-set price > 3 singles; saves RM30/RM75; put back', async () => {
+  await check(S, 'admin Sunway Settings → Gift set tab: shows on/29/69, no patch list; refuses 3-set price > 3 singles; saves RM30/RM75; put back', async () => {
     await pAd.goto(`${APP}/admin/sunway/settings`)
     await tap(pAd.getByRole('button', { name: /^Gift set/ }).first())
     const form = pAd.getByTestId('gift-set-settings')
     await form.waitFor()
     // The form fills in once the settings have loaded.
-    ok(await waitForAsync(async () => (await form.getByLabel('Patch designs').inputValue()) !== '', true), 'settings loaded')
+    ok(await waitForAsync(async () => (await form.getByLabel('Price per set').inputValue()) !== '', true), 'settings loaded')
     ok(await form.getByLabel('Gift set on at this kiosk').isChecked(), 'checkbox on')
     ok((await form.locator('label').first().innerText()).includes('Sunway Pyramid (shows'), 'label spacing')
     ok(await form.getByLabel('Price per set').inputValue() === '29' || await form.getByLabel('Price per set').inputValue() === '29.00', 'price 29')
-    ok((await form.getByLabel('Patch designs').inputValue()).split('\n').join(',') === 'Tapir,Hornbill,Durian', 'patches')
+    ok(await form.getByLabel('Patch designs').count() === 0 && await form.locator('textarea').count() === 0, 'no patch list')
+    ok((await pAd.getByTestId('gift-set-settings').locator('..').innerText()).includes('The patch is added automatically'), 'automatic patch note')
     await form.getByLabel('Price for 3 sets').fill('90')
     await tap(form.getByRole('button', { name: 'Save gift set' }))
     await pAd.getByText('The 3-set price cannot be more than 3 single sets').first().waitFor()

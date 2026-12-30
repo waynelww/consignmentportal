@@ -16,7 +16,7 @@ const Body = z.object({
   staff_id: z.string().uuid(),
   code: z.string().min(4).max(40),
   lines: z.array(z.object({ key: z.string().min(1).max(64), qty: z.number().int() })).default([]),
-  gift_sets: z.array(z.object({ pair_key: z.string().min(1).max(64), patch: z.string().max(80) })).max(GIFT_SET_MAX).default([]),
+  gift_sets: z.array(z.object({ pair_key: z.string().min(1).max(64) })).max(GIFT_SET_MAX).default([]),
 })
 
 // POST /api/cm/xocks-card/check — the till asks whether a Xocks Card applies to the cart.

@@ -1,13 +1,14 @@
 // npx tsx scripts/test-cm-gift-set.ts — pins the gift set (Sunway) pricing and its report text:
 // 1/2/3/4/6 sets with the 3-for price, sets + loose socks with every discount type (the discount
-// applies to loose items only; set pairs and set patches never count), the patch in a set is
-// never priced or counted for addon_free, a client price is ignored, a kiosk with gift sets off
-// refuses them, the cash message gift line and the admin item text.
+// applies to loose items only; set pairs and set patches never count), the patch is added
+// automatically (the PATCHES product, RM0, no design), never priced or counted for addon_free, a
+// client price or patch is ignored, a kiosk with gift sets off refuses them, the cash message gift
+// line and the admin item text.
 import assert from 'node:assert/strict'
 import { buildPosProducts, type RawProduct } from '../lib/pos/catalog'
 import type { PosDiscount } from '../lib/pos/discounts'
 import {
-  GIFT_SET_MAX, GIFT_SET_OFF_MESSAGE, giftPatchName, giftSetTotals, isGiftPairTile, priceCart, priceSale,
+  GIFT_PATCH_NAME, GIFT_SET_MAX, GIFT_SET_OFF_MESSAGE, giftSetTotals, isGiftPairTile, priceCart, priceSale,
   type GiftSetConfig, type GiftSetInput,
 } from '../lib/cm/pricing'
 import { buildCashMessage } from '../lib/cm/cash-count'
@@ -29,9 +30,9 @@ const tiles = buildPosProducts([
   { product: raw('k', 'K02', 'Kids Series - Blue', 9.9, 'kids'), qty: 0 },
   { product: raw('t', 'TOTE', 'Tote Bag', 15), qty: 50 },
 ], patch)
-const ON: GiftSetConfig = { enabled: true, price: 29, bundle_price: 69, patches: ['Tapir', 'Hornbill'] }
+const ON: GiftSetConfig = { enabled: true, price: 29, bundle_price: 69 }
 const OFF: GiftSetConfig = { ...ON, enabled: false }
-const sets = (n: number, pair = 'h'): GiftSetInput[] => Array.from({ length: n }, (_, i) => ({ pair_key: pair, patch: i % 2 ? 'Hornbill' : 'Tapir' }))
+const sets = (n: number, pair = 'h'): GiftSetInput[] => Array.from({ length: n }, () => ({ pair_key: pair }))
 const ok = <T extends { ok: boolean }>(r: T): Extract<T, { ok: true }> => {
   assert.ok(r.ok, `expected ok, got ${JSON.stringify(r)}`)
   return r as Extract<T, { ok: true }>
@@ -50,15 +51,14 @@ check('3 for RM69: 1, 2, 3, 4, 5, 6, 7 sets', () => {
   }
 })
 
-check('each set is a gift_pair (set price, takes the pair off display) + a gift_patch (RM0, no stock)', () => {
+check('each set is a gift_pair (set price, takes the pair off display) + an automatic gift_patch (PATCHES, RM0, no stock)', () => {
   const s = ok(priceSale(tiles, [], sets(2), [], null, ON))
   const pairs = s.items.filter((i) => i.kind === 'gift_pair')
   const patches = s.items.filter((i) => i.kind === 'gift_patch')
   assert.deepEqual(pairs.map((p) => [p.sku, p.unit_price, p.qty, p.stock_qty, p.is_pair, p.gift_set_no]), [['H26', 29, 1, 1, true, 1], ['H26', 29, 1, 1, true, 2]])
-  assert.deepEqual(patches.map((p) => [p.sku, p.name, p.unit_price, p.stock_qty, p.is_pair, p.gift_set_no]),
-    [['PATCHES', 'Patch Tapir', 0, 0, false, 1], ['PATCHES', 'Patch Hornbill', 0, 0, false, 2]])
-  assert.equal(giftPatchName('  patch  Tapir '), 'patch Tapir')
-  assert.equal(giftPatchName('Rimau  Malaya'), 'Patch Rimau Malaya')
+  assert.equal(GIFT_PATCH_NAME, 'Patch (gift set)')
+  assert.deepEqual(patches.map((p) => [p.product_id, p.sku, p.name, p.qty, p.unit_price, p.stock_qty, p.is_pair, p.gift_set_no]),
+    [['patch-id', 'PATCHES', 'Patch (gift set)', 1, 0, 0, false, 1], ['patch-id', 'PATCHES', 'Patch (gift set)', 1, 0, 0, false, 2]])
 })
 
 check('any on-list pair can be a set pair (Ankle, Half, Design, Kids); add-ons and patches cannot', () => {
@@ -68,17 +68,23 @@ check('any on-list pair can be a set pair (Ankle, Half, Design, Kids); add-ons a
   assert.equal(isGiftPairTile(tiles.find((t) => t.id === 't')!), false)
   assert.equal(isGiftPairTile(tiles.find((t) => t.id === 'patch-id')!), false)
   for (const bad of ['t', 'patch-id', 'free6patches', 'nope']) {
-    const r = priceSale(tiles, [], [{ pair_key: bad, patch: 'Tapir' }], [], null, ON)
+    const r = priceSale(tiles, [], [{ pair_key: bad }], [], null, ON)
     assert.equal(r.ok, false, bad)
   }
 })
 
-check('a set needs a patch (1..40 chars); at most 30 sets', () => {
-  assert.equal(priceSale(tiles, [], [{ pair_key: 'a', patch: '  ' }], [], null, ON).ok, false)
-  assert.equal(priceSale(tiles, [], [{ pair_key: 'a', patch: 'x'.repeat(41) }], [], null, ON).ok, false)
-  assert.equal(priceSale(tiles, [], [{ pair_key: 'a', patch: 'Tapir' }, { pair_key: 'a', patch: '' }], [], null, ON).ok, false)
+check('the patch is never chosen: a patch sent by the phone (old queued sale) is ignored; at most 30 sets', () => {
+  const old = [{ pair_key: 'a', patch: 'Tapir' }, { pair_key: 'a', patch: '' }] as unknown as GiftSetInput[]
+  const s = ok(priceSale(tiles, [], old, [], null, ON))
+  assert.ok(s.items.filter((i) => i.kind === 'gift_patch').every((i) => i.name === GIFT_PATCH_NAME && i.sku === 'PATCHES'))
   assert.ok(priceSale(tiles, [], sets(GIFT_SET_MAX), [], null, ON).ok)
   assert.equal(priceSale(tiles, [], sets(GIFT_SET_MAX + 1), [], null, ON).ok, false)
+})
+
+check('no PATCHES product on the till: a gift set is refused', () => {
+  const noPatch = buildPosProducts([{ product: raw('a', 'A18', 'Plain Series - Grey', 12.9), qty: 50 }], null)
+  const r = priceSale(noPatch, [], [{ pair_key: 'a' }], [], null, ON)
+  assert.equal(r.ok, false)
 })
 
 check('gift sets off (Central Market): refused with GIFT_SET_OFF; loose sales unchanged', () => {
@@ -94,9 +100,9 @@ check('gift sets off (Central Market): refused with GIFT_SET_OFF; loose sales un
 })
 
 check('the server ignores any price the phone sends', () => {
-  const tampered = [{ pair_key: 'h', patch: 'Tapir', price: 1, unit_price: 0, total: 1 }] as unknown as GiftSetInput[]
+  const tampered = [{ pair_key: 'h', patch: 'Tapir', price: 1, unit_price: 0, total: 1, patch_price: 4 }] as unknown as GiftSetInput[]
   const s = ok(priceSale(tiles, [], tampered, [], null, ON))
-  assert.equal(s.total, 29); assert.equal(s.items[0].unit_price, 29)
+  assert.equal(s.total, 29); assert.equal(s.items[0].unit_price, 29); assert.equal(s.items[1].unit_price, 0)
 })
 
 // Every discount type: 2 loose A18 (12.90) + 3 sets. The discount is what it would be on the
@@ -114,7 +120,7 @@ const DISCOUNTS: [PosDiscount, number | null][] = [
 ]
 check('sets + loose socks with each discount type: loose only discounted, set pairs never counted', () => {
   for (const [disc, amount] of DISCOUNTS) {
-    const setPairs: GiftSetInput[] = [{ pair_key: 'a', patch: 'Tapir' }, { pair_key: 'd', patch: 'Tapir' }, { pair_key: 'h', patch: 'Tapir' }]
+    const setPairs: GiftSetInput[] = [{ pair_key: 'a' }, { pair_key: 'd' }, { pair_key: 'h' }]
     const s = ok(priceSale(tiles, LOOSE, setPairs, [disc], disc.id, ON))
     const alone = ok(priceCart(tiles, LOOSE, [disc], disc.id))
     assert.equal(s.discount_amount, alone.discount_amount, disc.id)
@@ -134,7 +140,7 @@ check('group_percent on loose Design socks still works next to sets', () => {
   assert.equal(s.discount_amount, 1.9); assert.equal(s.total, 19 - 1.9 + 29)
 })
 
-check('a set patch is never priced and never counts for addon_free', () => {
+check('the automatic set patch is never priced and never counts for addon_free', () => {
   const addon = d('addon', 'addon_free', { patches: 2 })
   // 1 loose patch + 3 set patches: still only 1 paid patch, so addon_free does not qualify.
   const one = ok(priceSale(tiles, [{ key: 'a', qty: 1 }, { key: 'patch-id', qty: 1 }], sets(3), [addon], 'addon', ON))
@@ -173,14 +179,14 @@ check('admin item text: one line per set, then the loose items', () => {
   const items = [
     { sku: 'A18', name: 'Plain', kind: 'stock', qty: 2 },
     { sku: 'H26', name: 'Half', kind: 'gift_pair', qty: 1, gift_set_no: 2 },
-    { sku: 'PATCHES', name: 'Patch Hornbill', kind: 'gift_patch', qty: 1, gift_set_no: 2 },
+    { sku: 'PATCHES', name: 'Patch (gift set)', kind: 'gift_patch', qty: 1, gift_set_no: 2 },
     { sku: 'D01', name: 'Design', kind: 'gift_pair', qty: 1, gift_set_no: 1 },
-    { sku: 'PATCHES', name: 'Patch Tapir', kind: 'gift_patch', qty: 1, gift_set_no: 1 },
+    { sku: 'PATCHES', name: 'Patch (gift set)', kind: 'gift_patch', qty: 1, gift_set_no: 1 },
   ]
-  assert.deepEqual(giftSetsOf(items), [{ no: 1, pair: 'D01', patch: 'Patch Tapir' }, { no: 2, pair: 'H26', patch: 'Patch Hornbill' }])
-  assert.equal(describeSaleItems(items), 'Gift set 1 · D01 + Patch Tapir, Gift set 2 · H26 + Patch Hornbill, A18×2')
+  assert.deepEqual(giftSetsOf(items), [{ no: 1, pair: 'D01' }, { no: 2, pair: 'H26' }])
+  assert.equal(describeSaleItems(items), 'Gift set 1 · D01 + 1 patch, Gift set 2 · H26 + 1 patch, A18×2')
   assert.equal(describeSaleItems(items, { sep: '; ', withKind: true }),
-    'Gift set 1 · D01 + Patch Tapir; Gift set 2 · H26 + Patch Hornbill; A18 x2 (stock)')
+    'Gift set 1 · D01 + 1 patch; Gift set 2 · H26 + 1 patch; A18 x2 (stock)')
 })
 
 check('SQL refusals map to BM/EN messages', () => {

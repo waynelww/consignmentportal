@@ -47,7 +47,7 @@ export interface CmCatalog {
   discounts: PosDiscount[]
   /** Missing in a catalogue cached before write-offs / exchanges shipped. */
   returnable?: PtReturnable[]
-  /** This kiosk's gift set (price, 3-set price, patch designs). Null / missing = no gift set tile. */
+  /** This kiosk's gift set (on/off, price, 3-set price; the patch is automatic). Null / missing = no gift set tile. */
   gift_set?: GiftSetConfig | null
 }
 
@@ -116,7 +116,7 @@ export interface SalePayload {
   staff_id: string // the PT ringing the sale (stamped on the sale)
   payment: CmPayment
   lines: CmCartLine[]
-  /** Gift sets: the pair's tile id + the patch design. Missing on sales queued before gift sets. */
+  /** Gift sets: the pair's tile id (the server adds the patch). Missing on sales queued before gift sets. */
   gift_sets?: GiftSetInput[]
   discount_id: string | null
   /** Xocks Card code (one discount per sale: never with discount_id). */

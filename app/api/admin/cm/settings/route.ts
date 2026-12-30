@@ -2,7 +2,7 @@ import { type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { requireCmAdminKiosk } from '@/lib/cm/auth'
 import { apiError, dbError, json, readBody } from '@/lib/cm/admin-http'
-import { GIFT_PATCH_MAX, GIFT_SET_BUNDLE } from '@/lib/cm/pricing'
+import { GIFT_SET_BUNDLE } from '@/lib/cm/pricing'
 import { toSen } from '@/lib/cm/money'
 
 export async function GET(request: NextRequest) {
@@ -29,7 +29,6 @@ export async function GET(request: NextRequest) {
     gift_set_enabled: kiosk.gift_set_enabled,
     gift_set_price: kiosk.gift_set_price,
     gift_set_bundle_price: kiosk.gift_set_bundle_price,
-    gift_set_patches: kiosk.gift_set_patches,
   })
 }
 
@@ -40,11 +39,11 @@ const SettingsSchema = z.object({
   // Flag a PT with MORE than this many write-offs / exchanges in one shift.
   writeoff_flag_threshold: z.number().int().min(0).max(99).optional(),
   exchange_flag_threshold: z.number().int().min(0).max(99).optional(),
-  // Gift set (per kiosk): on/off, set price, 3-set price, the patch designs the till shows.
+  // Gift set (per kiosk): on/off, set price, 3-set price. (The patch is automatic: no list;
+  // cm_kiosks.gift_set_patches stays in the database, unused.)
   gift_set_enabled: z.boolean().optional(),
   gift_set_price: z.number().positive().max(9_999.99).optional(),
   gift_set_bundle_price: z.number().positive().max(29_999.97).optional(),
-  gift_set_patches: z.array(z.string().max(GIFT_PATCH_MAX)).max(60).optional(),
 })
 
 /**
@@ -66,11 +65,6 @@ export async function PUT(request: NextRequest) {
   if (g.gift_set_enabled !== undefined) kioskUpdate.gift_set_enabled = g.gift_set_enabled
   if (g.gift_set_price !== undefined) kioskUpdate.gift_set_price = g.gift_set_price
   if (g.gift_set_bundle_price !== undefined) kioskUpdate.gift_set_bundle_price = g.gift_set_bundle_price
-  if (g.gift_set_patches !== undefined) {
-    const seen = new Set<string>()
-    kioskUpdate.gift_set_patches = g.gift_set_patches.map((p) => p.trim().replace(/\s+/g, ' '))
-      .filter((p) => p && !seen.has(p.toLowerCase()) && seen.add(p.toLowerCase()))
-  }
   if (g.gift_set_price !== undefined || g.gift_set_bundle_price !== undefined) {
     const price = toSen(g.gift_set_price ?? kiosk.gift_set_price)
     const bundle = toSen(g.gift_set_bundle_price ?? kiosk.gift_set_bundle_price)
@@ -84,13 +78,13 @@ export async function PUT(request: NextRequest) {
 
   let k: Record<string, unknown> = {
     default_float: kiosk.default_float, default_par: kiosk.default_par, gift_set_enabled: kiosk.gift_set_enabled,
-    gift_set_price: kiosk.gift_set_price, gift_set_bundle_price: kiosk.gift_set_bundle_price, gift_set_patches: kiosk.gift_set_patches,
+    gift_set_price: kiosk.gift_set_price, gift_set_bundle_price: kiosk.gift_set_bundle_price,
   }
   if (Object.keys(kioskUpdate).length > 0) {
     const { data, error } = await db.from('cm_kiosks')
       .update({ ...kioskUpdate, updated_at: now })
       .eq('id', kiosk.id)
-      .select('default_float, default_par, gift_set_enabled, gift_set_price, gift_set_bundle_price, gift_set_patches')
+      .select('default_float, default_par, gift_set_enabled, gift_set_price, gift_set_bundle_price')
       .single()
     if (error) return dbError(error, kiosk.name)
     k = data
@@ -109,6 +103,5 @@ export async function PUT(request: NextRequest) {
     gift_set_enabled: k.gift_set_enabled === true,
     gift_set_price: Number(k.gift_set_price),
     gift_set_bundle_price: Number(k.gift_set_bundle_price),
-    gift_set_patches: (k.gift_set_patches as string[] | null) ?? [],
   })
 }

@@ -22,8 +22,9 @@ const Body = z.object({
   staff_id: z.string().uuid(),
   payment: z.enum(['cash', 'card', 'qr']),
   lines: z.array(z.object({ key: z.string().min(1).max(64), qty: z.number().int() })).default([]),
-  // Gift sets (kiosks with gift sets on): the pair's tile id + the patch design. Priced here.
-  gift_sets: z.array(z.object({ pair_key: z.string().min(1).max(64), patch: z.string().max(80) })).max(GIFT_SET_MAX).default([]),
+  // Gift sets (kiosks with gift sets on): the pair's tile id only; the server adds the patch
+  // (PATCHES product, RM0) and prices the set. A `patch` field from an older queued sale is ignored.
+  gift_sets: z.array(z.object({ pair_key: z.string().min(1).max(64) })).max(GIFT_SET_MAX).default([]),
   discount_id: z.string().uuid().nullable().optional(),
   // Xocks Card code. One discount per sale: never combined with discount_id.
   voucher_code: z.string().min(4).max(40).nullable().optional(),

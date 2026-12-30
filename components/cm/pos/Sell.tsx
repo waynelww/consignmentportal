@@ -14,7 +14,7 @@ import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { POS_CHIPS, chipMatches, type PosChip, type PosProduct } from '@/lib/pos/catalog'
 import { evaluateDiscount, type DiscountLine, type PosDiscount } from '@/lib/pos/discounts'
-import { priceSale, giftPatchName, isGiftPairTile, GIFT_SET_BUNDLE, GIFT_PATCH_MAX, type GiftSetConfig, type GiftSetInput } from '@/lib/cm/pricing'
+import { priceSale, isGiftPairTile, GIFT_SET_BUNDLE, type GiftSetConfig, type GiftSetInput } from '@/lib/cm/pricing'
 import { addOne, EMPTY_CART, type CartState } from '@/lib/cm/cart'
 import { isUnavailable, resolveScan, scanFeedback } from '@/lib/cm/scan'
 import type { CmCatalog, CmCartLine, CmPayment, PtTile } from '@/lib/cm/client-types'
@@ -306,8 +306,8 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
                     <div key={`gift-${i}`} data-testid="gift-set-line" className="flex items-center gap-3 px-4 py-3">
                       <div className="w-14 h-14 rounded-lg shrink-0 bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600"><Gift className="w-6 h-6" /></div>
                       <div className="flex-1 min-w-0">
-                        <p className="text-sm font-semibold text-gray-900 truncate">Gift set · {t?.sku ?? '?'} + {giftPatchName(g.patch)}</p>
-                        <p className="text-xs text-gray-400 truncate">{t ? splitName(t.name).title : 'Not on the list any more'} · {rm(gift.price)}</p>
+                        <p className="text-sm font-semibold text-gray-900 break-words">Gift set · {t?.sku ?? '?'} + 1 patch · {rm(gift.price)}</p>
+                        <p className="text-xs text-gray-400 truncate">{t ? splitName(t.name).title : 'Not on the list any more'} · gift box + card</p>
                       </div>
                       <button onClick={() => removeGiftSet(i)} className="h-11 px-3 rounded-lg text-sm font-medium text-red-600 active:bg-red-50" aria-label={`Remove gift set ${i + 1}`}>Remove</button>
                     </div>
@@ -415,7 +415,7 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
             giftSets,
             lines: [
               // This device's sale record (void list): one line per gift set, then the loose items.
-              ...giftSets.map((g, i) => ({ key: `gift:${i + 1}`, name: `Gift set · ${tilesById.get(g.pair_key)?.sku ?? g.pair_key} + ${giftPatchName(g.patch)}`, qty: 1 })),
+              ...giftSets.map((g, i) => ({ key: `gift:${i + 1}`, name: `Gift set · ${tilesById.get(g.pair_key)?.sku ?? g.pair_key} + 1 patch`, qty: 1 })),
               ...cartLines.map((l) => ({ key: l.key, name: tilesById.get(l.key)?.name ?? l.key, qty: l.qty })),
             ],
           })}
@@ -497,15 +497,14 @@ function DiscountList({ discounts, lines, selected, onPick }: {
 }
 
 /**
- * Gift set: pick the pair (scan or search, on-list socks only, same stock gate as a tile) and
- * the patch (the kiosk's patch list, or typed when the admin has not set one up). Both are
- * required. Box and card are packaging: nothing to pick. The server prices the set.
+ * Gift set: pick the pair (scan or search, on-list socks only, same stock gate as a tile), then
+ * Add to cart. The patch is automatic (the server adds the till's Patches item at RM0; the
+ * customer picks the physical patch from the board). Box and card are packaging: nothing to pick.
  */
 function GiftSetSheet({ gift, tiles, online, onClose, onAdd }: {
   gift: GiftSetConfig; tiles: PtTile[]; online: boolean; onClose: () => void; onAdd: (g: GiftSetInput) => void
 }) {
   const [pairId, setPairId] = useState<string | null>(null)
-  const [patch, setPatch] = useState('')
   const [q, setQ] = useState('')
   const [scanning, setScanning] = useState(false)
   const pairs = useMemo(() => tiles.filter((t) => isGiftPairTile(asProduct(t))), [tiles])
@@ -515,15 +514,15 @@ function GiftSetSheet({ gift, tiles, online, onClose, onAdd }: {
     if (!s) return []
     return pairs.filter((t) => t.name.toLowerCase().includes(s) || t.sku.toLowerCase().includes(s)).slice(0, 30)
   }, [pairs, q])
-  const patchOk = patch.trim().length > 0 && patch.trim().length <= GIFT_PATCH_MAX
 
   return (
     <Sheet title={`Gift set (${rm(gift.price)})`} onClose={onClose}>
       <div className="space-y-4" data-testid="gift-set-sheet">
-        <p className="text-xs text-gray-500">1 pair + gift box + card + 1 patch. {GIFT_SET_BUNDLE} sets for {rm(gift.bundle_price)}. A 2nd pair in the box is a normal sale item.</p>
+        <p className="text-sm text-gray-700" data-testid="gift-set-includes">Includes gift box, card and 1 patch.</p>
+        <p className="text-xs text-gray-500">{GIFT_SET_BUNDLE} sets for {rm(gift.bundle_price)}. The customer picks the patch from the board. A 2nd pair in the box is a normal sale item.</p>
 
         <section>
-          <h3 className="text-sm font-bold text-gray-900 mb-2">1. Scan or pick the pair</h3>
+          <h3 className="text-sm font-bold text-gray-900 mb-2">Scan or pick the pair</h3>
           {pair ? (
             <div className="flex items-center gap-3 rounded-xl border-2 border-[#008060] bg-green-50 p-2">
               <TilePhoto url={pair.image_url} className="w-12 h-12 rounded-lg shrink-0" />
@@ -567,25 +566,7 @@ function GiftSetSheet({ gift, tiles, online, onClose, onAdd }: {
           )}
         </section>
 
-        <section>
-          <h3 className="text-sm font-bold text-gray-900 mb-2">2. Pick the patch</h3>
-          {gift.patches.length > 0 ? (
-            <div className="flex flex-wrap gap-2">
-              {gift.patches.map((p) => (
-                <button key={p} onClick={() => setPatch(p)} data-testid="gift-patch-option"
-                  className={cn('min-h-11 px-3.5 rounded-full text-sm font-medium border',
-                    patch === p ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 border-gray-200 active:bg-gray-50')}>
-                  {p}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <input value={patch} onChange={(e) => setPatch(e.target.value)} maxLength={GIFT_PATCH_MAX} placeholder="Patch design (e.g. Tapir)" aria-label="Patch design"
-              className="w-full h-11 rounded-lg border border-gray-300 px-3 text-[16px]" />
-          )}
-        </section>
-
-        <button onClick={() => pair && patchOk && onAdd({ pair_key: pair.id, patch: patch.trim() })} disabled={!pair || !patchOk}
+        <button onClick={() => pair && onAdd({ pair_key: pair.id })} disabled={!pair}
           className="w-full h-14 rounded-xl bg-[#008060] text-white font-semibold disabled:opacity-40">
           Add to cart · {rm(gift.price)}
         </button>
