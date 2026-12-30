@@ -1,4 +1,4 @@
-CM kiosks E2E — 2026-12-30T14:18:57.536Z — 130/130 passed, 264 clicks
+CM kiosks E2E — 2026-12-30T14:28:19.322Z — 130/130 passed, 265 clicks
 PASS | 1280px | admin: Sunway Settings → Go-live opening count → paste, Read list, Display, Preview
 PASS | 1280px | admin: Confirm → Sunway is live with 33 pairs on Display; CM stock untouched
 PASS | 1280px | /cm: sign in with the PIN; header names Central Market
@@ -42,7 +42,7 @@ PASS | 1280px | admin /admin/central-market/pt-pay/staff: title, isolation, safe
 PASS | 1280px | admin /admin/central-market/pt-pay/import: title, isolation, safe buttons clicked, clean
 PASS | 1280px | admin /admin/central-market/settings: title, isolation, safe buttons clicked, clean
 PASS | 1280px | admin /admin/central-market/test-activity: title, isolation, safe buttons clicked, clean
-PASS | 1280px | admin /admin/central-market/shifts/3dbecc52-fd38-4089-8870-f620cd88b049: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/central-market/shifts/78c64036-9587-433e-bcce-df5d9d8e506c: title, isolation, safe buttons clicked, clean
 PASS | 1280px | admin /admin/sunway: title, isolation, safe buttons clicked, clean
 PASS | 1280px | admin /admin/sunway/shifts: title, isolation, safe buttons clicked, clean
 PASS | 1280px | admin /admin/sunway/variance: title, isolation, safe buttons clicked, clean
@@ -59,7 +59,7 @@ PASS | 1280px | admin /admin/sunway/pt-pay/staff: title, isolation, safe buttons
 PASS | 1280px | admin /admin/sunway/pt-pay/import: title, isolation, safe buttons clicked, clean
 PASS | 1280px | admin /admin/sunway/settings: title, isolation, safe buttons clicked, clean
 PASS | 1280px | admin /admin/sunway/test-activity: title, isolation, safe buttons clicked, clean
-PASS | 1280px | admin /admin/sunway/shifts/7439ac4d-9489-4f68-9ffa-09f597fa971c: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway/shifts/dc8b208c-4e5e-49f5-a0da-3907b132fd3f: title, isolation, safe buttons clicked, clean
 PASS | 1280px | admin: Sunway Settings shares Staff & PINs and Discounts with Central Market
 PASS | 1280px | admin: Sunway SKU list: Off then On for one SKU; CM list never changes
 PASS | 1280px | admin: sidebar lists Sunway Pyramid and opens /admin/sunway
@@ -107,7 +107,7 @@ PASS | 390px | admin /admin/central-market/pt-pay/staff: title, isolation, safe 
 PASS | 390px | admin /admin/central-market/pt-pay/import: title, isolation, safe buttons clicked, clean
 PASS | 390px | admin /admin/central-market/settings: title, isolation, safe buttons clicked, clean
 PASS | 390px | admin /admin/central-market/test-activity: title, isolation, safe buttons clicked, clean
-PASS | 390px | admin /admin/central-market/shifts/26ab9a4d-6f3a-4820-a761-1b77e85aff4f: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/central-market/shifts/c33d4876-d344-4649-9326-ecdc60faac62: title, isolation, safe buttons clicked, clean
 PASS | 390px | admin /admin/sunway: title, isolation, safe buttons clicked, clean
 PASS | 390px | admin /admin/sunway/shifts: title, isolation, safe buttons clicked, clean
 PASS | 390px | admin /admin/sunway/variance: title, isolation, safe buttons clicked, clean
@@ -124,7 +124,7 @@ PASS | 390px | admin /admin/sunway/pt-pay/staff: title, isolation, safe buttons 
 PASS | 390px | admin /admin/sunway/pt-pay/import: title, isolation, safe buttons clicked, clean
 PASS | 390px | admin /admin/sunway/settings: title, isolation, safe buttons clicked, clean
 PASS | 390px | admin /admin/sunway/test-activity: title, isolation, safe buttons clicked, clean
-PASS | 390px | admin /admin/sunway/shifts/47e3cdb5-4c25-4000-8da9-67df5dfb9c19: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway/shifts/ca43603b-f0ed-4ff8-b2ef-6f1ba1b8224d: title, isolation, safe buttons clicked, clean
 PASS | 390px | admin: Sunway Settings shares Staff & PINs and Discounts with Central Market
 PASS | 390px | admin: Sunway SKU list: Off then On for one SKU; CM list never changes
 PASS | 390px | admin: sidebar lists Sunway Pyramid and opens /admin/sunway
