@@ -1,31 +1,32 @@
 import { type NextRequest } from 'next/server'
 import { z } from 'zod'
-import { requireCmAdmin } from '@/lib/cm/auth'
+import { requireCmAdminKiosk } from '@/lib/cm/auth'
 import { apiError, json, readBody } from '@/lib/cm/admin-http'
 import { dayKind, isDay, mytDay, weekDays, weekStartOf } from '@/lib/cm/pt-pay'
-import { salesSourceFor, shiftTimeLabel, type PtShift } from '@/lib/cm/pt-pay-config'
+import { kioskSourceFor, shiftTimeLabel, type PtShift } from '@/lib/cm/pt-pay-config'
 import { loadRoster, loadStaff, loadWeek, rosterSuggestions, saveRosterSlot } from '@/lib/cm/pt-pay-db'
 import { ptPayError } from '@/lib/cm/pt-pay-http'
 
-/** The roster for one pay week (Thu–Wed). PT names only: no pay, no bank details. */
+/** One kiosk's roster (?kiosk=, default cm) for one pay week (Thu–Wed). PT names only: no pay, no bank details. */
 export async function GET(request: NextRequest) {
-  const auth = await requireCmAdmin()
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db } = auth
+  const { db, kiosk } = auth
+  const sourceFor = kioskSourceFor(kiosk)
   const q = request.nextUrl.searchParams.get('week')
   const any = q && isDay(q) ? q : mytDay(new Date())
   const weekStart = weekStartOf(any)
   try {
-    const [roster, staff, week] = await Promise.all([loadRoster(db, weekStart), loadStaff(db), loadWeek(db, weekStart)])
+    const [roster, staff, week] = await Promise.all([loadRoster(db, weekStart, kiosk.id), loadStaff(db), loadWeek(db, weekStart)])
     const byKey = new Map(roster.map((r) => [`${r.business_day}|${r.shift}`, r]))
     // Till days: who was signed in during the shift. Only a suggestion for the admin to confirm.
     const names = new Map(staff.map((s) => [s.id, s.name]))
-    const sugg = await rosterSuggestions(db, weekStart, new Set(staff.filter((s) => s.is_test).map((s) => s.id)))
+    const sugg = await rosterSuggestions(db, weekStart, kiosk, new Set(staff.filter((s) => s.is_test).map((s) => s.id)))
     const suggBy = new Map(sugg.map((x) => [`${x.business_day}|${x.shift}`, x]))
     const days = weekDays(weekStart).map((d) => ({
       business_day: d,
       kind: dayKind(d),
-      source: salesSourceFor(d),
+      source: sourceFor(d),
       slots: (['morning', 'evening'] as PtShift[]).map((shift) => ({
         shift,
         time: shiftTimeLabel(dayKind(d), shift),
@@ -38,6 +39,7 @@ export async function GET(request: NextRequest) {
       })),
     }))
     return json({
+      kiosk: { code: kiosk.code, name: kiosk.name },
       week_start: weekStart,
       week_status: week?.status ?? null,
       days,
@@ -56,9 +58,9 @@ const Slot = z.object({
 })
 
 export async function PUT(request: NextRequest) {
-  const auth = await requireCmAdmin()
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db, user } = auth
+  const { db, user, kiosk } = auth
   const body = await readBody(request, Slot)
   if ('error' in body) return body.error
   try {
@@ -67,7 +69,7 @@ export async function PUT(request: NextRequest) {
       if (!data) return apiError('PT not found', 404)
       if (data.is_test) return apiError('A test PT cannot be rostered for pay.', 400)
     }
-    await saveRosterSlot(db, body.data, user.id)
+    await saveRosterSlot(db, kiosk.id, body.data, user.id)
     return json({ ok: true })
   } catch (e) {
     return ptPayError(e, 'roster save')

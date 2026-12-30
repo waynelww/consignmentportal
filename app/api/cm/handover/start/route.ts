@@ -1,6 +1,8 @@
 import { type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
+import { kioskFor } from '@/lib/cm/kiosk-db'
+import { tillPath } from '@/lib/cm/kiosks'
 import { cmSession } from '@/lib/cm/session'
 import { breakdownSen, rmToSen } from '@/lib/cm/handover-rules'
 import { handoverSettings, rpcError } from '@/lib/cm/handover-db'
@@ -30,6 +32,8 @@ const Body = z.object({
 // database keeps its hash. Sales on the shift pause until it completes, is cancelled or expires.
 export async function POST(req: NextRequest) {
   const db = await createServiceClient()
+  const kiosk = await kioskFor(req, db)
+  if (kiosk instanceof Response) return kiosk
   const parsed = Body.safeParse(await req.json().catch(() => null))
   if (!parsed.success) return Response.json({ error: 'Count every SKU and enter cash and card totals.' }, { status: 400 })
   const body = parsed.data
@@ -55,7 +59,7 @@ export async function POST(req: NextRequest) {
   // The short code must be unique among open handovers. A collision rolls the call back: retry.
   for (let attempt = 0; attempt < 5; attempt++) {
     const shortCode = newShortCode()
-    const { data, error } = await db.rpc('cm_handover_start', {
+    const { data, error } = await db.rpc('cm_handover_start', { p_kiosk: kiosk.id,
       p_token_hash: tokenHash,
       p_short_code: shortCode,
       p_shift_id: body.shift_id,
@@ -70,11 +74,11 @@ export async function POST(req: NextRequest) {
         short_code: shortCode,
         expires_at: d.expires_at,
         is_test: d.is_test,
-        token_path: `/cm/handover/${token}`,
+        token_path: `${tillPath(kiosk.code)}/handover/${token}`,
       })
     }
     if (error && error.code !== '23505') {
-      const mapped = rpcError(error.message)
+      const mapped = rpcError(error.message, kiosk.name)
       return Response.json({ error: mapped.error }, { status: mapped.status })
     }
   }

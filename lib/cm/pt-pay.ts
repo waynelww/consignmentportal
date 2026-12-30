@@ -26,6 +26,9 @@ export type PayLine = {
   pay: number | null
   full_day: boolean
   note: string
+  /** The kiosk the shift was at (cm_kiosks.id) and its short label (CM, Sunway). Missing = Central Market. */
+  kiosk_id?: string
+  kiosk?: string
 }
 
 export type PayFlag =
@@ -38,6 +41,7 @@ export type PayFlag =
   | { kind: 'till_no_sales'; business_day: string }
   | { kind: 'shopify_after_till'; business_day: string; sales: number }
   | { kind: 'shopify_check_failed'; message: string }
+  | { kind: 'two_kiosks'; business_day: string; shift: PtShift; staff_id: string; staff_name: string }
 
 export type SlotView = {
   shift: PtShift
@@ -48,7 +52,9 @@ export type SlotView = {
   staff_name: string | null
   tier: 0 | 20 | 50 | 100
 }
-export type DayView = { business_day: string; kind: DayKind; overlap_sales: number; outside_sales: number; slots: SlotView[] }
+export type DayView = { business_day: string; kind: DayKind; overlap_sales: number; outside_sales: number; slots: SlotView[]; kiosk_id?: string; kiosk?: string }
+/** A flag with the kiosk it is about (short label), when it is about one. */
+export type KioskFlag = PayFlag & { kiosk?: string }
 
 export type PtTotal = { staff_id: string; staff_name: string; shifts: number; hours: number; sales: number; commission: number; pay: number }
 
@@ -246,7 +252,25 @@ export function computeWeek(input: { weekStart: string; hourly: HourlySale[]; ro
     }
   }
 
-  // Per-PT totals, in first-worked order.
+  const perPt = perPtTotals(lines)
+  flags.push(...staffFlags(perPt, staffById))
+
+  return {
+    week_start: weekStart,
+    week_end: addDays(weekStart, 6),
+    days: dayViews,
+    lines,
+    flags,
+    per_pt: perPt,
+    total_pay: rm(perPt.reduce((s, p) => s + sen(p.pay), 0)),
+    total_sales: rm(totalSalesSen),
+    total_commission: rm(perPt.reduce((s, p) => s + sen(p.commission), 0)),
+    unassigned_sales: rm(unassignedSen),
+  }
+}
+
+// Per-PT totals, in first-worked order.
+function perPtTotals(lines: PayLine[]): PtTotal[] {
   const per = new Map<string, { t: PtTotal; paySen: number; salesSen: number; commSen: number }>()
   for (const l of lines) {
     if (!per.has(l.staff_id)) per.set(l.staff_id, { t: { staff_id: l.staff_id, staff_name: l.staff_name, shifts: 0, hours: 0, sales: 0, commission: 0, pay: 0 }, paySen: 0, salesSen: 0, commSen: 0 })
@@ -257,18 +281,58 @@ export function computeWeek(input: { weekStart: string; hourly: HourlySale[]; ro
     e.commSen += sen(l.commission)
     e.paySen += sen(l.pay ?? 0)
   }
-  const perPt = [...per.values()].map((e) => ({ ...e.t, sales: rm(e.salesSen), commission: rm(e.commSen), pay: rm(e.paySen) }))
+  return [...per.values()].map((e) => ({ ...e.t, sales: rm(e.salesSen), commission: rm(e.commSen), pay: rm(e.paySen) }))
+}
 
+function staffFlags(perPt: PtTotal[], staffById: Map<string, PtStaff>): PayFlag[] {
+  const flags: PayFlag[] = []
   for (const p of perPt) {
     const s = staffById.get(p.staff_id)
     if (!s?.bank_name?.trim() || !s?.bank_account_no?.trim()) flags.push({ kind: 'missing_bank', staff_id: p.staff_id, staff_name: p.staff_name })
     if (s && s.active === false) flags.push({ kind: 'inactive_pt', staff_id: p.staff_id, staff_name: p.staff_name })
   }
+  return flags
+}
 
+/**
+ * One pay week across kiosks. Each kiosk's week is computed on its own (its own sales, roster,
+ * shifts, overlap split and tiers, reset per shift per kiosk); this joins them: every day,
+ * line and kiosk flag is labelled with its kiosk, the per-PT totals and the bank/inactive flags
+ * are worked out once over all lines (one payout per PT per week), and a PT rostered on the same
+ * shift at two kiosks is flagged.
+ */
+export function combineKioskWeeks(
+  parts: { kiosk_id: string; kiosk: string; result: WeekResult }[],
+  staff: PtStaff[],
+): Omit<WeekResult, 'flags'> & { flags: KioskFlag[] } {
+  if (!parts.length) throw new Error('No kiosk to pay')
+  const staffById = new Map(staff.map((s) => [s.id, s]))
+  const lines: PayLine[] = []
+  const days: DayView[] = []
+  const flags: KioskFlag[] = []
+  let totalSalesSen = 0
+  let unassignedSen = 0
+  for (const p of parts) {
+    lines.push(...p.result.lines.map((l) => ({ ...l, kiosk_id: p.kiosk_id, kiosk: p.kiosk })))
+    days.push(...p.result.days.map((d) => ({ ...d, kiosk_id: p.kiosk_id, kiosk: p.kiosk })))
+    for (const f of p.result.flags) if (f.kind !== 'missing_bank' && f.kind !== 'inactive_pt') flags.push({ ...f, kiosk: p.kiosk })
+    totalSalesSen += sen(p.result.total_sales)
+    unassignedSen += sen(p.result.unassigned_sales)
+  }
+  const seen = new Map<string, PayLine>()
+  for (const l of lines) {
+    const key = `${l.business_day}|${l.shift}|${l.staff_id}`
+    const other = seen.get(key)
+    if (other && other.kiosk_id !== l.kiosk_id) flags.push({ kind: 'two_kiosks', business_day: l.business_day, shift: l.shift, staff_id: l.staff_id, staff_name: l.staff_name })
+    else seen.set(key, l)
+  }
+  lines.sort((a, b) => a.business_day.localeCompare(b.business_day) || (a.shift === b.shift ? 0 : a.shift === 'morning' ? -1 : 1))
+  const perPt = perPtTotals(lines)
+  flags.push(...staffFlags(perPt, staffById))
   return {
-    week_start: weekStart,
-    week_end: addDays(weekStart, 6),
-    days: dayViews,
+    week_start: parts[0].result.week_start,
+    week_end: parts[0].result.week_end,
+    days,
     lines,
     flags,
     per_pt: perPt,
@@ -309,6 +373,7 @@ const FLAG_TEXT: Record<PayFlag['kind'], string> = {
   till_no_sales: 'No XCMS till sales at all on this day',
   shopify_after_till: 'Shopify POS sales at Central Market (Kiosk) after the till switch: someone may still be ringing sales on Shopify (not counted)',
   shopify_check_failed: 'Could not check Shopify for sales still rung there',
+  two_kiosks: 'PT is rostered at two kiosks on the same shift',
 }
 export const flagText = (f: PayFlag): string => FLAG_TEXT[f.kind]
 

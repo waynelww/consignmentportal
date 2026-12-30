@@ -5,6 +5,9 @@
 // stock number: a tile is greyed out only when online and the server says it is not in
 // stock. Quantities are never capped here; the server refuses a short DISPLAY with its
 // own message, which the payment sheet shows.
+import { useKiosk } from './kiosk'
+import { currentKiosk } from '@/lib/cm/client-kiosk'
+import { KIOSK_HEADER } from '@/lib/cm/kiosks'
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import { Search, ScanLine, X, ChevronDown } from 'lucide-react'
 import { toast } from 'sonner'
@@ -63,6 +66,7 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
   onSale: SaleSubmitter
   onDone: () => void
 }) {
+  const kiosk = useKiosk()
   const [query, setQuery] = useState('')
   const [chip, setChip] = useState<PosChip>('all')
   const [cartOpen, setCartOpen] = useState(false)
@@ -113,7 +117,7 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
     let cancelled = false
     setCardChecking(true)
     fetch('/api/cm/xocks-card/check', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json', [KIOSK_HEADER]: currentKiosk() },
       body: JSON.stringify({ staff_id: staffId, code: cart.voucherCode, lines: cartLines }),
     }).then(async (res) => {
       const json = await res.json().catch(() => null)
@@ -203,7 +207,7 @@ export function Sell({ catalog, cart, setCart, online, staffId, onBack, onSale, 
       <div className="p-3 grid grid-cols-3 sm:grid-cols-4 gap-2">
         {shown.length === 0 && (
           <p className="col-span-full text-center text-sm text-gray-400 py-10">
-            {catalog.tiles.length ? 'Nothing matches' : 'Nothing on the Central Market list yet'}
+            {catalog.tiles.length ? 'Nothing matches' : `Nothing on the ${kiosk.name} list yet`}
           </p>
         )}
         {shown.map((t) => {
@@ -375,7 +379,7 @@ function XocksCardSheet({ staffId, online, lines, onClose, onApplied }: {
     setBusy(true)
     try {
       const res = await fetch('/api/cm/xocks-card/check', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json', [KIOSK_HEADER]: currentKiosk() },
         body: JSON.stringify({ staff_id: staffId, code: typed, lines }),
       })
       const json = await res.json().catch(() => null)

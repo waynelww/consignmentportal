@@ -12,6 +12,8 @@
 // A PT never deletes a sync item (Vaernand): dead items go to the admin, who applies or
 // discards them (Central Market → Parked sync).
 import { cmCall } from './client-api'
+import { currentKiosk } from './client-kiosk'
+import { DEFAULT_KIOSK } from './kiosks'
 import { isHandoverPendingRefusal, parkableRefusal, STILL_SENDABLE_MESSAGE, type ParkCode } from './errors'
 import { cacheGet, cachePut, queueAll, queueDelete, queuePut, salesAll, salesDelete, salesPut } from './offline-queue'
 import type { CmPayment, EndPayload, EndResponse, ExchangePayload, LastResult, ParkedNote, QueueItem, QueueKind, QueuePayload, RefillPayload, SalePayload, VoidPayload, WriteoffPayload } from './client-types'
@@ -59,6 +61,7 @@ export async function enqueue(
     attempts: 0,
     status: 'pending',
     summary,
+    kiosk: currentKiosk(),
     ...extra,
   }
   await queuePut(item)
@@ -100,9 +103,9 @@ function endpointFor(kind: QueueKind, payload: QueuePayload): { url: string; bod
 }
 
 /** One POST. Pass timeoutMs for a direct tap so the till never hangs on a slow link. */
-export async function sendItem(kind: QueueKind, payload: QueuePayload, timeoutMs?: number): Promise<SendOutcome> {
+export async function sendItem(kind: QueueKind, payload: QueuePayload, timeoutMs?: number, kiosk?: string): Promise<SendOutcome> {
   const { url, body } = endpointFor(kind, payload)
-  const r = await cmCall<Record<string, unknown>>(url, { method: 'POST', body, timeoutMs })
+  const r = await cmCall<Record<string, unknown>>(url, { method: 'POST', body, timeoutMs, kiosk })
   if (r.ok) return { ok: true, data: r.data }
   if (r.network) return { ok: false, reason: 'network', message: r.error }
   const why = refusalKind(r.status, r.error)
@@ -111,6 +114,11 @@ export async function sendItem(kind: QueueKind, payload: QueuePayload, timeoutMs
   if (why === 'retry') return { ok: false, reason: 'retry', message: r.error }
   if (why === 'park') return { ok: false, reason: 'park', code: parkableRefusal(r.status, r.error) as ParkCode, message: r.error }
   return { ok: false, reason: 'refused', message: r.error }
+}
+
+/** The kiosk a queued item belongs to. Items queued before kiosks existed have none: Central Market. */
+export function itemKiosk(item: Pick<QueueItem, 'kiosk'>): string {
+  return item.kiosk || DEFAULT_KIOSK
 }
 
 /** The shift a queued item was made in (null for none). */
@@ -146,6 +154,7 @@ export async function parkItem(item: QueueItem, park: NonNullable<QueueItem['par
       refusal_message: park.message,
       made_at: item.createdAt,
     },
+    kiosk: itemKiosk(item),
   })
   if (r.ok && typeof r.data?.id === 'string') return { ok: true }
   if (r.ok) return { ok: false, reason: 'retry', message: 'The server did not confirm the parked copy.' }
@@ -218,7 +227,7 @@ async function runFlush(): Promise<{ result: FlushResult; synced: number }> {
       return { result: step, synced }
     }
 
-    const out = await sendItem(item.kind, item.payload)
+    const out = await sendItem(item.kind, item.payload, undefined, itemKiosk(item))
     if (out.ok) {
       await applySuccess(item.kind, item.payload, out.data)
       await queueDelete(item.id)

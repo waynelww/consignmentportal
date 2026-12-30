@@ -11,6 +11,10 @@
 //     J pay, K note.
 //   * Weekly summary in O–R: the week label "D/M - D/M" in O on the row above the
 //     week's first row, then one row per PT: O name, P bank account, Q bank, R =SUM(J…).
+//   * Other kiosks (Sunway Pyramid): the day rows are Central Market's, so a shift at another
+//     kiosk goes below the weekly summary, one row per shift, prefixed with the kiosk:
+//     O "Sunway · Thu 1/1 · Morning", P PT name, Q "6h · RM450.00", R pay. The PT's
+//     summary R adds those R cells: =SUM(J…,R…). Still one tab and one payout per PT.
 //
 // We never read column E (IC numbers): the caller fetches A:D, F:G, H:K and O:R only.
 
@@ -167,7 +171,10 @@ export function planWrite(input: {
   const warnings: string[] = []
   const payRowsByStaff = new Map<string, number[]>()
 
+  const isCm = (l: PayLine) => !l.kiosk || l.kiosk === 'CM'
+  const otherLines = lines.filter((l) => !isCm(l))
   for (const l of lines) {
+    if (!isCm(l)) continue
     const d = byDay.get(l.business_day)
     if (!d) continue
     const r = l.shift === 'morning' ? d.row1 : d.row2
@@ -189,7 +196,7 @@ export function planWrite(input: {
 
   // Weekly summary in O–R.
   const label = weekLabel(weekStart)
-  const need = payout.length + 1
+  const need = payout.length + 1 + otherLines.length
   const cleared = new Set<number>()
   const prev = input.prevSummary
   if (prev && at(g, prev.label_row - 1, COL.O) === label) {
@@ -217,10 +224,26 @@ export function planWrite(input: {
   }
   updates.push({ range: rangeRow(COL.O, COL.R, start), values: [[label, '', '', '']] })
   expect.push({ row: start, col: COL.O, value: label }, { row: start, col: COL.P, value: '' }, { row: start, col: COL.Q, value: '' }, { row: start, col: COL.R, value: '' })
+  // Shifts at other kiosks: below the PT rows, one row each, kiosk first.
+  const otherRowsByStaff = new Map<string, number[]>()
+  otherLines.forEach((l, i) => {
+    const r = start + 1 + payout.length + i
+    const DOW3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dayOfWeek(l.business_day)]
+    const dm = `${Number(l.business_day.slice(8, 10))}/${Number(l.business_day.slice(5, 7))}`
+    const o = `${l.kiosk} · ${DOW3} ${dm} · ${l.shift === 'morning' ? 'Morning' : 'Evening'}`
+    const q = `${l.hours ?? 0}h · RM${l.sales.toFixed(2)}${l.full_day && l.pay === null ? ' · full day (pay on morning)' : ''}`
+    const pay: string | number = l.pay ?? ''
+    updates.push({ range: rangeRow(COL.O, COL.R, r), values: [[o, l.staff_name, q, pay]] })
+    expect.push({ row: r, col: COL.O, value: o }, { row: r, col: COL.P, value: l.staff_name }, { row: r, col: COL.Q, value: q }, { row: r, col: COL.R, value: pay })
+    if (l.pay !== null) {
+      if (!otherRowsByStaff.has(l.staff_id)) otherRowsByStaff.set(l.staff_id, [])
+      otherRowsByStaff.get(l.staff_id)!.push(r + 1)
+    }
+  })
   payout.forEach((p, i) => {
     const r = start + 1 + i
-    const cells = payRowsByStaff.get(p.staff_id) ?? []
-    const formula = cells.length ? `=SUM(${cells.map((x) => `J${x}`).join(',')})` : '0'
+    const cells = [...(payRowsByStaff.get(p.staff_id) ?? []).map((x) => `J${x}`), ...(otherRowsByStaff.get(p.staff_id) ?? []).map((x) => `R${x}`)]
+    const formula = cells.length ? `=SUM(${cells.join(',')})` : '0'
     const acct = p.bank_account_no ? `'${p.bank_account_no}` : ''
     updates.push({ range: rangeRow(COL.O, COL.R, r), values: [[p.name, acct, p.bank_name, formula]] })
     expect.push({ row: r, col: COL.O, value: p.name }, { row: r, col: COL.P, value: p.bank_account_no }, { row: r, col: COL.Q, value: p.bank_name }, { row: r, col: COL.R, value: formula })

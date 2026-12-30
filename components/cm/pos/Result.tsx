@@ -4,6 +4,7 @@
 // the SKUs that are off, with likely-rung-wrong kept apart from missing and over.
 // Cash: expected against counted, with the difference to the sen. Each part has its own
 // WhatsApp share (no phone number: WhatsApp opens the chat picker).
+import { useKiosk } from './kiosk'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { buildShareText, whatsappUrl } from '@/lib/cm/share'
@@ -15,6 +16,7 @@ import { FullScreen, rm } from './ui'
 const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n)}`
 
 export function Result({ response, onDone }: { response: EndResponse; onDone: () => void }) {
+  const kiosk = useKiosk()
   const r = response
   const displayOff = r.display.filter((d) => d.variance !== 0)
   const backOff = r.back.filter((b) => b.variance !== 0)
@@ -50,6 +52,7 @@ export function Result({ response, onDone }: { response: EndResponse; onDone: ()
       kind: r.closed_day ? 'closing' : 'handover',
       businessDay: r.business_day,
       breakdown: r.cash_breakdown,
+      kioskName: kiosk.name,
     })
     : null
 

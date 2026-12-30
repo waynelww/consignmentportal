@@ -1,6 +1,7 @@
 'use client'
 
 // PIN login: one tile per part-timer, then the keypad. Names only; PINs never leave the server.
+import { useKiosk } from './kiosk'
 import { useCallback, useState } from 'react'
 import type { CmStaff } from '@/lib/cm/client-types'
 import { Banner, PinKeypad } from './ui'
@@ -17,6 +18,7 @@ export function Login({ staff, online, waiting, attention, needSignIn, onSignIn,
   /** Taking over a shift from another till: enter the code (or scan the QR). */
   onTakeOver: () => void
 }) {
+  const kiosk = useKiosk()
   const [picked, setPicked] = useState<CmStaff | null>(null)
   const pickedId = picked?.id ?? null
   const submit = useCallback((pin: string) => (pickedId ? onSignIn(pickedId, pin) : Promise.resolve('Pick your name first')), [pickedId, onSignIn])
@@ -30,7 +32,7 @@ export function Login({ staff, online, waiting, attention, needSignIn, onSignIn,
   return (
     <div className="min-h-[100dvh] bg-white px-4 pt-2 pb-8">
       <div className="flex justify-end h-10"><HelpButton /></div>
-      <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide text-center mt-6">Central Market</p>
+      <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide text-center mt-6">{kiosk.name}</p>
       <h1 className="text-2xl font-bold text-gray-900 text-center mt-1 mb-6">Who&apos;s selling?</h1>
 
       <div className="space-y-2 mb-4">
@@ -49,7 +51,7 @@ export function Login({ staff, online, waiting, attention, needSignIn, onSignIn,
 
       {staff.length === 0 ? (
         <p className="text-sm text-gray-500 text-center">
-          {online ? 'No Central Market part-timers yet. Ask an admin to add you.' : 'Connect to the internet once to load the list of part-timers.'}
+          {online ? `No ${kiosk.name} part-timers yet. Ask an admin to add you.` : 'Connect to the internet once to load the list of part-timers.'}
         </p>
       ) : (
         <div className="grid grid-cols-2 gap-3">

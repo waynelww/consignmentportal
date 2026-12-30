@@ -1,0 +1,131 @@
+CM kiosks E2E — 2026-12-30T14:28:19.322Z — 130/130 passed, 265 clicks
+PASS | 1280px | admin: Sunway Settings → Go-live opening count → paste, Read list, Display, Preview
+PASS | 1280px | admin: Confirm → Sunway is live with 33 pairs on Display; CM stock untouched
+PASS | 1280px | /cm: sign in with the PIN; header names Central Market
+PASS | 1280px | /cm: Start shift with Central Market's float; shift open at Central Market only
+PASS | 1280px | /cm: cash sale → on the server at Central Market
+PASS | 1280px | /cm: Refill opens, Back to home
+PASS | 1280px | /cm: Void opens, Back to home
+PASS | 1280px | /cm: Damaged sock opens, Back to home
+PASS | 1280px | /cm: Online exchange opens, Back to home
+PASS | 1280px | /cm: Restock count opens, Back to home
+PASS | 1280px | /cm: Handover opens, Back to home
+PASS | 1280px | /cm: End of day opens, Back to home
+PASS | 1280px | /cm: Sync list opens and shows nothing waiting; home phone layout; clean
+PASS | 1280px | /sunway: sign in with the PIN; header names Sunway Pyramid
+PASS | 1280px | /sunway: Start shift with Sunway Pyramid's float; shift open at Sunway Pyramid only
+PASS | 1280px | /sunway: cash sale → on the server at Sunway Pyramid
+PASS | 1280px | /sunway: Refill opens, Back to home
+PASS | 1280px | /sunway: Void opens, Back to home
+PASS | 1280px | /sunway: Damaged sock opens, Back to home
+PASS | 1280px | /sunway: Online exchange opens, Back to home
+PASS | 1280px | /sunway: Restock count opens, Back to home
+PASS | 1280px | /sunway: Handover opens, Back to home
+PASS | 1280px | /sunway: End of day opens, Back to home
+PASS | 1280px | /sunway: Sync list opens and shows nothing waiting; home phone layout; clean
+PASS | 1280px | /sunway: A (on shift at CM) signs in: BM/EN message names Central Market; CM cookie kept apart
+PASS | 1280px | /sunway offline: a sale is queued (Sync list 1 waiting) in IndexedDB xcms-cm-pos-sunway
+PASS | 1280px | /sunway back online: Sync now sends it to Sunway (2 sales there, none at CM)
+PASS | 1280px | admin /admin/central-market: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/central-market/shifts: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/central-market/variance: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/central-market/stock: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/central-market/writeoffs: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/central-market/exchanges: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/central-market/restock: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/central-market/parked: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/central-market/pt-pay: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/central-market/pt-pay/week: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/central-market/pt-pay/history: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/central-market/pt-pay/payout: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/central-market/pt-pay/staff: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/central-market/pt-pay/import: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/central-market/settings: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/central-market/test-activity: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/central-market/shifts/78c64036-9587-433e-bcce-df5d9d8e506c: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway/shifts: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway/variance: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway/stock: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway/writeoffs: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway/exchanges: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway/restock: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway/parked: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway/pt-pay: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway/pt-pay/week: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway/pt-pay/history: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway/pt-pay/payout: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway/pt-pay/staff: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway/pt-pay/import: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway/settings: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway/test-activity: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin /admin/sunway/shifts/dc8b208c-4e5e-49f5-a0da-3907b132fd3f: title, isolation, safe buttons clicked, clean
+PASS | 1280px | admin: Sunway Settings shares Staff & PINs and Discounts with Central Market
+PASS | 1280px | admin: Sunway SKU list: Off then On for one SKU; CM list never changes
+PASS | 1280px | admin: sidebar lists Sunway Pyramid and opens /admin/sunway
+PASS | 1280px | routes: a path that is not a kiosk is 404 (shared /[till] and /admin/[kiosk] routes)
+PASS | 390px | admin: Sunway Settings → Go-live opening count → paste, Read list, Display, Preview
+PASS | 390px | admin: Confirm → Sunway is live with 33 pairs on Display; CM stock untouched
+PASS | 390px | /cm: sign in with the PIN; header names Central Market
+PASS | 390px | /cm: Start shift with Central Market's float; shift open at Central Market only
+PASS | 390px | /cm: cash sale → on the server at Central Market
+PASS | 390px | /cm: Refill opens, Back to home
+PASS | 390px | /cm: Void opens, Back to home
+PASS | 390px | /cm: Damaged sock opens, Back to home
+PASS | 390px | /cm: Online exchange opens, Back to home
+PASS | 390px | /cm: Restock count opens, Back to home
+PASS | 390px | /cm: Handover opens, Back to home
+PASS | 390px | /cm: End of day opens, Back to home
+PASS | 390px | /cm: Sync list opens and shows nothing waiting; home phone layout; clean
+PASS | 390px | /sunway: sign in with the PIN; header names Sunway Pyramid
+PASS | 390px | /sunway: Start shift with Sunway Pyramid's float; shift open at Sunway Pyramid only
+PASS | 390px | /sunway: cash sale → on the server at Sunway Pyramid
+PASS | 390px | /sunway: Refill opens, Back to home
+PASS | 390px | /sunway: Void opens, Back to home
+PASS | 390px | /sunway: Damaged sock opens, Back to home
+PASS | 390px | /sunway: Online exchange opens, Back to home
+PASS | 390px | /sunway: Restock count opens, Back to home
+PASS | 390px | /sunway: Handover opens, Back to home
+PASS | 390px | /sunway: End of day opens, Back to home
+PASS | 390px | /sunway: Sync list opens and shows nothing waiting; home phone layout; clean
+PASS | 390px | /sunway: A (on shift at CM) signs in: BM/EN message names Central Market; CM cookie kept apart
+PASS | 390px | /sunway offline: a sale is queued (Sync list 1 waiting) in IndexedDB xcms-cm-pos-sunway
+PASS | 390px | /sunway back online: Sync now sends it to Sunway (2 sales there, none at CM)
+PASS | 390px | admin /admin/central-market: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/central-market/shifts: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/central-market/variance: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/central-market/stock: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/central-market/writeoffs: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/central-market/exchanges: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/central-market/restock: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/central-market/parked: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/central-market/pt-pay: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/central-market/pt-pay/week: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/central-market/pt-pay/history: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/central-market/pt-pay/payout: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/central-market/pt-pay/staff: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/central-market/pt-pay/import: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/central-market/settings: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/central-market/test-activity: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/central-market/shifts/c33d4876-d344-4649-9326-ecdc60faac62: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway/shifts: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway/variance: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway/stock: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway/writeoffs: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway/exchanges: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway/restock: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway/parked: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway/pt-pay: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway/pt-pay/week: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway/pt-pay/history: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway/pt-pay/payout: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway/pt-pay/staff: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway/pt-pay/import: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway/settings: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway/test-activity: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin /admin/sunway/shifts/ca43603b-f0ed-4ff8-b2ef-6f1ba1b8224d: title, isolation, safe buttons clicked, clean
+PASS | 390px | admin: Sunway Settings shares Staff & PINs and Discounts with Central Market
+PASS | 390px | admin: Sunway SKU list: Off then On for one SKU; CM list never changes
+PASS | 390px | admin: sidebar lists Sunway Pyramid and opens /admin/sunway
+PASS | 390px | routes: a path that is not a kiosk is 404 (shared /[till] and /admin/[kiosk] routes)

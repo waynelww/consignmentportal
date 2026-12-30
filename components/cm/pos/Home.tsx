@@ -2,6 +2,7 @@
 
 // Home: the open shift (owner and helpers), today's totals and the big buttons. Buttons
 // that need an open shift are disabled with the reason rather than hidden.
+import { useKiosk } from './kiosk'
 import type { ReactNode } from 'react'
 import { Lock, ShoppingBag, RefreshCw, Trash2, PlayCircle, StopCircle, Share2, Receipt, ArrowLeftRight, AlertTriangle, Repeat, PackagePlus, ClipboardList } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -30,6 +31,8 @@ export function Home({ handoverPending = false, name, state, today, online, wait
   /** This phone started a handover that is still open (the server refuses stock changes meanwhile). */
   handoverPending?: boolean
 }) {
+  const kiosk = useKiosk()
+  const elsewhere = state?.open_elsewhere?.find((o) => o.staff_id === state.staff.id) ?? null
   const shift = state?.open_shift ?? null
   const me = state?.staff.id ?? null
   const role = shiftRole(shift, me)
@@ -52,7 +55,7 @@ export function Home({ handoverPending = false, name, state, today, online, wait
           <span className="w-9 h-9 rounded-full bg-[#008060] text-white text-sm font-bold flex items-center justify-center shrink-0">{name.slice(0, 1).toUpperCase()}</span>
           <span className="min-w-0">
             <span className="block text-sm font-semibold text-gray-900 truncate">{name}</span>
-            <span className="block text-[11px] text-gray-400 truncate">Central Market</span>
+            <span className="block text-[11px] text-gray-400 truncate">{kiosk.name}</span>
           </span>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -79,6 +82,11 @@ export function Home({ handoverPending = false, name, state, today, online, wait
         {needSignIn && <Banner tone="warn">Sign in again to send the items waiting on this phone.</Banner>}
         {!online && <Banner tone="info">Offline. Sales, refills, write-offs, exchanges and end of day are saved on this phone and sent when you are back online. A handover needs a connection.</Banner>}
         {!state && <Banner tone="warn">Connect once to load the shift.</Banner>}
+        {elsewhere && (
+          <Banner tone="warn">
+            You are still on a shift at {elsewhere.kiosk_name}. Hand over or end that shift first. / Anda masih dalam syif di {elsewhere.kiosk_name}. Serahkan atau tamatkan syif itu dahulu.
+          </Banner>
+        )}
         {notOnShift && shift && (
           <Banner tone="warn">This is {shift.staff_name}&apos;s shift. You are not on it. Ask {shift.staff_name} to hand over to you, or log out.</Banner>
         )}

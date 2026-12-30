@@ -4,6 +4,7 @@
 // starts blank (blind count); the par shows only as a grey hint. No expected figure
 // and no stock number is shown. This screen can be queued offline. The handover with an
 // incoming PT is a separate screen.
+import { useKiosk } from './kiosk'
 import { useMemo, useState } from 'react'
 import { categoryLabel, categorySortKey, Banner, FullScreen, QtyGroup, QtyRow, parseCount, parseMoney, rm } from './ui'
 import { CashCount } from './CashCount'
@@ -27,6 +28,7 @@ export function EndShift({ zones, qrToday, online, onBack, onSubmit, onResult, o
   onResult: (res: EndResponse) => void
   onQueued: () => void
 }) {
+  const kiosk = useKiosk()
   const [display, setDisplay] = useState<Record<string, string>>({})
   const [back, setBack] = useState<Record<string, string>>({})
   const [cash, setCash] = useState<CashBreakdown>(emptyBreakdown)
@@ -82,7 +84,7 @@ export function EndShift({ zones, qrToday, online, onBack, onSubmit, onResult, o
       <div className="p-3 space-y-3 pb-52">
         {!online && <Banner tone="info">Offline. The count is saved on this phone and sent when you are online.</Banner>}
         {error && <Banner tone="bad">{error}</Banner>}
-        {zones.length === 0 && <Banner tone="warn">No SKUs on the Central Market list. Ask an admin.</Banner>}
+        {zones.length === 0 && <Banner tone="warn">No SKUs on the {kiosk.name} list. Ask an admin.</Banner>}
 
         <p className="text-xs text-gray-500 px-1">Count what is actually there. Type the real count in every box. The grey "target" is a hint only.</p>
 

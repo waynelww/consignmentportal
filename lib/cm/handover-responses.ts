@@ -15,7 +15,7 @@ export async function outgoingStatusFor(db: SupabaseClient, h: HandoverRow, roun
 
   if (state === 'recount' && current) {
     recount = {
-      lines: await linesFor(db, h.is_test, current.picked_skus),
+      lines: await linesFor(db, h.kiosk_id, h.is_test, current.picked_skus),
       cash_required: current.cash_recount,
       you_submitted: current.outgoing_counts !== null,
       they_submitted: current.incoming_counts !== null,
@@ -56,7 +56,7 @@ export async function incomingViewFor(db: SupabaseClient, h: HandoverRow, round?
     kind: current?.kind ?? null,
     cash_mode: settings.cashMode,
     cash_required: current ? current.kind === 'spot' || current.cash_recount : false,
-    lines: open && current ? await linesFor(db, h.is_test, current.picked_skus) : [],
+    lines: open && current ? await linesFor(db, h.kiosk_id, h.is_test, current.picked_skus) : [],
     you_submitted: current ? current.incoming_counts !== null : false,
   })
 }

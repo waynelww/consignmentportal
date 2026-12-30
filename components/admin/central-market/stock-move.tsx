@@ -8,11 +8,12 @@ import { Minus, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { StockListPanel, StockListToggle, type StockListLineIn } from '@/components/stock/StockListReader'
 import { cn } from '@/lib/utils'
-import { BTN_DARK, Card, INPUT } from './ui'
+import { BTN_DARK, Card, INPUT, kioskApi, useAdminKiosk } from './ui'
 
 export interface MoveProduct { id: string; sku: string; name: string; back: number }
 
 export function CmStockMove({ products, onDone }: { products: MoveProduct[]; onDone: () => void }) {
+  const kiosk = useAdminKiosk()
   const [mode, setMode] = useState<'add' | 'remove'>('add')
   const [open, setOpen] = useState(false)
   const [read, setRead] = useState<StockListLineIn[]>([])
@@ -40,7 +41,7 @@ export function CmStockMove({ products, onDone }: { products: MoveProduct[]; onD
     if (!canSubmit) return
     setBusy(true)
     try {
-      const res = await fetch(`/api/admin/cm/stock/${mode}`, {
+      const res = await fetch(kioskApi(`/api/admin/cm/stock/${mode}`, kiosk.code), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -57,7 +58,7 @@ export function CmStockMove({ products, onDone }: { products: MoveProduct[]; onD
         toast.error(`${body.error ?? 'Failed'}${details ? ` — ${details}` : ''}`)
         return
       }
-      toast.success(mode === 'add' ? `Added ${pairs} pairs to Central Market back stock` : `Removed ${pairs} pairs from Central Market back stock`)
+      toast.success(mode === 'add' ? `Added ${pairs} pairs to ${kiosk.name} back stock` : `Removed ${pairs} pairs from ${kiosk.name} back stock`)
       setRead([])
       setReason('')
       setOpen(false)
@@ -87,8 +88,8 @@ export function CmStockMove({ products, onDone }: { products: MoveProduct[]; onD
         </div>
         <p className="text-xs text-gray-500">
           {mode === 'add'
-            ? 'Adds pairs to Central Market back stock (the store room). Office is not touched.'
-            : 'Takes pairs out of Central Market back stock, out of the system. Never from display, never below 0, never into Office.'}
+            ? `Adds pairs to ${kiosk.name} back stock (the store room). Office is not touched.`
+            : `Takes pairs out of ${kiosk.name} back stock, out of the system. Never from display, never below 0, never into Office.`}
         </p>
       </div>
 
@@ -99,8 +100,8 @@ export function CmStockMove({ products, onDone }: { products: MoveProduct[]; onD
             items={read}
             onApply={(next) => setRead(next.filter((l) => byId.has(l.product_id)))}
             label={mode === 'add'
-              ? 'Paste the list of stock to add to Central Market, or add a photo of it'
-              : 'Paste the list of stock to remove from Central Market, or add a photo of it'}
+              ? `Paste the list of stock to add to ${kiosk.name}, or add a photo of it`
+              : `Paste the list of stock to remove from ${kiosk.name}, or add a photo of it`}
             placeholder={'A27, 6 / ankle black 6 / Teddy Brown = 4 (one per line)'}
             aiScope="event"
             allowTextFile
@@ -122,7 +123,7 @@ export function CmStockMove({ products, onDone }: { products: MoveProduct[]; onD
                       <span className="flex-1 min-w-0">
                         <span className="block truncate text-gray-700">{l.product?.name}</span>
                         {noQty && <span className="block text-[10px] text-red-600">No quantity read. Enter the pairs or skip.</span>}
-                        {short && <span className="block text-[10px] text-red-600">Only {l.product?.back} in Central Market back stock. Lower the pairs.</span>}
+                        {short && <span className="block text-[10px] text-red-600">Only {l.product?.back} in {kiosk.name} back stock. Lower the pairs.</span>}
                         {mode === 'remove' && l.product && !short && <span className="block text-[10px] text-gray-500">Back stock: {l.product.back}</span>}
                       </span>
                       <input type="number" min={0} value={l.quantity || ''} placeholder="pairs"
@@ -147,7 +148,7 @@ export function CmStockMove({ products, onDone }: { products: MoveProduct[]; onD
 
               <div className="flex justify-end pt-2">
                 <button type="button" onClick={submit} disabled={!canSubmit} className={BTN_DARK}>
-                  {busy ? 'Saving…' : mode === 'add' ? `Add ${pairs} pairs to Central Market` : `Remove ${pairs} pairs from Central Market`}
+                  {busy ? 'Saving…' : mode === 'add' ? `Add ${pairs} pairs to ${kiosk.name}` : `Remove ${pairs} pairs from ${kiosk.name}`}
                 </button>
               </div>
             </div>

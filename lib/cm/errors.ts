@@ -1,7 +1,7 @@
 // Maps the "CM:<CODE>:<detail>" errors raised by the cm_ SQL functions (and the
 // zone trigger) to HTTP status + a message a PT can read.
 
-type Mapper = { status: number; message: (detail: string[]) => string }
+type Mapper = { status: number; message: (detail: string[], kiosk: string) => string }
 
 /** Shown for a sale, refill, void, write-off or exchange refused while a handover is pending. */
 export const HANDOVER_PENDING_MESSAGE = 'A handover is in progress. Sales and stock changes are paused until it is finished or cancelled.'
@@ -44,7 +44,12 @@ export function parkableRefusal(status: number, message: string | undefined): Pa
 export const STILL_SENDABLE_MESSAGE = 'This item can still be sent to its shift. Sync again.'
 
 const MAP: Record<string, Mapper> = {
-  NOT_LIVE: { status: 409, message: () => 'Central Market is not live yet: the go-live opening count has not been confirmed.' },
+  NOT_LIVE: { status: 409, message: (_d, k) => `${k} is not live yet: the go-live opening count has not been confirmed.` },
+  KIOSK_UNKNOWN: { status: 404, message: () => 'Unknown kiosk.' },
+  // The shift, sale or handover belongs to another kiosk (e.g. a CM shift id sent from /sunway).
+  KIOSK_MISMATCH: { status: 409, message: (_d, k) => `That belongs to another kiosk, not ${k}. Reload the till. / Itu milik kiosk lain, bukan ${k}. Muat semula till.` },
+  // A PT is on an open shift at one kiosk at a time (owner or helper).
+  OPEN_AT_OTHER_KIOSK: { status: 409, message: ([other]) => `You are still on a shift at ${other || 'another kiosk'}. Hand over or end that shift first. / Anda masih dalam syif di ${other || 'kiosk lain'}. Serahkan atau tamatkan syif itu dahulu.` },
   NO_OPEN_SHIFT: { status: 409, message: () => NO_OPEN_SHIFT_MESSAGE },
   SHIFT_OPEN: { status: 409, message: () => 'Another shift is still open. Its PT must end it first.' },
   FLOAT_REQUIRED: { status: 400, message: () => 'Enter the opening float.' },
@@ -66,7 +71,7 @@ const MAP: Record<string, Mapper> = {
   BAD_QTY: { status: 400, message: () => 'Quantities must be more than 0.' },
   SHORT_BACK: { status: 409, message: () => 'Not enough in back stock for that refill. Check with the admin.' },
   COUNT_INCOMPLETE: { status: 400, message: ([zone]) => `Every SKU must be counted (${zone ?? 'display'}).` },
-  NOT_ON_LIST: { status: 400, message: () => 'That SKU is not on the Central Market list.' },
+  NOT_ON_LIST: { status: 400, message: (_d, k) => `That SKU is not on the ${k} list.` },
   BAD_COUNT: { status: 400, message: () => 'Counts must be 0 or more.' },
   CASH_REQUIRED: { status: 400, message: () => 'Enter the cash counted.' },
   CASH_MISMATCH: { status: 400, message: () => 'The cash count by note and coin does not add up to the cash total. Count the drawer again.' },
@@ -76,13 +81,13 @@ const MAP: Record<string, Mapper> = {
   STAFF_INACTIVE: { status: 403, message: () => 'This PT is not active. Ask an admin.' },
   DUPLICATE_SKU: { status: 400, message: () => 'Each SKU can appear only once in the count.' },
   BAD_ACTOR: { status: 400, message: () => 'The count must be confirmed by one admin or one PT.' },
-  NOT_ELIGIBLE: { status: 400, message: () => 'That product cannot be sold at Central Market.' },
+  NOT_ELIGIBLE: { status: 400, message: (_d, k) => `That product cannot be sold at ${k}.` },
   BAD_ZONE: { status: 400, message: () => 'Zone must be display or back.' },
   ADJUST_NEGATIVE: { status: 409, message: ([zone, have]) => `That adjustment would take ${zone} below 0 (it has ${have}).` },
   NOT_ON_SHIFT: { status: 409, message: () => NOT_ON_SHIFT_MESSAGE },
   OWNER_ON_SHIFT: { status: 409, message: () => 'You own the open shift. Do the handover before logging out.' },
   SAME_PT: { status: 400, message: () => 'The outgoing and incoming PT must be different people.' },
-  INCOMING_UNKNOWN: { status: 400, message: () => 'The incoming PT is not an active Central Market PT.' },
+  INCOMING_UNKNOWN: { status: 400, message: () => 'The incoming PT is not an active kiosk PT.' },
   BACK_ON_HANDOVER: { status: 400, message: () => 'Back stock is counted only when the day closes, not at a normal handover.' },
   BACK_SHORT: { status: 409, message: () => 'That change would take BACK below 0. Stock on display cannot be moved out this way.' },
   // Write-offs and online exchanges. No quantities: the PT never sees stock figures.
@@ -148,11 +153,12 @@ const MAP: Record<string, Mapper> = {
   PAY_LOG_READ_ONLY: { status: 409, message: () => 'The pay week log cannot be changed.' },
 }
 
-export function cmDbError(message: string): { status: number; error: string } {
+/** `kiosk` = the kiosk name the PT or admin is working at (messages name it). Default Central Market. */
+export function cmDbError(message: string, kiosk = 'Central Market'): { status: number; error: string } {
   const m = /CM:([A-Z_]+):([^\n]*)/.exec(message)
   if (!m) return { status: 500, error: message }
   const mapper = MAP[m[1]]
   if (!mapper) return { status: 500, error: message }
   const detail = m[2].trim().split(':').filter((s) => s !== '')
-  return { status: mapper.status, error: mapper.message(detail) }
+  return { status: mapper.status, error: mapper.message(detail, kiosk) }
 }

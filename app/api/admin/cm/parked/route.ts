@@ -1,5 +1,5 @@
 import { type NextRequest } from 'next/server'
-import { requireCmAdmin } from '@/lib/cm/auth'
+import { requireCmAdminKiosk } from '@/lib/cm/auth'
 import { fetchAll } from '@/lib/cm/fetch-all'
 import { csvDownload, dbError, json, wantsCsv } from '@/lib/cm/admin-http'
 import { cmScope } from '@/lib/cm/scope'
@@ -19,15 +19,16 @@ const profileName = (p: Profile) => (Array.isArray(p) ? p[0]?.full_name : p?.ful
  * Also returns the shift open now in this mode, which is where Apply would put an item.
  */
 export async function GET(request: NextRequest) {
-  const auth = await requireCmAdmin()
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db } = auth
+  const { db, kiosk } = auth
   const sp = request.nextUrl.searchParams
   const test = cmScope(sp)
 
   try {
     const raw = await fetchAll<Record<string, unknown>>((a, b) => db.from('cm_parked_items')
       .select('id, client_id, kind, payload, summary, staff_id, original_shift_id, refusal_code, refusal_message, device_label, is_test, made_at, parked_at, status, resolved_at, resolve_note, applied_shift_id, staff:cm_staff!staff_id(name), resolver:profiles!resolved_by(full_name)')
+      .eq('kiosk_id', kiosk.id)
       .eq('is_test', test)
       .order('parked_at', { ascending: false }).order('id').range(a, b))
 
@@ -36,7 +37,7 @@ export async function GET(request: NextRequest) {
     const [products, shifts, open] = await Promise.all([
       productIds.length ? db.from('products').select('id, sku, name').in('id', productIds) : Promise.resolve({ data: [] as { id: string; sku: string; name: string }[] }),
       shiftIds.length ? db.from('cm_shifts').select('id, business_day, status, started_at, ended_at, staff:cm_staff!staff_id(name)').in('id', shiftIds) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
-      db.from('cm_shifts').select('id, business_day, started_at, staff:cm_staff!staff_id(name)').eq('status', 'open').eq('is_test', test)
+      db.from('cm_shifts').select('id, business_day, started_at, staff:cm_staff!staff_id(name)').eq('kiosk_id', kiosk.id).eq('status', 'open').eq('is_test', test)
         .order('started_at', { ascending: false }).limit(1).maybeSingle(),
     ])
 

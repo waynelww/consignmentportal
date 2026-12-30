@@ -1,6 +1,7 @@
 import { type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
+import { kioskFor } from '@/lib/cm/kiosk-db'
 import { cmSession } from '@/lib/cm/session'
 import { cmDbError } from '@/lib/cm/errors'
 import { closingResult } from '@/lib/cm/handover-db'
@@ -44,6 +45,8 @@ const Body = z.object({
 // /api/cm/handover/* (QR and spot check).
 export async function POST(req: NextRequest) {
   const db = await createServiceClient()
+  const kiosk = await kioskFor(req, db)
+  if (kiosk instanceof Response) return kiosk
   const parsed = Body.safeParse(await req.json().catch(() => null))
   if (!parsed.success) return Response.json({ error: 'Count every SKU and enter cash and card totals.' }, { status: 400 })
   const body = parsed.data
@@ -54,7 +57,7 @@ export async function POST(req: NextRequest) {
   const outgoing = await cmSession(req, db, body.outgoing_staff_id)
   if (!outgoing) return Response.json({ error: 'Sign in with your PIN first.' }, { status: 401 })
 
-  const { data, error } = await db.rpc('cm_handover_cash', {
+  const { data, error } = await db.rpc('cm_handover_cash', { p_kiosk: kiosk.id,
     p_client_id: body.client_id,
     p_shift_id: body.shift_id,
     p_outgoing_staff_id: outgoing.id,
@@ -69,7 +72,7 @@ export async function POST(req: NextRequest) {
     p_cash_breakdown: body.cash_breakdown,
   })
   if (error) {
-    const mapped = cmDbError(error.message)
+    const mapped = cmDbError(error.message, kiosk.name)
     return Response.json({ error: mapped.error }, { status: mapped.status })
   }
 

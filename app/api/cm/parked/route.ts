@@ -1,6 +1,7 @@
 import { type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
+import { kioskFor } from '@/lib/cm/kiosk-db'
 import { cmDevicePts } from '@/lib/cm/session'
 import { cmDbError } from '@/lib/cm/errors'
 import { CM_PHOTO_BUCKET, cmPhotoPath } from '@/lib/cm/writeoffs'
@@ -30,6 +31,8 @@ const Body = z.object({
 // The answer is only the parked id: no stock figures.
 export async function POST(req: NextRequest) {
   const db = await createServiceClient()
+  const kiosk = await kioskFor(req, db)
+  if (kiosk instanceof Response) return kiosk
   const pts = await cmDevicePts(req, db)
   if (pts.length === 0) return Response.json({ error: 'Sign in with your PIN.' }, { status: 401 })
   const parsed = Body.safeParse(await req.json().catch(() => null))
@@ -55,7 +58,7 @@ export async function POST(req: NextRequest) {
     payload.photo_path = stored.path
   }
 
-  const { data, error } = await db.rpc('cm_park_item', {
+  const { data, error } = await db.rpc('cm_park_item', { p_kiosk: kiosk.id,
     p_client_id: b.client_id,
     p_kind: b.kind,
     p_payload: payload,
@@ -68,7 +71,7 @@ export async function POST(req: NextRequest) {
     p_made_at: new Date(b.made_at).toISOString(),
   })
   if (error) {
-    const mapped = cmDbError(error.message)
+    const mapped = cmDbError(error.message, kiosk.name)
     return Response.json({ error: mapped.error }, { status: mapped.status })
   }
   const out = data as { id: string; duplicate: boolean }

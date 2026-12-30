@@ -1,5 +1,5 @@
 import { type NextRequest } from 'next/server'
-import { requireCmAdmin } from '@/lib/cm/auth'
+import { requireCmAdminKiosk } from '@/lib/cm/auth'
 import { cmBusinessDay } from '@/lib/cm/day'
 import { fetchAll } from '@/lib/cm/fetch-all'
 import { csvDownload, dbError, json, wantsCsv } from '@/lib/cm/admin-http'
@@ -11,9 +11,9 @@ const first = <T,>(v: Named<T>): T | null => (Array.isArray(v) ? v[0] ?? null : 
 
 /** Refill history: BACK -> DISPLAY moves, one row per SKU per refill batch. */
 export async function GET(request: NextRequest) {
-  const auth = await requireCmAdmin()
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db } = auth
+  const { db, kiosk } = auth
 
   const sp = request.nextUrl.searchParams
   const range = parseRange(sp)
@@ -29,6 +29,7 @@ export async function GET(request: NextRequest) {
     }>((a, b) =>
       db.from('cm_refills')
         .select('id, client_id, shift_id, qty, created_at, products(sku, name), staff:cm_staff!staff_id(name)')
+        .eq('kiosk_id', kiosk.id)
         .eq('is_test', test)
         .gte('created_at', klDayStart(from))
         .lt('created_at', klDayEnd(to))

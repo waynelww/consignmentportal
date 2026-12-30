@@ -1,7 +1,9 @@
 'use client'
 
-// Central Market phone: session gate (PIN login) and screen routing. All the state and
+// Kiosk till phone (Central Market at /cm, Sunway Pyramid at /sunway, same code): session gate (PIN login) and screen routing. All the state and
 // the offline rules live in useCmSession; this file only wires the screens together.
+import { KioskContext } from './kiosk'
+import { DEFAULT_KIOSK } from '@/lib/cm/kiosks'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import type { CmScreen, EndResponse } from '@/lib/cm/client-types'
@@ -26,7 +28,15 @@ import { GuideProvider } from '@/components/cm/guide/Guide'
 import { topicForScreen, type CmGuideScreen } from '@/lib/cm/guide/content'
 import { shiftRole } from '@/lib/cm/shift-role'
 
-export function CmApp({ handoverToken }: { handoverToken?: string } = {}) {
+export function CmApp({ handoverToken, kiosk = DEFAULT_KIOSK }: { handoverToken?: string; kiosk?: string } = {}) {
+  return (
+    <KioskContext.Provider value={kiosk}>
+      <CmTill handoverToken={handoverToken} />
+    </KioskContext.Provider>
+  )
+}
+
+function CmTill({ handoverToken }: { handoverToken?: string }) {
   const s = useCmSession()
   const [screen, setScreen] = useState<CmScreen>('home')
   const [cart, setCart] = useState<CartState>(EMPTY_CART)

@@ -64,6 +64,10 @@ export interface CmState {
   open_shift: { id: string; staff_id: string; staff_name: string; opening_float: number; started_at: string; mine: boolean; helpers: { staff_id: string; staff_name: string }[] } | null
   handover: { shift_id: string; ended_at: string } | null
   today: { business_day: string; sales_count: number; total: number; cash: number; card: number; qr: number; voided_count: number }
+  /** The kiosk this state is for. Missing in a state cached before kiosks: Central Market. */
+  kiosk?: { code: string; name: string }
+  /** PTs on this phone who are on an open shift at another kiosk (they cannot open one here). */
+  open_elsewhere?: { staff_id: string; kiosk_name: string }[]
 }
 
 export interface DisplayRow {
@@ -178,6 +182,8 @@ export interface QueueItem {
    * It stays on this phone until the server confirms the parked copy is saved.
    */
   park?: { code: ParkCode; message: string }
+  /** The kiosk it was made at (cm_kiosks.code). Missing on items queued before kiosks: Central Market. */
+  kiosk?: string
 }
 
 /** An item this phone handed to the admin (kept briefly so the Sync list can say so). No figures. */

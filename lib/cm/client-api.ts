@@ -1,7 +1,12 @@
-// Browser fetch for the Central Market PT routes. Never throws and never trusts
+// Browser fetch for the kiosk till PT routes (/api/cm/*). Every call names its kiosk in the
+// x-cm-kiosk header: the page's kiosk (/cm, /sunway), or opts.kiosk for a queued item.
+// Never throws and never trusts
 // the body: an empty or non-JSON answer (Vercel timeouts return an empty body)
 // is reported as a network-class failure, so the caller queues and retries.
 // The client_id idempotency key makes a retry safe.
+
+import { currentKiosk } from './client-kiosk'
+import { KIOSK_HEADER } from './kiosks'
 
 export type CmCall<T> =
   | { ok: true; status: number; data: T }
@@ -16,7 +21,7 @@ export function reportNet(up: boolean) {
 
 export async function cmCall<T>(
   url: string,
-  opts: { method?: 'GET' | 'POST' | 'PUT'; body?: unknown; timeoutMs?: number } = {},
+  opts: { method?: 'GET' | 'POST' | 'PUT'; body?: unknown; timeoutMs?: number; kiosk?: string } = {},
 ): Promise<CmCall<T>> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 15000)
@@ -24,7 +29,10 @@ export async function cmCall<T>(
   try {
     res = await fetch(url, {
       method: opts.method ?? 'GET',
-      headers: opts.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      headers: {
+        [KIOSK_HEADER]: opts.kiosk ?? currentKiosk(),
+        ...(opts.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       cache: 'no-store',
       signal: controller.signal,

@@ -50,9 +50,21 @@ export const PAY_WEEK_START_DOW = 4
  * till 29–30). Change the date here and every calculation follows.
  */
 export const CM_TILL_START = '2026-12-29'
-export type PtSalesSource = 'shopify' | 'till'
+/** 'none': a kiosk with no Shopify POS before its till started (Sunway Pyramid): no sales. */
+export type PtSalesSource = 'shopify' | 'till' | 'none'
+/** Central Market's source for a day (Shopify POS before CM_TILL_START, till from it). */
 export const salesSourceFor = (day: string): PtSalesSource => (day >= CM_TILL_START ? 'till' : 'shopify')
-export const SOURCE_LABEL: Record<PtSalesSource, string> = { shopify: 'Shopify POS', till: 'XCMS till' }
+/**
+ * A kiosk's source for a day. Central Market (the only kiosk on Shopify POS before its till):
+ * salesSourceFor. Any other kiosk is till only, from its own till_start (cm_kiosks.till_start);
+ * days before it have no sales.
+ */
+export function kioskSourceFor(kiosk: { code: string; till_start: string | null }): (day: string) => PtSalesSource {
+  if (kiosk.code === 'cm') return salesSourceFor
+  const start = kiosk.till_start
+  return (day: string) => (start && day >= start ? 'till' : 'none')
+}
+export const SOURCE_LABEL: Record<PtSalesSource, string> = { shopify: 'Shopify POS', till: 'XCMS till', none: 'not open' }
 
 /** Roster suggestions from till sign-ins: at least this many minutes inside the shift's hours. */
 export const SUGGEST_MIN_MINUTES = 30

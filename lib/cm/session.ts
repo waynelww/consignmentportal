@@ -1,6 +1,7 @@
 // Central Market PIN sessions (/cm). No XCMS account: a PT picks their tile and
 // enters a 4-digit PIN (hash in cm_staff_pins, server-only). A successful PIN adds
-// that PT to the device's signed cookie `xcms_cm`, which holds up to 3 PTs at once:
+// that PT to the device's signed cookie for that kiosk (`xcms_cm` at Central Market,
+// `xcms_cm_<code>` at any other kiosk), which holds up to 3 PTs at once:
 // during a weekend overlap the outgoing and incoming PT are both on the device.
 // Each entry carries a fingerprint of the PIN hash, so an admin PIN reset signs
 // that PT out everywhere. 5 wrong PINs -> that PT is locked 5 minutes (counted per
@@ -10,10 +11,16 @@ import { createHash, createHmac, randomInt, timingSafeEqual } from 'node:crypto'
 import type { NextRequest } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { hashSecret, verifySecret } from '@/lib/hr/portal-session'
+import { DEFAULT_KIOSK } from './kiosks'
+import { kioskCodeOf } from './kiosk-db'
 
 export { hashSecret, verifySecret }
 
 export const CM_COOKIE = 'xcms_cm'
+/** The device cookie for a kiosk: xcms_cm for Central Market (unchanged), xcms_cm_<code> otherwise. */
+export const cmCookieName = (kiosk: string) => (kiosk === DEFAULT_KIOSK ? CM_COOKIE : `${CM_COOKIE}_${kiosk}`)
+/** The device cookie this request is for (its kiosk, default Central Market). */
+export const cmCookieFor = (req: NextRequest) => cmCookieName(kioskCodeOf(req) ?? DEFAULT_KIOSK)
 export const CM_PIN_PATTERN = /^\d{4}$/
 export const CM_SESSION_MAX_AGE = 60 * 60 * 12
 export const CM_MAX_DEVICE_PTS = 3
@@ -58,14 +65,14 @@ export function cmCookieOptions(maxAge = CM_SESSION_MAX_AGE) {
 /** The cookie value after a PT signs in (newest last, capped at CM_MAX_DEVICE_PTS). */
 export function cmCookieWithPt(req: NextRequest, staffId: string, pinHash: string): string {
   const exp = Math.floor(Date.now() / 1000) + CM_SESSION_MAX_AGE
-  const kept = unsign(req.cookies.get(CM_COOKIE)?.value).filter((e) => e.s !== staffId)
+  const kept = unsign(req.cookies.get(cmCookieFor(req))?.value).filter((e) => e.s !== staffId)
   const list = [...kept, { s: staffId, v: fingerprint(pinHash), exp }].slice(-CM_MAX_DEVICE_PTS)
   return sign({ t: 'cm', list })
 }
 
 /** The cookie value after a PT signs out of the device. */
 export function cmCookieWithoutPt(req: NextRequest, staffId: string): string {
-  const list = unsign(req.cookies.get(CM_COOKIE)?.value).filter((e) => e.s !== staffId)
+  const list = unsign(req.cookies.get(cmCookieFor(req))?.value).filter((e) => e.s !== staffId)
   return sign({ t: 'cm', list })
 }
 
@@ -83,7 +90,7 @@ export interface CmStaff { id: string; name: string; is_test: boolean }
 
 /** Every PT signed in on this device whose PIN is still the one they signed in with. */
 export async function cmDevicePts(req: NextRequest, db: SupabaseClient): Promise<CmStaff[]> {
-  const entries = unsign(req.cookies.get(CM_COOKIE)?.value)
+  const entries = unsign(req.cookies.get(cmCookieFor(req))?.value)
   if (entries.length === 0) return []
   const ids = entries.map((e) => e.s)
   const [{ data: pins }, { data: staff }] = await Promise.all([

@@ -1,14 +1,17 @@
 'use client'
 
-// The six Settings tabs for Central Market. Each tab loads its own data and reports
-// every failure from the API in a banner or toast.
-import { useState, type FormEvent } from 'react'
+// The Settings tabs for a kiosk (Central Market, Sunway Pyramid; the URL picks it). Staff/PINs
+// and discounts are shared by every kiosk. Each tab loads its own data and reports every failure
+// from the API in a banner or toast.
+import { useMemo, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 import { TillLinkCard } from '@/components/admin/central-market/till-link-card'
 import { Copy, KeyRound, Pencil } from 'lucide-react'
 import {
-  BTN, BTN_DARK, BTN_LINE, Badge, Card, CsvLink, Empty, ErrorBanner, INPUT, TABLE_WRAP, TD, TH, cmFetch, fmtTime, rm, useCmData,
+  BTN, BTN_DARK, BTN_LINE, Badge, Card, CsvLink, Empty, ErrorBanner, INPUT, TABLE_WRAP, TD, TH, cmFetch, fmtTime, rm, useAdminKiosk, useCmData,
 } from './ui'
+import { StockListPanel, type StockListLineIn } from '@/components/stock/StockListReader'
+import { tillPath } from '@/lib/cm/kiosks'
 import { DISCOUNT_PARAM_FIELDS, DISCOUNT_TYPES, type CmDiscountType } from '@/lib/cm/discount-rules'
 import { buildPinMessage, whatsappDigits, whatsappPinUrl } from '@/lib/cm/pin-message'
 import { cn } from '@/lib/utils'
@@ -31,6 +34,7 @@ interface OpeningData {
 }
 
 export function OpeningTab() {
+  const kiosk = useAdminKiosk()
   const { data, error, loading, reload } = useCmData<OpeningData>('/api/admin/cm/opening')
   const [draft, setDraft] = useState<Record<string, { display: string; back: string }>>({})
   const [busy, setBusy] = useState(false)
@@ -63,7 +67,7 @@ export function OpeningTab() {
     setBusy(true)
     try {
       await cmFetch('/api/admin/cm/opening', { method: 'POST', body: JSON.stringify({ rows }) })
-      toast.success('Opening count confirmed. Central Market is live.')
+      toast.success(`Opening count confirmed. ${kiosk.name} is live.`)
       setDraft({})
       reload()
     } catch (e) {
@@ -81,7 +85,7 @@ export function OpeningTab() {
       <div className="space-y-4">
         <ErrorBanner message={error} />
         <div data-testid="opening-confirmed" className="rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-sm px-4 py-3">
-          Go-live opening count confirmed {fmtTime(data.baseline_at)}{data.confirmed?.by_name ? ` by ${data.confirmed.by_name}` : ''}. Central Market is live.
+          Go-live opening count confirmed {fmtTime(data.baseline_at)}{data.confirmed?.by_name ? ` by ${data.confirmed.by_name}` : ''}. {kiosk.name} is live.
           Changes now go through Stock → Manual adjustment.
         </div>
         <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -131,9 +135,11 @@ export function OpeningTab() {
     <div className="space-y-4">
       <ErrorBanner message={error} />
       <div className="rounded-lg border border-amber-200 bg-amber-50 text-amber-800 text-sm px-4 py-3">
-        <p className="font-medium">The PT on duty does this on the till (/cm) on the first day.</p>
-        <p className="mt-1">They count every listed SKU into Display and Back, blind, then confirm with their PIN. You can also confirm it here. It runs once.</p>
+        <p className="font-medium">The PT on duty does this on the till ({tillPath(kiosk.code)}) on the first day.</p>
+        <p className="mt-1">They count every listed SKU into Display and Back, blind, then confirm with their PIN. You can also confirm it here, or paste a list below. It runs once.</p>
       </div>
+
+      <OpeningPaste rows={onList} onDone={reload} />
 
       <div data-testid="opening-draft-progress" className="rounded-lg border border-gray-200 bg-white text-sm px-4 py-3">
         <p className="font-semibold text-gray-900">PT count on the till: {data.draft.counted} of {data.draft.total} counted</p>
@@ -182,8 +188,106 @@ export function OpeningTab() {
           </tbody>
         </table></ResponsiveTable>
       </div>
-      {data.rows.length === 0 && <Empty>No products are set up for Central Market yet.</Empty>}
+      {data.rows.length === 0 && <Empty>No products are set up for {kiosk.name} yet.</Empty>}
     </div>
+  )
+}
+
+interface PastePreview {
+  preview: true; zone: 'display' | 'back'
+  skus_with_stock: number; skus_at_zero: number; skus_on_list: number; pairs: number
+  lines: { product_id: string; sku: string; name: string; display: number; back: number }[]
+}
+
+/**
+ * Go-live opening from a pasted list (SKU + qty, like Add stock): every pasted SKU goes into
+ * Display or Back, every other on-list SKU is set to 0. Preview first, then confirm (runs once).
+ */
+function OpeningPaste({ rows, onDone }: { rows: OpeningRow[]; onDone: () => void }) {
+  const kiosk = useAdminKiosk()
+  const [open, setOpen] = useState(false)
+  const [read, setRead] = useState<StockListLineIn[]>([])
+  const [zone, setZone] = useState<'display' | 'back'>('back')
+  const [preview, setPreview] = useState<PastePreview | null>(null)
+  const [busy, setBusy] = useState<'preview' | 'confirm' | null>(null)
+  const products = useMemo(() => rows.map((r) => ({ id: r.product_id, sku: r.sku, name: r.name })), [rows])
+  const byId = useMemo(() => new Map(products.map((p) => [p.id, p])), [products])
+  const missingQty = read.some((l) => l.quantity <= 0)
+
+  function changed(next: StockListLineIn[]) {
+    setRead(next.filter((l) => byId.has(l.product_id)))
+    setPreview(null)
+  }
+
+  async function send(confirm: boolean) {
+    setBusy(confirm ? 'confirm' : 'preview')
+    try {
+      const body = { paste: read.map((l) => ({ product_id: l.product_id, quantity: l.quantity })), zone, preview: !confirm }
+      if (!confirm) {
+        setPreview(await cmFetch<PastePreview>('/api/admin/cm/opening', { method: 'POST', body: JSON.stringify(body) }))
+        return
+      }
+      if (!preview) return
+      if (!window.confirm(`Confirm the ${kiosk.name} go-live opening count?\n\n${preview.pairs} pairs in ${preview.skus_with_stock} SKUs (${zone === 'display' ? 'Display' : 'Back'}); ${preview.skus_at_zero} other SKUs set to 0.\n\nThis runs ONCE.`)) return
+      await cmFetch('/api/admin/cm/opening', { method: 'POST', body: JSON.stringify(body) })
+      toast.success(`Opening count confirmed. ${kiosk.name} is live.`)
+      setRead([]); setPreview(null); setOpen(false)
+      onDone()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <Card title="Paste the opening stock list" action={
+      <button type="button" className={BTN_LINE} onClick={() => setOpen((o) => !o)} data-testid="opening-paste-toggle">{open ? 'Close' : 'Paste a list'}</button>
+    }>
+      {!open ? (
+        <p className="text-xs text-gray-500">For a new kiosk stocked from a packing list: paste SKU + qty, choose Display or Back, preview, then confirm. Every SKU not in the list is set to 0.</p>
+      ) : (
+        <div className="space-y-3" data-testid="opening-paste">
+          <StockListPanel products={products} items={read} onApply={changed}
+            label={`Paste the ${kiosk.name} opening list (SKU + qty), or add a photo of it`}
+            placeholder={'A27, 6 / ankle black 6 / Teddy Brown = 4 (one per line)'} aiScope="event" allowTextFile />
+          <div className="flex items-center gap-3 flex-wrap text-sm">
+            <span className="text-gray-600">Put the pasted pairs in</span>
+            {(['display', 'back'] as const).map((z) => (
+              <label key={z} className="flex items-center gap-1.5 min-h-[40px]">
+                <input type="radio" name="opening-zone" checked={zone === z} onChange={() => { setZone(z); setPreview(null) }} data-testid={`opening-zone-${z}`} />
+                {z === 'display' ? 'Display' : 'Back'}
+              </label>
+            ))}
+          </div>
+          {read.length > 0 && missingQty && <p className="text-xs text-red-600">Some lines have no quantity. Fix the list first.</p>}
+          <div className="flex gap-2 flex-wrap">
+            <button type="button" className={BTN_LINE} disabled={read.length === 0 || missingQty || !!busy} onClick={() => send(false)} data-testid="opening-paste-preview">
+              {busy === 'preview' ? 'Checking…' : `Preview (${read.length} SKU${read.length === 1 ? '' : 's'})`}
+            </button>
+            <button type="button" className={BTN_DARK} disabled={!preview || !!busy} onClick={() => send(true)} data-testid="opening-paste-confirm">
+              {busy === 'confirm' ? 'Confirming…' : 'Confirm opening count'}
+            </button>
+          </div>
+          {preview && (
+            <div className="rounded-lg border border-gray-200 bg-white p-3 space-y-2" data-testid="opening-paste-summary">
+              <p className="text-sm font-semibold text-gray-900">
+                {preview.pairs} pairs in {preview.skus_with_stock} SKUs into {preview.zone === 'display' ? 'Display' : 'Back'} · {preview.skus_at_zero} of {preview.skus_on_list} listed SKUs set to 0
+              </p>
+              <div className="max-h-56 overflow-y-auto space-y-1">
+                {preview.lines.map((l) => (
+                  <div key={l.product_id} className="flex items-center gap-2 text-xs px-2 py-1.5 rounded bg-gray-50">
+                    <span className="font-mono text-gray-600 w-24 truncate shrink-0">{l.sku}</span>
+                    <span className="flex-1 min-w-0 truncate text-gray-700">{l.name}</span>
+                    <span className="tabular-nums font-semibold">{l.display + l.back}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
   )
 }
 
@@ -196,6 +300,7 @@ function CountInput({ value, onChange }: { value: string; onChange: (v: string) 
 interface SkuRow { product_id: string; sku: string; name: string; category: string; selling_price: number; on_list: boolean }
 
 export function SkusTab() {
+  const kiosk = useAdminKiosk()
   const { data, error, loading, reload } = useCmData<{ rows: SkuRow[] }>('/api/admin/cm/skus')
   const [q, setQ] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
@@ -204,7 +309,7 @@ export function SkusTab() {
     setBusy(r.product_id)
     try {
       await cmFetch('/api/admin/cm/skus', { method: 'POST', body: JSON.stringify({ product_id: r.product_id, on: !r.on_list }) })
-      toast.success(`${r.sku} ${r.on_list ? 'taken off' : 'put on'} the Central Market list`)
+      toast.success(`${r.sku} ${r.on_list ? 'taken off' : 'put on'} the ${kiosk.name} list`)
       reload()
     } catch (e) {
       toast.error((e as Error).message)
@@ -222,7 +327,7 @@ export function SkusTab() {
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search SKU or name" className={cn(INPUT, 'w-64')} />
         <CsvLink href="/api/admin/cm/skus?format=csv" />
       </div>
-      <p className="text-xs text-gray-500">Only active products that can be sold at Central Market are listed. Taking a SKU off keeps its stock so it still reconciles.</p>
+      <p className="text-xs text-gray-500">Only active products that can be sold at {kiosk.name} are listed. Taking a SKU off keeps its stock so it still reconciles.</p>
       {loading && !data ? <div className="h-40 bg-gray-100 animate-pulse rounded-lg" /> : (
         <div className={TABLE_WRAP}>
           <ResponsiveTable stickyFirstColumn><table className="min-w-full divide-y divide-gray-100">

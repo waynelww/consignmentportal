@@ -10,7 +10,8 @@ import { formatBusinessDay } from './cash-count'
 export type IncomingSource = 'event' | 'office' | 'other'
 
 /** Shown on the scanner (and the server's refusal) for a SKU that is not on CM's list. */
-export const NOT_SOLD_AT_CM = 'Not sold at Central Market — put it aside and tell the admin'
+export const notSoldAt = (kiosk: string) => `Not sold at ${kiosk} — put it aside and tell the admin`
+export const NOT_SOLD_AT_CM = notSoldAt('Central Market')
 
 export const INCOMING_SOURCES: { key: IncomingSource; label: string }[] = [
   { key: 'event', label: 'Past event' },
@@ -61,13 +62,15 @@ export interface RestockMessageInput {
   note: string | null
   lines: readonly IncomingLine[]
   ptName: string
+  /** The kiosk's name, e.g. "Central Market" or "Sunway Pyramid". */
+  kioskName: string
   test?: boolean
 }
 
 /**
  * The WhatsApp message, in this exact layout:
  *   *Restock count*
- *   Central Market
+ *   Central Market            (the kiosk's name)
  *   _16/12/2026_
  *   From: KL Bike (event)
  *   Ankle Pinkish - 12
@@ -79,7 +82,7 @@ export function buildRestockMessage(input: RestockMessageInput): string {
   const lines = mergeLines(input.lines)
   const out = [
     '*Restock count*',
-    'Central Market',
+    input.kioskName,
     `_${formatBusinessDay(input.businessDay)}_`,
     `From: ${sourceLabel(input.source, input.eventName, input.note)}`,
     ...lines.map((l) => `${lineName(l.name)} - ${l.qty}`),

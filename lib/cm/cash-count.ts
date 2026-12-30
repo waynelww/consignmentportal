@@ -71,6 +71,8 @@ export interface CashMessageInput {
   /** The shift's business day, Malaysia time, YYYY-MM-DD. */
   businessDay: string
   breakdown: Partial<Record<string, number>>
+  /** The kiosk's name, e.g. "Central Market" or "Sunway Pyramid". */
+  kioskName: string
 }
 
 /**
@@ -80,7 +82,7 @@ export interface CashMessageInput {
 export function buildCashMessage(input: CashMessageInput): string {
   const lines: string[] = [
     '*Cash*',
-    input.kind === 'closing' ? 'Closing Central Market' : 'Handover Central Market',
+    `${input.kind === 'closing' ? 'Closing' : 'Handover'} ${input.kioskName}`,
     `_${formatBusinessDay(input.businessDay)}_`,
     '',
   ]

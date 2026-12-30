@@ -103,11 +103,14 @@ const shopMode = (mode) => fetch(`${SHOP_CTL}/mode`, { method: 'POST', body: JSO
 /** MYT time on a day → ISO UTC. */
 const myt = (day, h, m = 0) => new Date(Date.parse(`${day}T00:00:00Z`) + ((h - 8) * 60 + m) * 60_000).toISOString()
 let saleNo = 7000
+/** Central Market's kiosk id: every till row and roster slot names its kiosk (no default since the kiosk migration). */
+let CMK_ID = null
+const cmKiosk = () => (CMK_ID ??= psql("select id from public.cm_kiosks where code = 'cm'"))
 /** Invented XCMS till data: a closed shift, who signed in when, and sales on it. */
 async function tillDay(day, owner, crew, sales, isTest = false) {
-  const [sh] = await rest('cm_shifts', { method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ client_id: randomUUID(), staff_id: owner, business_day: day, status: 'closed', first_of_day: true, opening_float: 0, is_test: isTest, started_at: myt(day, 9, 50), ended_at: myt(day, 22, 5) }) })
+  const [sh] = await rest('cm_shifts', { method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ kiosk_id: cmKiosk(), client_id: randomUUID(), staff_id: owner, business_day: day, status: 'closed', first_of_day: true, opening_float: 0, is_test: isTest, started_at: myt(day, 9, 50), ended_at: myt(day, 22, 5) }) })
   await rest('cm_shift_staff', { method: 'POST', body: JSON.stringify(crew.map((c) => ({ shift_id: sh.id, staff_id: c.staff, role: c.role, joined_at: myt(day, ...c.from), left_at: myt(day, ...c.to) }))) })
-  if (sales.length) await rest('cm_sales', { method: 'POST', body: JSON.stringify(sales.map((x) => ({ client_id: randomUUID(), sale_no: saleNo++, shift_id: sh.id, staff_id: owner, business_day: day, is_test: Boolean(x.test), payment_method: 'cash', subtotal: x.total, total: x.total, created_at: myt(day, x.h, 20), voided_at: x.voided ? myt(day, x.h, 45) : null }))) })
+  if (sales.length) await rest('cm_sales', { method: 'POST', body: JSON.stringify(sales.map((x) => ({ kiosk_id: cmKiosk(), client_id: randomUUID(), sale_no: saleNo++, shift_id: sh.id, staff_id: owner, business_day: day, is_test: Boolean(x.test), payment_method: 'cash', subtotal: x.total, total: x.total, created_at: myt(day, x.h, 20), voided_at: x.voided ? myt(day, x.h, 45) : null }))) })
 }
 
 async function cookiesFor(email) {
@@ -690,7 +693,7 @@ async function cronChecks() {
   await check(S, 'cron without auth is 401', async () => { const r = await api(null, `/api/cron/cm-pt-pay?week=${CRON_WEEK}`); ok(r.status === 401, String(r.status)) })
   await check(S, 'cron makes a DRAFT (never approves) and one admin notification with dates and total', async () => {
     const a = await staffRow('Test PT Aina')
-    await rest('cm_pt_roster', { method: 'POST', body: JSON.stringify([{ business_day: CRON_WEEK, shift: 'morning', staff_id: a.id, note: '' }]) })
+    await rest('cm_pt_roster', { method: 'POST', body: JSON.stringify([{ kiosk_id: cmKiosk(), business_day: CRON_WEEK, shift: 'morning', staff_id: a.id, note: '' }]) })
     // Fully after the switch: the XCMS till pays (RM600 → +50), voided/test sales do not.
     await tillDay(CRON_WEEK, a.id, [{ staff: a.id, role: 'owner', from: [9, 50], to: [22, 0] }], [{ h: 11, total: 600 }, { h: 12, total: 900, voided: true }, { h: 13, total: 400, test: true }])
     const r = await api(null, `/api/cron/cm-pt-pay?week=${CRON_WEEK}`, { headers: { authorization: 'Bearer local-test-cron' } })
@@ -702,7 +705,8 @@ async function cronChecks() {
     ok(n.length >= 1 && n.every((x) => x.title === 'PT pay ready to check: 31/12 - 6/1' && /total RM\s?110\.00/.test(x.message) && /Draft only/.test(x.message)), JSON.stringify(n))
     const ev = await rest(`cm_pay_week_events?pay_week_id=eq.${wk.id}&select=kind`)
     ok(ev.length === 1 && ev[0].kind === 'cron_draft', JSON.stringify(ev))
-    ok(wk.sales_source_note.startsWith('Sales: XCMS till 31 Dec–6 Jan') && wk.hourly_sales.length === 1 && wk.hourly_sales[0].src === 'till', wk.sales_source_note)
+    // Sunway opens on 1 Jan inside this week, so the note names each kiosk.
+    ok(wk.sales_source_note.startsWith('CM: Sales: XCMS till 31 Dec–6 Jan · Sunway: Sales: not open 31 Dec · XCMS till 1–6 Jan') && wk.hourly_sales.length === 1 && wk.hourly_sales[0].src === 'till' && wk.hourly_sales[0].k === 'CM', `${wk.sales_source_note} ${JSON.stringify(wk.hourly_sales)}`)
   })
   await check(S, 'cron skips an approved week (nothing changes, no new notification)', async () => {
     const r1 = await api(null, `/api/cron/cm-pt-pay?week=${WEEK}`, { headers: { authorization: 'Bearer local-test-cron' } })

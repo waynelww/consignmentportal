@@ -3,12 +3,12 @@
 // Run: npx tsx scripts/test-cm-pt-pay.ts
 import assert from 'node:assert/strict'
 import {
-  addDays, bucketByMytHour, commissionFor, computeWeek, dayKind, isThursday, lastFinishedWeek, maskAccount,
+  addDays, bucketByMytHour, combineKioskWeeks, commissionFor, computeWeek, dayKind, isThursday, lastFinishedWeek, maskAccount,
   payoutList, shiftSalesSen, weekLabel, weekStartOf, type HourlySale, type PtStaff, type RosterSlot,
 } from '../lib/cm/pt-pay'
 import { PT_SHIFTS, shiftHours, shiftTimeLabel } from '../lib/cm/pt-pay-config'
 import { parseShopifyHourly, ptOrdersQuery, ptSalesQuery, PtSalesError } from '../lib/cm/pt-pay-shopify'
-import { CM_TILL_START, SHOPIFY_ORDERS_WINDOW_DAYS, salesSourceFor } from '../lib/cm/pt-pay-config'
+import { CM_TILL_START, SHOPIFY_ORDERS_WINDOW_DAYS, kioskSourceFor, salesSourceFor } from '../lib/cm/pt-pay-config'
 import { mergeSources, orderSaleSen, ordersOutOfWindow, ordersToHourly, salesSourceText, suggestRoster, tillToHourly, type ShopifyOrderNode } from '../lib/cm/pt-pay-sources'
 import { COL, findBlocks, locateWeek, mergeRanges, monthHeader, parseImport, planWrite, SheetLayoutError, verifyWrite, type Grid } from '../lib/cm/pt-pay-sheet'
 
@@ -452,6 +452,60 @@ test('import: unique names (case/space-insensitive), latest phone/bank, recent f
   const a = rows[0]
   assert.deepEqual([a.phone, a.bank_account_no, a.bank_name, a.shifts, a.recent], ['0100000003', '9990002', 'Bank A', 2, true])
   assert.equal(rows[1].recent, false)
+})
+
+// ── Kiosks ──────────────────────────────────────────────────────────────────
+test('kiosk sales source: CM = Shopify before CM_TILL_START then till; another kiosk = till from its own start, nothing before', () => {
+  const cm = kioskSourceFor({ code: 'cm', till_start: '2026-12-29' })
+  assert.equal(cm, salesSourceFor)
+  assert.equal(cm('2026-12-28'), 'shopify'); assert.equal(cm('2026-12-29'), 'till')
+  const sw = kioskSourceFor({ code: 'sunway', till_start: '2027-01-01' })
+  assert.deepEqual(['2026-12-28', '2026-12-31', '2027-01-01', '2027-02-01'].map(sw), ['none', 'none', 'till', 'till'])
+  // A 'none' day: no Shopify, no till, no flags, nothing to suggest.
+  const m = mergeSources({ weekStart: '2026-12-31', shopify: null, till: [sale('2026-12-31', 11, 50), sale('2027-01-01', 11, 70)], now: new Date('2027-01-10T00:00:00Z'), sourceFor: sw })
+  assert.deepEqual(m.hourly.map((h) => h.s), [70], 'a sale before the till start is not counted')
+  assert.deepEqual(m.flags.map((f) => [f.kind, (f as { business_day?: string }).business_day]), [['till_no_sales', '2027-01-02'], ['till_no_sales', '2027-01-03'], ['till_no_sales', '2027-01-04'], ['till_no_sales', '2027-01-05'], ['till_no_sales', '2027-01-06']])
+  assert.equal(salesSourceText(m.day_sources), 'Sales: not open 31 Dec · XCMS till 1–6 Jan')
+  assert.deepEqual(suggestRoster('2026-12-24', [{ staff_id: A.id, business_day: '2026-12-29', from: utc('2026-12-29', 10), to: utc('2026-12-29', 16) }], sw), [])
+})
+
+test('combine kiosks: lines and days labelled, tiers stay per shift per kiosk, one total per PT, bank flag once, two-kiosk clash flagged', () => {
+  const day = '2026-12-17' // Thursday
+  const cmW = computeWeek({ weekStart: WEEK, hourly: [sale(day, 11, 450)], roster: [r(day, 'morning', A), r('2026-12-18', 'morning', C)], staff: STAFF })
+  const swW = computeWeek({ weekStart: WEEK, hourly: [sale(day, 18, 650), sale('2026-12-19', 12, 99)], roster: [r(day, 'evening', A), r('2026-12-18', 'morning', C)], staff: STAFF })
+  const c = combineKioskWeeks([{ kiosk_id: 'k-cm', kiosk: 'CM', result: cmW }, { kiosk_id: 'k-sw', kiosk: 'Sunway', result: swW }], STAFF)
+  assert.deepEqual(c.lines.map((l) => [l.business_day, l.kiosk, l.shift, l.staff_name, l.commission_tier, l.pay]), [
+    [day, 'CM', 'morning', 'Test Aina', 20, 80],
+    [day, 'Sunway', 'evening', 'Test Aina', 50, 110], // 650 alone: CM's 450 is not added
+    ['2026-12-18', 'CM', 'morning', 'Test Chong', 0, 60],
+    ['2026-12-18', 'Sunway', 'morning', 'Test Chong', 0, 60],
+  ])
+  assert.deepEqual(c.per_pt.map((p) => [p.staff_name, p.shifts, p.hours, p.sales, p.pay]), [['Test Aina', 2, 12, 1100, 190], ['Test Chong', 2, 12, 0, 120]])
+  assert.equal(c.total_pay, 310); assert.equal(c.total_sales, 450 + 650 + 99); assert.equal(c.unassigned_sales, 99)
+  assert.equal(c.days.length, 14); assert.deepEqual([...new Set(c.days.map((d) => d.kiosk))], ['CM', 'Sunway'])
+  const kinds = c.flags.map((f) => `${f.kind}:${f.kiosk ?? ''}`).sort()
+  assert.deepEqual(kinds, ['missing_bank:', 'no_pt:Sunway', 'two_kiosks:', 'zero_sales:CM', 'zero_sales:Sunway'])
+  // One kiosk only = the kiosk's own result, labelled.
+  const one = combineKioskWeeks([{ kiosk_id: 'k-cm', kiosk: 'CM', result: cmW }], STAFF)
+  assert.equal(one.total_pay, cmW.total_pay); assert.deepEqual(one.per_pt, cmW.per_pt)
+  assert.deepEqual(one.flags.map((f) => f.kind).sort(), cmW.flags.map((f) => f.kind).sort())
+  assert.throws(() => combineKioskWeeks([], STAFF))
+})
+
+test('sheet: another kiosk\'s shifts go below the weekly summary with the kiosk first; R adds them; CM rows untouched', () => {
+  const g = fakeSheet([[2026, 12]], () => {})
+  const lines = [
+    { business_day: '2026-12-17', shift: 'morning' as const, staff_id: A.id, staff_name: A.name, hours: 6, sales: 450, base_pay: 60, commission: 20, commission_tier: 20 as const, pay: 80, full_day: false, note: '20 incentive', kiosk: 'CM' },
+    { business_day: '2026-12-17', shift: 'evening' as const, staff_id: A.id, staff_name: A.name, hours: 6, sales: 650, base_pay: 60, commission: 50, commission_tier: 50 as const, pay: 110, full_day: false, note: '50 incentive', kiosk: 'Sunway' },
+  ]
+  const plan = planWrite({ grid: g, weekStart: WEEK, lines, payout: payoutList([{ staff_id: A.id, staff_name: A.name, shifts: 2, hours: 12, sales: 1100, commission: 70, pay: 190 }], STAFF), now: NOW })
+  assert.equal(plan.summary.rows, 3)
+  const or = new Map(plan.updates.filter((u) => /!O/.test(u.range)).map((u) => [Number(u.range.match(/!O(\d+):/)![1]), u.values[0]]))
+  const swRow = plan.summary.label_row + 2
+  assert.deepEqual(or.get(swRow), ['Sunway · Thu 17/12 · Evening', 'Test Aina', '6h · RM650.00', 110])
+  assert.match(String(or.get(swRow - 1)![3]), new RegExp(`^=SUM\\(J\\d+,R${swRow}\\)$`))
+  // Only one H–K write (the CM morning row); the CM evening row is not written.
+  assert.equal(plan.updates.filter((u) => /!H\d+:K/.test(u.range)).length, 1)
 })
 
 console.log(`\n${passed}/${results.length} passed`)

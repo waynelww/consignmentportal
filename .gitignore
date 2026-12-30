@@ -45,3 +45,4 @@ scripts/e2e/.build/
 /public/guides/cm/
 scripts/e2e/restock-office/.out
 scripts/e2e/order-tracker/.out
+supabase/.temp/

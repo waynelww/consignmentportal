@@ -3,7 +3,9 @@ import { z } from 'zod'
 import { requireCmAdmin } from '@/lib/cm/auth'
 import { apiError, csvDownload, json, readBody, wantsCsv } from '@/lib/cm/admin-http'
 import { addDays, flagText, isThursday, weekLabel } from '@/lib/cm/pt-pay'
-import { SHIFT_LABEL, salesSourceFor } from '@/lib/cm/pt-pay-config'
+import { SHIFT_LABEL, kioskSourceFor } from '@/lib/cm/pt-pay-config'
+import { loadKiosks } from '@/lib/cm/kiosk-db'
+import { kioskShort } from '@/lib/cm/kiosks'
 import { salesSourceText } from '@/lib/cm/pt-pay-sources'
 import { approveWeek, calculateWeek, loadEvents, loadLines, loadWeek, profileNames, reopenWeek, writeWeekToSheet } from '@/lib/cm/pt-pay-db'
 import { ptPayError } from '@/lib/cm/pt-pay-http'
@@ -14,7 +16,10 @@ export const maxDuration = 60
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const dow = (d: string) => DOW[new Date(`${d}T00:00:00Z`).getUTCDay()]
 
-/** One pay week: saved lines, flags, per-PT totals, log. No bank numbers (see /payout). */
+/**
+ * One pay week across every kiosk: saved lines (each labelled with its kiosk), flags, per-PT
+ * totals, log. No bank numbers (see /payout). Not per kiosk: ?kiosk= is ignored here.
+ */
 export async function GET(request: NextRequest, { params }: { params: Promise<{ weekStart: string }> }) {
   const auth = await requireCmAdmin()
   if ('error' in auth) return auth.error
@@ -22,15 +27,28 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const { weekStart } = await params
   if (!isThursday(weekStart)) return apiError('A pay week starts on a Thursday.', 400)
   try {
-    const week = await loadWeek(db, weekStart)
+    const [week, kiosks] = await Promise.all([loadWeek(db, weekStart), loadKiosks(db)])
     const lines = week ? await loadLines(db, week.id) : []
     if (wantsCsv(request.nextUrl.searchParams)) {
       if (!week) return apiError('This week has not been calculated yet.', 404)
       return csvDownload(`cm-pt-pay-${weekStart}`,
-        ['date', 'day', 'shift', 'pt', 'hours', 'sales', 'commission_tier', 'base_pay', 'commission', 'pay', 'full_day', 'note', 'status'],
-        lines.map((l) => [l.business_day, dow(l.business_day), SHIFT_LABEL[l.shift], l.staff_name, l.hours, l.sales.toFixed(2),
+        ['date', 'day', 'kiosk', 'shift', 'pt', 'hours', 'sales', 'commission_tier', 'base_pay', 'commission', 'pay', 'full_day', 'note', 'status'],
+        lines.map((l) => [l.business_day, dow(l.business_day), l.kiosk ?? 'CM', SHIFT_LABEL[l.shift], l.staff_name, l.hours, l.sales.toFixed(2),
           l.commission_tier, l.base_pay?.toFixed(2) ?? '', l.commission.toFixed(2), l.pay?.toFixed(2) ?? '', l.full_day, l.note, week.status]))
     }
+    const cm = kiosks.find((k) => k.code === 'cm')
+    // Weeks saved before kiosks have no kiosk on their days: they are Central Market's.
+    const days = (week?.totals?.days ?? []).map((d) => (d.kiosk_id ? d : { ...d, kiosk_id: cm?.id, kiosk: 'CM' }))
+    const kioskLabels = [...new Set(days.map((d) => d.kiosk ?? 'CM'))]
+    const weekDates = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i))
+    // Saved with the week when calculated; before that, what Calculate will use (kiosks open this week).
+    const sourceParts = week?.totals?.kiosk_sources
+      ?? (week?.totals?.day_sources ? [{ kiosk: 'CM', day_sources: week.totals.day_sources }] : null)
+      ?? kiosks.map((k) => ({ kiosk: kioskShort(k.code), day_sources: weekDates.map((d) => ({ business_day: d, source: kioskSourceFor(k)(d) })) }))
+        .filter((p) => p.kiosk === 'CM' || p.day_sources.some((d) => d.source !== 'none'))
+    const salesSources = sourceParts.length > 1
+      ? sourceParts.map((p) => `${p.kiosk}: ${salesSourceText(p.day_sources)}`).join(' ')
+      : salesSourceText(sourceParts[0]?.day_sources ?? [])
     const events = week ? await loadEvents(db, week.id) : []
     const names = await profileNames(db, [week?.approved_by, week?.calculated_by, week?.sheet_written_by, ...events.map((e) => e.actor)])
     const t = week?.totals ?? {}
@@ -45,10 +63,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         sheet_written_at: week.sheet_written_at, sheet_written_by: week.sheet_written_by ? names[week.sheet_written_by] ?? 'Admin' : null,
         sheet_summary: week.sheet_summary,
       },
-      // Saved with the week when calculated; before that, what Calculate will use.
-      sales_sources: salesSourceText(t.day_sources ?? Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)).map((d) => ({ business_day: d, source: salesSourceFor(d) }))),
-      lines,
-      days: t.days ?? [],
+      sales_sources: salesSources,
+      kiosks: kioskLabels.length ? kioskLabels : ['CM'],
+      lines: lines.map((l) => ({ ...l, kiosk_id: l.kiosk_id ?? cm?.id })),
+      days,
       flags: (t.flags ?? []).map((f) => ({ ...f, text: flagText(f) })),
       per_pt: t.per_pt ?? [],
       total_pay: t.total_pay ?? 0,

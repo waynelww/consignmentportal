@@ -116,9 +116,10 @@ export type ShopifyFetch = { hourly: HourlySale[]; method: 'orders' | 'shopifyql
  *    still calculated, but the "still on Shopify" check could not run).
  * Throws when a Shopify day is in the week and Shopify could not be read.
  */
-export function mergeSources(input: { weekStart: string; shopify: ShopifyFetch | null; till: HourlySale[]; now: Date }): { hourly: HourlySale[]; day_sources: DaySource[]; flags: PayFlag[] } {
+export function mergeSources(input: { weekStart: string; shopify: ShopifyFetch | null; till: HourlySale[]; now: Date; sourceFor?: (day: string) => PtSalesSource }): { hourly: HourlySale[]; day_sources: DaySource[]; flags: PayFlag[] } {
   const days = weekDays(input.weekStart)
-  const day_sources = days.map((d) => ({ business_day: d, source: salesSourceFor(d) }))
+  const sourceFor = input.sourceFor ?? salesSourceFor
+  const day_sources = days.map((d) => ({ business_day: d, source: sourceFor(d) }))
   const shopDays = new Set(day_sources.filter((d) => d.source === 'shopify').map((d) => d.business_day))
   const tillDays = new Set(day_sources.filter((d) => d.source === 'till').map((d) => d.business_day))
   const flags: PayFlag[] = []
@@ -181,10 +182,10 @@ export type Suggestion = { business_day: string; shift: PtShift; staff_id: strin
  * is the PT with the most minutes inside the shift (at least SUGGEST_MIN_MINUTES). Only a
  * suggestion: the admin confirms it on the roster; nothing is saved or approved from it.
  */
-export function suggestRoster(weekStart: string, signins: SignIn[]): Suggestion[] {
+export function suggestRoster(weekStart: string, signins: SignIn[], sourceFor: (day: string) => PtSalesSource = salesSourceFor): Suggestion[] {
   const out: Suggestion[] = []
   for (const day of weekDays(weekStart)) {
-    if (salesSourceFor(day) !== 'till') continue
+    if (sourceFor(day) !== 'till') continue
     const kind = dayKind(day)
     for (const shift of ['morning', 'evening'] as PtShift[]) {
       const w0 = Date.parse(utcHourOf(day, PT_SHIFTS[kind][shift].start))

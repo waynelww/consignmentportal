@@ -1,6 +1,7 @@
 import { type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
+import { kioskFor } from '@/lib/cm/kiosk-db'
 import { cmSession } from '@/lib/cm/session'
 import { loadCmCatalog } from '@/lib/cm/catalog'
 import { priceCart } from '@/lib/cm/pricing'
@@ -33,6 +34,8 @@ const Body = z.object({
 // Offline replays (offline = true) are never blocked on stock: the SQL flags any shortfall.
 export async function POST(req: NextRequest) {
   const db = await createServiceClient()
+  const kiosk = await kioskFor(req, db)
+  if (kiosk instanceof Response) return kiosk
   const parsed = Body.safeParse(await req.json().catch(() => null))
   const staff = await cmSession(req, db, parsed.success ? parsed.data.staff_id : null)
   if (!staff) return Response.json({ error: 'Sign in with your PIN.' }, { status: 401 })
@@ -47,7 +50,7 @@ export async function POST(req: NextRequest) {
   }
 
   const [{ tiles }, { data: discounts }] = await Promise.all([
-    loadCmCatalog(db, { test: staff.is_test }),
+    loadCmCatalog(db, { test: staff.is_test, kiosk: kiosk.id }),
     db.from('cm_discounts').select('id, label, type, params, sort').eq('active', true),
   ])
   const priced = priceCart(
@@ -84,6 +87,7 @@ export async function POST(req: NextRequest) {
   }
 
   const common = {
+    p_kiosk: kiosk.id,
     p_client_id: body.client_id,
     p_shift_id: body.shift_id,
     p_staff_id: staff.id,
@@ -104,7 +108,7 @@ export async function POST(req: NextRequest) {
   let data: unknown = null
   let error: { message: string } | null = null
   if (voucher && markDecision === 'mark') {
-    ;({ data, error } = await db.rpc('crm_record_cm_sale', {
+    ;({ data, error } = await db.rpc('crm_record_cm_sale', { p_kiosk: kiosk.id,
       p_voucher_code: voucher.code,
       p_client_id: common.p_client_id,
       p_shift_id: common.p_shift_id,
@@ -125,7 +129,7 @@ export async function POST(req: NextRequest) {
   if (error) {
     const crm = crmDbError(error.message)
     if (crm) return Response.json({ error: crm.error }, { status: crm.status })
-    const mapped = cmDbError(error.message)
+    const mapped = cmDbError(error.message, kiosk.name)
     return Response.json({ error: mapped.error }, { status: mapped.status })
   }
 

@@ -1,4 +1,4 @@
-CM PT pay E2E — 2026-12-28T08:53:50.734Z — 165/165 passed, 154 clicks
+CM PT pay E2E — 2026-12-30T14:14:10.863Z — 165/165 passed, 154 clicks
 PASS | access | signed-out: /api/admin/cm/pt-pay/roster is 401
 PASS | access | event PT: /api/admin/cm/pt-pay/roster is 401
 PASS | access | store owner: /api/admin/cm/pt-pay/roster is 403

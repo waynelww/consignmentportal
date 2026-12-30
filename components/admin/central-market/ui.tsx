@@ -1,15 +1,56 @@
 'use client'
 
-// Shared pieces for the Central Market admin pages. Admin-only; calls /api/admin/cm/*.
-import { useEffect, useState, type ReactNode } from 'react'
+// Shared pieces for the kiosk admin pages (Central Market at /admin/central-market, Sunway
+// Pyramid at /admin/sunway, same pages). The URL decides the kiosk: every /api/admin/cm/* call
+// made from a kiosk page gets ?kiosk=<code> (none for Central Market, the default).
+import { useEffect, useState, type ComponentProps, type ReactNode } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { cn } from '@/lib/utils'
 import { formatRm } from '@/lib/cm/money'
+import { DEFAULT_KIOSK, adminBase, kioskFromAdminPath, kioskName, kioskShort, withKiosk } from '@/lib/cm/kiosks'
+
+const CM_BASE = '/admin/central-market'
+
+/** The kiosk of the admin page on show, from its URL. */
+export function useAdminKiosk(): { code: string; name: string; short: string; base: string; href: (cmPath: string) => string; api: (url: string) => string } {
+  const path = usePathname() ?? ''
+  const code = kioskFromAdminPath(path) ?? DEFAULT_KIOSK
+  return {
+    code,
+    name: kioskName(code),
+    short: kioskShort(code),
+    base: adminBase(code),
+    href: (cmPath: string) => kioskHref(cmPath, code),
+    api: (url: string) => kioskApi(url, code),
+  }
+}
+
+/** A Central Market admin path (/admin/central-market/...) for the given kiosk. */
+export function kioskHref(cmPath: string, code: string): string {
+  return cmPath.startsWith(CM_BASE) ? adminBase(code) + cmPath.slice(CM_BASE.length) : cmPath
+}
+
+/** An admin API URL for the given kiosk: /api/admin/cm/* gets ?kiosk=<code> (cm: unchanged). */
+export function kioskApi(url: string, code: string | null | undefined): string {
+  return url.startsWith('/api/admin/cm/') ? withKiosk(url, code) : url
+}
+
+/** A Link to a Central Market admin path that goes to the same page of the kiosk on show. */
+export function KLink({ href, ...rest }: Omit<ComponentProps<typeof Link>, 'href'> & { href: string }) {
+  const kiosk = useAdminKiosk()
+  return <Link {...rest} href={kiosk.href(href)} />
+}
+
+/** The kiosk of the page this runs on (browser only; Central Market elsewhere). */
+function pageKiosk(): string {
+  if (typeof window === 'undefined') return DEFAULT_KIOSK
+  return kioskFromAdminPath(window.location.pathname) ?? DEFAULT_KIOSK
+}
 
 /** fetch + JSON that never throws on an empty body, and turns an API error into a message. */
 export async function cmFetch<T = unknown>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(kioskApi(url, pageKiosk()), {
     ...init,
     cache: 'no-store',
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
@@ -41,7 +82,7 @@ export function useCmData<T>(url: string | null) {
 }
 
 const TABS = [
-  { label: 'Overview', href: '/admin/central-market' },
+  { label: 'Overview', href: CM_BASE },
   { label: 'Shifts', href: '/admin/central-market/shifts' },
   { label: 'Variance', href: '/admin/central-market/variance' },
   { label: 'Stock', href: '/admin/central-market/stock' },
@@ -56,12 +97,14 @@ const TABS = [
 
 export function CmNav() {
   const path = usePathname()
+  const kiosk = useAdminKiosk()
   return (
     <nav className="flex gap-2 flex-wrap">
       {TABS.map((t) => {
-        const active = t.href === '/admin/central-market' ? path === t.href : path.startsWith(t.href)
+        const href = kiosk.href(t.href)
+        const active = t.href === CM_BASE ? path === href : path.startsWith(href)
         return (
-          <Link key={t.href} href={t.href}
+          <Link key={t.href} href={href}
             className={cn(
               'px-3 py-1.5 rounded-lg text-xs font-medium transition-colors',
               active ? 'bg-[#0A0A0A] text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200',
@@ -113,8 +156,9 @@ export function Empty({ children }: { children: ReactNode }) {
 }
 
 export function CsvLink({ href, label = 'Download CSV', className }: { href: string; label?: string; className?: string }) {
+  const kiosk = useAdminKiosk()
   return (
-    <a href={href} className={cn('inline-flex items-center px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-medium text-gray-700 hover:bg-gray-50 transition-colors whitespace-nowrap', className)}>
+    <a href={kiosk.api(href)} className={cn('inline-flex items-center px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-medium text-gray-700 hover:bg-gray-50 transition-colors whitespace-nowrap', className)}>
       {label}
     </a>
   )

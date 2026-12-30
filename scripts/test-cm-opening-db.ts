@@ -8,8 +8,9 @@
 //   scripts/mobile/with-local-env.sh npx next start -p 3100 &
 //   BASE_URL=http://localhost:3100 scripts/mobile/with-local-env.sh npx tsx scripts/test-cm-opening-db.ts
 //
-// It resets the local CM opening state (baseline_at, draft lines, zones) at the start and puts the
-// zones and CM/Office location_stock back at the end.
+// It resets the local opening state of both kiosks (cm_kiosks.baseline_at, draft lines, zones) at
+// the start and puts the kiosks, zones and location_stock back at the end. Central Market first
+// (the original suite), then Sunway Pyramid: the same till on /sunway (x-cm-kiosk: sunway).
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -38,17 +39,19 @@ function psqlFails(q: string): string {
   throw new Error(`expected to fail: ${q}`)
 }
 
-/** One phone: its own cookie jar (the xcms_cm cookie). */
+/** One phone at one kiosk: its own cookie jar (xcms_cm at Central Market, xcms_cm_sunway at Sunway). */
 class Device {
   cookie = ''
+  constructor(readonly kiosk: 'cm' | 'sunway' = 'cm') {}
   async call(method: string, path: string, body?: unknown): Promise<{ status: number; data: any; raw: string }> {
     const res = await fetch(`${BASE}${path}`, {
       method,
-      headers: { 'content-type': 'application/json', ...(this.cookie ? { cookie: this.cookie } : {}) },
+      headers: { 'content-type': 'application/json', ...(this.kiosk === 'cm' ? {} : { 'x-cm-kiosk': this.kiosk }), ...(this.cookie ? { cookie: this.cookie } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     })
+    const name = this.kiosk === 'cm' ? 'xcms_cm=' : `xcms_cm_${this.kiosk}=`
     const set = res.headers.getSetCookie?.() ?? []
-    for (const c of set) { const kv = c.split(';')[0]; if (kv.startsWith('xcms_cm=')) this.cookie = kv }
+    for (const c of set) { const kv = c.split(';')[0]; if (kv.startsWith(name)) this.cookie = kv }
     const raw = await res.text()
     let data: any = null
     try { data = JSON.parse(raw) } catch { data = raw }
@@ -68,28 +71,34 @@ function allKeys(v: unknown, out = new Set<string>()): Set<string> {
 }
 
 const PIN_A = '4821', PIN_B = '5932', PIN_T = '6143'
-const FUNCS = ['cm_confirm_opening_apply(uuid,uuid,jsonb,boolean)', 'cm_confirm_opening(uuid,jsonb)', 'cm_confirm_opening_by_staff(uuid,jsonb)',
-  'cm_opening_save_draft(uuid,jsonb)', 'cm_test_confirm_opening(uuid,jsonb)', 'cm_test_reset()']
+const FUNCS = ['cm_confirm_opening_apply(uuid,uuid,uuid,jsonb,boolean)', 'cm_confirm_opening(uuid,uuid,jsonb)', 'cm_confirm_opening_by_staff(uuid,uuid,jsonb)',
+  'cm_opening_save_draft(uuid,uuid,jsonb)', 'cm_test_confirm_opening(uuid,uuid,jsonb)', 'cm_test_reset()']
 
 async function main() {
   const { setCmPin } = await import('../lib/cm/session')
-  const settings = (await db.from('cm_settings').select('location_id').eq('id', 1).single()).data!
-  const CM = settings.location_id as string
+  const kiosks = (await db.from('cm_kiosks').select('id, code, location_id')).data as { id: string; code: string; location_id: string }[]
+  const KCM = kiosks.find((k) => k.code === 'cm')!.id
+  const KSW = kiosks.find((k) => k.code === 'sunway')!.id
+  const CM = kiosks.find((k) => k.code === 'cm')!.location_id
+  const SWLOC = kiosks.find((k) => k.code === 'sunway')!.location_id
+  const KIOSK_SQL = (code: string) => `public.cm_kiosks where code = '${code}'`
 
   // ── Clean slate (local only) ────────────────────────────────────────────
   psql(`create table if not exists public._t_opening_zones as select * from public.cm_stock_zones;
-        create table if not exists public._t_opening_ls as select * from public.location_stock;`)
+        create table if not exists public._t_opening_tzones as select * from public.cm_test_stock_zones;
+        create table if not exists public._t_opening_ls as select * from public.location_stock;
+        create table if not exists public._t_opening_kiosks as select * from public.cm_kiosks;`)
   psql(`select set_config('xcms.cm_internal', 'on', true);
-        update public.cm_settings set baseline_at = null, baseline_by_staff = null, baseline_by_user = null,
-          test_baseline_at = null, test_baseline_by_staff = null where id = 1;
+        update public.cm_kiosks set baseline_at = null, baseline_by_staff = null, baseline_by_user = null,
+          test_baseline_at = null, test_baseline_by_staff = null where true;
         delete from public.cm_opening_draft_lines where true; delete from public.cm_test_opening_draft_lines where true;
         delete from public.cm_adjustments where kind = 'opening';
         delete from public.cm_shift_staff where shift_id in (select id from public.cm_shifts where staff_id in (select id from public.cm_staff where name like 'Test PT Opening %'));
         delete from public.cm_shifts where staff_id in (select id from public.cm_staff where name like 'Test PT Opening %');
         delete from public.cm_staff_pins where staff_id in (select id from public.cm_staff where name like 'Test PT Opening %');
         delete from public.cm_staff where name like 'Test PT Opening %';
-        update public.cm_stock_zones z set display_qty = s.display_qty, back_qty = s.back_qty, active = s.active from public._t_opening_zones s where s.product_id = z.product_id;
-        update public.cm_test_stock_zones z set display_qty = s.display_qty, back_qty = s.back_qty, active = s.active from public._t_opening_zones s where s.product_id = z.product_id;
+        update public.cm_stock_zones z set display_qty = s.display_qty, back_qty = s.back_qty, active = s.active from public._t_opening_zones s where s.kiosk_id = z.kiosk_id and s.product_id = z.product_id;
+        update public.cm_test_stock_zones z set display_qty = s.display_qty, back_qty = s.back_qty, active = s.active from public._t_opening_zones s where s.kiosk_id = z.kiosk_id and s.product_id = z.product_id;
         update public.location_stock l set quantity = s.quantity from public._t_opening_ls s where s.location_id = l.location_id and s.product_id = l.product_id;`)
 
   const mk = async (name: string, is_test: boolean, pin: string) => {
@@ -102,10 +111,11 @@ async function main() {
   const B = await mk('Test PT Opening Bella', false, PIN_B)
   const T = await mk('Test PT Opening Tina', true, PIN_T)
 
-  const list = (await db.from('cm_stock_zones').select('product_id, display_qty, back_qty, active, products!inner(sku, name)').eq('active', true)).data as any[]
+  const list = (await db.from('cm_stock_zones').select('product_id, display_qty, back_qty, active, products!inner(sku, name)').eq('kiosk_id', KCM).eq('active', true)).data as any[]
   assert.ok(list.length >= 5, 'the local DB has listed CM SKUs')
   const ids = list.map((z) => z.product_id as string)
   const otherLs = psql(`select coalesce(sum(quantity),0) || ':' || count(*) from public.location_stock where location_id <> '${CM}'`)
+  const swLsBefore = psql(`select coalesce(sum(quantity),0) || ':' || count(*) from public.location_stock where location_id = '${SWLOC}'`)
   const transfersBefore = Number(psql(`select count(*) from public.stock_transfers`))
 
   const dA = new Device(), dB = new Device(), dT = new Device()
@@ -142,18 +152,18 @@ async function main() {
     const ins = await anon.from('cm_opening_draft_lines').insert({ product_id: ids[0], display: 1, back: 1 })
     assert.ok(ins.error, 'anon insert refused')
     for (const [fn, args] of [
-      ['cm_opening_save_draft', { p_staff: A, p_lines: [] }],
-      ['cm_confirm_opening_by_staff', { p_staff: A, p_rows: [] }],
-      ['cm_confirm_opening', { p_actor: randomUUID(), p_rows: [] }],
-      ['cm_test_confirm_opening', { p_staff: T, p_rows: [] }],
-      ['cm_confirm_opening_apply', { p_actor: null, p_staff: A, p_rows: [], p_listed_only: true }],
+      ['cm_opening_save_draft', { p_kiosk: KCM, p_staff: A, p_lines: [] }],
+      ['cm_confirm_opening_by_staff', { p_kiosk: KCM, p_staff: A, p_rows: [] }],
+      ['cm_confirm_opening', { p_kiosk: KCM, p_actor: randomUUID(), p_rows: [] }],
+      ['cm_test_confirm_opening', { p_kiosk: KCM, p_staff: T, p_rows: [] }],
+      ['cm_confirm_opening_apply', { p_kiosk: KCM, p_actor: null, p_staff: A, p_rows: [], p_listed_only: true }],
     ] as const) {
       const r = await anon.rpc(fn, args)
       assert.ok(r.error, `anon rpc ${fn} refused`)
     }
     assert.match(psqlFails(`set role authenticated; select * from public.cm_opening_draft_lines`), /permission denied/)
-    assert.match(psqlFails(`set role authenticated; select public.cm_opening_save_draft('${A}', '[]'::jsonb)`), /permission denied/)
-    assert.match(psqlFails(`set role anon; select public.cm_confirm_opening_by_staff('${A}', '[]'::jsonb)`), /permission denied/)
+    assert.match(psqlFails(`set role authenticated; select public.cm_opening_save_draft('${KCM}', '${A}', '[]'::jsonb)`), /permission denied/)
+    assert.match(psqlFails(`set role anon; select public.cm_confirm_opening_by_staff('${KCM}', '${A}', '[]'::jsonb)`), /permission denied/)
   })
 
   // ── Before go-live: gate + blind view ───────────────────────────────────
@@ -223,7 +233,7 @@ async function main() {
     assert.ok(notListed.status >= 400 && notListed.status < 500, notListed.raw)
     const other = await dA.call('PUT', '/api/cm/opening', { staff_id: B, lines: [val(ids[0], 0)] })
     assert.equal(other.status, 401, 'B is not signed in on phone A')
-    const dup = await db.rpc('cm_confirm_opening_by_staff', { p_staff: A, p_rows: [...ids, ids[0]].map((id) => ({ product_id: id, display: 1, back: 1 })) })
+    const dup = await db.rpc('cm_confirm_opening_by_staff', { p_kiosk: KCM, p_staff: A, p_rows: [...ids, ids[0]].map((id) => ({ product_id: id, display: 1, back: 1 })) })
     assert.match(dup.error?.message ?? '', /CM:DUPLICATE_SKU/)
   })
   await step('confirm refused while SKUs are empty; wrong PIN is 400; nothing changes', async () => {
@@ -233,8 +243,8 @@ async function main() {
     const inc = await dA.call('POST', '/api/cm/opening', { staff_id: A, pin: PIN_A })
     assert.equal(inc.status, 400, inc.raw)
     assert.match(inc.data.error, /still need both boxes/)
-    assert.equal(psql(`select baseline_at is null from public.cm_settings where id = 1`), 't')
-    const direct = await db.rpc('cm_confirm_opening_by_staff', { p_staff: A, p_rows: half.map(val) })
+    assert.equal(psql(`select baseline_at is null from ${KIOSK_SQL('cm')}`), 't')
+    const direct = await db.rpc('cm_confirm_opening_by_staff', { p_kiosk: KCM, p_staff: A, p_rows: half.map(val) })
     assert.match(direct.error?.message ?? '', /CM:COUNT_INCOMPLETE/)
     assert.equal(psql(`select count(*) from public.cm_adjustments where kind = 'opening'`), '0')
   })
@@ -247,33 +257,33 @@ async function main() {
     const g = await dT.call('GET', '/api/cm/opening')
     assert.equal(g.data.mode, 'test')
     assert.equal(g.data.counted_skus, 0, 'a test PT never sees the real draft')
-    const tl = (await db.from('cm_test_stock_zones').select('product_id').eq('active', true)).data!.map((z) => z.product_id as string)
+    const tl = (await db.from('cm_test_stock_zones').select('product_id').eq('kiosk_id', KCM).eq('active', true)).data!.map((z) => z.product_id as string)
     const put = await dT.call('PUT', '/api/cm/opening', { staff_id: T, lines: tl.map((id) => ({ product_id: id, display: 1, back: 2 })) })
     assert.equal(put.status, 200, put.raw)
     assert.equal(psql(`select count(*) from public.cm_opening_draft_lines where counted_by_staff = '${T}'`), '0', 'no test line in the real draft')
     const ok = await dT.call('POST', '/api/cm/opening', { staff_id: T, pin: PIN_T })
     assert.equal(ok.status, 200, ok.raw)
     assert.equal(ok.data.test, true)
-    assert.equal(psql(`select (baseline_at is null)::text || ',' || (test_baseline_at is not null)::text from public.cm_settings where id = 1`), 'true,true')
-    assert.equal(psql(`select count(*) from public.cm_test_stock_zones where active and (display_qty <> 1 or back_qty <> 2)`), '0')
+    assert.equal(psql(`select (baseline_at is null)::text || ',' || (test_baseline_at is not null)::text from ${KIOSK_SQL('cm')}`), 'true,true')
+    assert.equal(psql(`select count(*) from public.cm_test_stock_zones where kiosk_id = '${KCM}' and active and (display_qty <> 1 or back_qty <> 2)`), '0')
     const again = await dT.call('POST', '/api/cm/opening', { staff_id: T, pin: PIN_T })
     assert.equal(again.status, 409)
     assert.match(again.data.error, /Already done by Test PT Opening Tina/)
-    const viaReal = await db.rpc('cm_confirm_opening_by_staff', { p_staff: T, p_rows: ids.map((id) => ({ product_id: id, display: 1, back: 1 })) })
+    const viaReal = await db.rpc('cm_confirm_opening_by_staff', { p_kiosk: KCM, p_staff: T, p_rows: ids.map((id) => ({ product_id: id, display: 1, back: 1 })) })
     assert.match(viaReal.error?.message ?? '', /CM:MODE_MISMATCH/, 'a test PT cannot confirm the real count')
     // Reset test data clears the practice.
     psql(`select public.cm_test_reset()`)
     assert.equal(psql(`select count(*) from public.cm_test_opening_draft_lines`), '0')
-    assert.equal(psql(`select (test_baseline_at is null)::text from public.cm_settings where id = 1`), 'true')
-    assert.equal(psql(`select (baseline_at is null)::text from public.cm_settings where id = 1`), 'true')
+    assert.equal(psql(`select (test_baseline_at is null)::text from ${KIOSK_SQL('cm')}`), 'true')
+    assert.equal(psql(`select (baseline_at is null)::text from ${KIOSK_SQL('cm')}`), 'true')
     assert.ok(Number(psql(`select count(*) from public.cm_opening_draft_lines`)) > 0, 'reset leaves the real draft alone')
   })
   await step('inactive PT refused', async () => {
     const X = await mk('Test PT Opening Xena', false, '7254')
     await db.from('cm_staff').update({ active: false }).eq('id', X)
-    const r = await db.rpc('cm_opening_save_draft', { p_staff: X, p_lines: [] })
+    const r = await db.rpc('cm_opening_save_draft', { p_kiosk: KCM, p_staff: X, p_lines: [] })
     assert.match(r.error?.message ?? '', /CM:STAFF_INACTIVE/)
-    const c = await db.rpc('cm_confirm_opening_by_staff', { p_staff: X, p_rows: [] })
+    const c = await db.rpc('cm_confirm_opening_by_staff', { p_kiosk: KCM, p_staff: X, p_rows: [] })
     assert.match(c.error?.message ?? '', /CM:STAFF_INACTIVE/)
   })
 
@@ -294,10 +304,10 @@ async function main() {
     assert.equal(r.status, 200, r.raw)
     assert.equal(r.data.skus, ids.length)
     assert.equal(r.data.by_name, 'Test PT Opening Bella')
-    assert.equal(psql(`select (baseline_at is not null)::text || ',' || baseline_by_staff || ',' || coalesce(baseline_by_user::text, 'null') from public.cm_settings where id = 1`), `true,${B},null`)
+    assert.equal(psql(`select (baseline_at is not null)::text || ',' || baseline_by_staff || ',' || coalesce(baseline_by_user::text, 'null') from ${KIOSK_SQL('cm')}`), `true,${B},null`)
   })
   await step('zones, CM location_stock, opening adjustments and transfers are right', async () => {
-    const zones = (await db.from('cm_stock_zones').select('product_id, display_qty, back_qty').in('product_id', ids)).data!
+    const zones = (await db.from('cm_stock_zones').select('product_id, display_qty, back_qty').eq('kiosk_id', KCM).in('product_id', ids)).data!
     for (const z of zones) {
       const f = final.get(z.product_id)!
       assert.equal(z.display_qty, f.display, `display ${z.product_id}`)
@@ -310,7 +320,7 @@ async function main() {
       assert.equal(ls.get(id), f.display + f.back, `CM total ${id}`)
       const b = before.get(id)!
       const dd = f.display - b.d, db_ = f.back - b.b
-      const adj = psql(`select coalesce(string_agg(zone || ':' || delta || ':' || coalesce(staff_id::text,'-') || ':' || coalesce(actor_id::text,'-'), ',' order by zone), '') from public.cm_adjustments where kind = 'opening' and product_id = '${id}'`)
+      const adj = psql(`select coalesce(string_agg(zone || ':' || delta || ':' || coalesce(staff_id::text,'-') || ':' || coalesce(actor_id::text,'-'), ',' order by zone), '') from public.cm_adjustments where kind = 'opening' and kiosk_id = '${KCM}' and product_id = '${id}'`)
       const parts = adj ? adj.split(',') : []
       const expected = [db_ !== 0 ? `back:${db_}:${B}:-` : null, dd !== 0 ? `display:${dd}:${B}:-` : null].filter(Boolean)
       assert.deepEqual(parts, expected, `adjustments ${id}`)
@@ -319,7 +329,7 @@ async function main() {
       const newTotal = f.display + f.back
       if (newTotal !== oldTotal) {
         expectTransfers++
-        const t = psql(`select quantity || ':' || coalesce(from_location_id::text,'-') || ':' || coalesce(to_location_id::text,'-') || ':' || reason from public.stock_transfers where product_id = '${id}' and reason = 'CM opening count adjustment (till)' order by created_at desc limit 1`)
+        const t = psql(`select quantity || ':' || coalesce(from_location_id::text,'-') || ':' || coalesce(to_location_id::text,'-') || ':' || reason from public.stock_transfers where product_id = '${id}' and reason = 'CM opening count adjustment (till)' and coalesce(from_location_id, to_location_id) = '${CM}' order by created_at desc limit 1`)
         const dir = newTotal > oldTotal ? `-:${CM}` : `${CM}:-`
         assert.equal(t, `${Math.abs(newTotal - oldTotal)}:${dir}:CM opening count adjustment (till)`, `transfer ${id}`)
       }
@@ -336,11 +346,11 @@ async function main() {
     assert.equal(Number(psql(`select count(*) from public.cm_opening_draft_lines where confirmed_at is not null`)), ids.length)
     for (const id of ids.slice(0, 3)) {
       const b = before.get(id)!
-      assert.equal(psql(`select prev_display || ':' || prev_back || ':' || prev_total from public.cm_opening_draft_lines where product_id = '${id}'`),
+      assert.equal(psql(`select prev_display || ':' || prev_back || ':' || prev_total from public.cm_opening_draft_lines where kiosk_id = '${KCM}' and product_id = '${id}'`),
         `${b.d}:${b.b}:${lsBefore.get(id) ?? 0}`)
     }
     // The counter stays the PT who typed the line, not the PT who confirmed.
-    assert.equal(psql(`select counted_by_staff from public.cm_opening_draft_lines where product_id = '${half[1]}'`), A)
+    assert.equal(psql(`select counted_by_staff from public.cm_opening_draft_lines where kiosk_id = '${KCM}' and product_id = '${half[1]}'`), A)
   })
   await step('second confirm refused: "Already done by Bella"; saving refused; state live', async () => {
     const r = await dA.call('POST', '/api/cm/opening', { staff_id: A, pin: PIN_A })
@@ -348,9 +358,9 @@ async function main() {
     assert.match(r.data.error, /^Already done by Test PT Opening Bella at /)
     const p = await dA.call('PUT', '/api/cm/opening', { staff_id: A, lines: [val(ids[0], 0)] })
     assert.equal(p.status, 409)
-    const direct = await db.rpc('cm_confirm_opening_by_staff', { p_staff: A, p_rows: ids.map((id) => ({ product_id: id, ...final.get(id)! })) })
+    const direct = await db.rpc('cm_confirm_opening_by_staff', { p_kiosk: KCM, p_staff: A, p_rows: ids.map((id) => ({ product_id: id, ...final.get(id)! })) })
     assert.match(direct.error?.message ?? '', /CM:BASELINE_DONE/)
-    const admin = await db.rpc('cm_confirm_opening', { p_actor: randomUUID(), p_rows: ids.map((id) => ({ product_id: id, ...final.get(id)! })) })
+    const admin = await db.rpc('cm_confirm_opening', { p_kiosk: KCM, p_actor: randomUUID(), p_rows: ids.map((id) => ({ product_id: id, ...final.get(id)! })) })
     assert.match(admin.error?.message ?? '', /CM:BASELINE_DONE/)
     const s = await dA.call('GET', '/api/cm/state')
     assert.equal(s.data.live, true)
@@ -364,19 +374,81 @@ async function main() {
     assert.equal(o.status, 200, o.raw)
   })
 
+  // ── Sunway Pyramid: the same opening on its own till, its own list and stock ───────────────────
+  const swList = (await db.from('cm_stock_zones').select('product_id, display_qty, back_qty').eq('kiosk_id', KSW).eq('active', true)).data as any[]
+  const swIds = swList.map((z) => z.product_id as string)
+  const cmZonesAfter = psql(`select md5(string_agg(product_id || ':' || display_qty || ':' || back_qty || ':' || active, ',' order by product_id)) from public.cm_stock_zones where kiosk_id = '${KCM}'`)
+  const cmLsAfter = psql(`select coalesce(sum(quantity),0) || ':' || count(*) from public.location_stock where location_id = '${CM}'`)
+  const sA = new Device('sunway'), sB = new Device('sunway')
+  await step('Sunway: one PIN works at both kiosks; separate session cookie; opening needed while CM is live', async () => {
+    assert.ok(swIds.length >= 5, 'Sunway has its own list (copied from CM by the migration)')
+    await sA.login(A, PIN_A); await sB.login(B, PIN_B)
+    assert.notEqual(sA.cookie.split('=')[0], dA.cookie.split('=')[0], 'per-kiosk cookie name')
+    const s = await sA.call('GET', '/api/cm/state')
+    assert.equal(s.status, 200, s.raw)
+    assert.equal(s.data.kiosk.code, 'sunway'); assert.equal(s.data.kiosk.name, 'Sunway Pyramid')
+    assert.equal(s.data.live, false); assert.equal(s.data.opening.needed, true)
+    assert.equal(s.data.opening.total_skus, swIds.length); assert.equal(s.data.opening.counted_skus, 0, 'CM\'s confirmed draft is not Sunway\'s')
+    // A Central Market cookie is not a Sunway session.
+    const cross = await fetch(`${BASE}/api/cm/opening`, { headers: { 'x-cm-kiosk': 'sunway', cookie: dA.cookie } })
+    assert.equal(cross.status, 401)
+    const cmState = await dA.call('GET', '/api/cm/state')
+    assert.equal(cmState.data.live, true, 'CM stays live')
+  })
+  await step('Sunway: PT A has a shift open at CM → cannot open one at Sunway (clear message)', async () => {
+    const o = await sA.call('POST', '/api/cm/shift/open', { client_id: randomUUID(), staff_id: A, opening_float: 200 })
+    assert.equal(o.status, 409, o.raw)
+  })
+  const swVal = (id: string, i: number) => ({ product_id: id, display: i % 2, back: (i % 5) + 1 })
+  await step('Sunway: blind count saved to Sunway\'s draft only; confirm by B sets Sunway\'s baseline only', async () => {
+    const r = await sB.call('PUT', '/api/cm/opening', { staff_id: B, lines: swIds.map(swVal) })
+    assert.equal(r.status, 200, r.raw)
+    assert.equal(psql(`select count(*) from public.cm_opening_draft_lines where kiosk_id = '${KSW}' and confirmed_at is null`), String(swIds.length))
+    assert.equal(Number(psql(`select count(*) from public.cm_opening_draft_lines where kiosk_id = '${KCM}' and confirmed_at is null`)), 0, 'CM draft untouched')
+    const g = await sB.call('GET', '/api/cm/opening')
+    assert.doesNotMatch(g.raw, /xcms_qty|quantity|expected|display_qty|back_qty/i, 'Sunway view is blind too')
+    const c = await sB.call('POST', '/api/cm/opening', { staff_id: B, pin: PIN_B })
+    assert.equal(c.status, 200, c.raw)
+    assert.equal(psql(`select (baseline_at is not null)::text || ',' || baseline_by_staff from ${KIOSK_SQL('sunway')}`), `true,${B}`)
+    const zones = new Map(((await db.from('cm_stock_zones').select('product_id, display_qty, back_qty').eq('kiosk_id', KSW).in('product_id', swIds)).data!).map((z) => [z.product_id, z]))
+    swIds.forEach((id, i) => { const v = swVal(id, i); assert.deepEqual([zones.get(id)!.display_qty, zones.get(id)!.back_qty], [v.display, v.back], `Sunway zone ${id}`) })
+    const ls = new Map(((await db.from('location_stock').select('product_id, quantity').eq('location_id', SWLOC).in('product_id', swIds)).data!).map((r) => [r.product_id as string, Number(r.quantity)]))
+    swIds.forEach((id, i) => { const v = swVal(id, i); assert.equal(ls.get(id), v.display + v.back, `Sunway total ${id}`) })
+    assert.equal(psql(`select count(*) from public.cm_adjustments where kind = 'opening' and kiosk_id = '${KSW}' and staff_id = '${B}'`), String(swList.reduce((n, z, i) => n + (swVal(z.product_id, i).display !== z.display_qty ? 1 : 0) + (swVal(z.product_id, i).back !== z.back_qty ? 1 : 0), 0)))
+  })
+  await step('Sunway: Central Market zones, stock and baseline unchanged; Office/other locations unchanged', async () => {
+    assert.equal(psql(`select md5(string_agg(product_id || ':' || display_qty || ':' || back_qty || ':' || active, ',' order by product_id)) from public.cm_stock_zones where kiosk_id = '${KCM}'`), cmZonesAfter)
+    assert.equal(psql(`select coalesce(sum(quantity),0) || ':' || count(*) from public.location_stock where location_id = '${CM}'`), cmLsAfter)
+    assert.equal(psql(`select baseline_by_staff from ${KIOSK_SQL('cm')}`), B)
+    const others = (t: string) => psql(`select coalesce(sum(quantity),0) || ':' || count(*) from public.${t} where location_id not in ('${CM}', '${SWLOC}')`)
+    assert.equal(others('location_stock'), others('_t_opening_ls'))
+    const again = await sA.call('POST', '/api/cm/opening', { staff_id: A, pin: PIN_A })
+    assert.equal(again.status, 409); assert.match(again.data.error, /Already done by Test PT Opening Bella/)
+  })
+  await step('Sunway: cm_test_reset clears practice at every kiosk, never a real baseline', async () => {
+    psql(`update public.cm_kiosks set test_baseline_at = now() where code = 'sunway'`)
+    psql(`select public.cm_test_reset()`)
+    assert.equal(psql(`select count(*) from public.cm_kiosks where test_baseline_at is not null`), '0')
+    assert.equal(psql(`select count(*) from public.cm_kiosks where baseline_at is not null`), '2')
+  })
+
   // ── Put the local database back ─────────────────────────────────────────
   psql(`select set_config('xcms.cm_internal', 'on', true);
         delete from public.cm_shift_staff where shift_id in (select id from public.cm_shifts where staff_id in (select id from public.cm_staff where name like 'Test PT Opening %'));
         delete from public.cm_shifts where staff_id in (select id from public.cm_staff where name like 'Test PT Opening %');
-        update public.cm_settings set baseline_at = null, baseline_by_staff = null, baseline_by_user = null, test_baseline_at = null, test_baseline_by_staff = null where id = 1;
+        update public.cm_kiosks k set baseline_at = s.baseline_at, baseline_by_staff = s.baseline_by_staff, baseline_by_user = s.baseline_by_user,
+          test_baseline_at = s.test_baseline_at, test_baseline_by_staff = s.test_baseline_by_staff from public._t_opening_kiosks s where s.id = k.id;
         delete from public.cm_opening_draft_lines where true; delete from public.cm_test_opening_draft_lines where true;
         delete from public.cm_adjustments where kind = 'opening';
         delete from public.stock_transfers where reason like 'CM opening count adjustment%';
-        update public.cm_stock_zones z set display_qty = s.display_qty, back_qty = s.back_qty, active = s.active from public._t_opening_zones s where s.product_id = z.product_id;
+        update public.cm_stock_zones z set display_qty = s.display_qty, back_qty = s.back_qty, active = s.active from public._t_opening_zones s where s.kiosk_id = z.kiosk_id and s.product_id = z.product_id;
+        update public.cm_test_stock_zones z set display_qty = s.display_qty, back_qty = s.back_qty, active = s.active from public._t_opening_tzones s where s.kiosk_id = z.kiosk_id and s.product_id = z.product_id;
         update public.location_stock l set quantity = s.quantity from public._t_opening_ls s where s.location_id = l.location_id and s.product_id = l.product_id;
+        delete from public.location_stock l where not exists (select 1 from public._t_opening_ls s where s.location_id = l.location_id and s.product_id = l.product_id);
         delete from public.cm_staff_pins where staff_id in (select id from public.cm_staff where name like 'Test PT Opening %');
         delete from public.cm_staff where name like 'Test PT Opening %';
-        drop table public._t_opening_zones; drop table public._t_opening_ls;`)
+        drop table public._t_opening_zones; drop table public._t_opening_tzones; drop table public._t_opening_ls; drop table public._t_opening_kiosks;`)
+  assert.equal(psql(`select coalesce(sum(quantity),0) || ':' || count(*) from public.location_stock where location_id = '${SWLOC}'`), swLsBefore, 'Sunway stock put back')
   console.log(`\nALL ${passed} PASSED (local test stack only)`)
 }
 

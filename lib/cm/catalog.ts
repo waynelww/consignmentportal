@@ -31,12 +31,13 @@ type ZoneJoinRow = {
 
 /**
  * Every zone row (listed or not), with the product's basics. `test: true` reads the
- * sandbox (cm_test_stock_zones) that test PTs sell and count against.
+ * sandbox (cm_test_stock_zones) that test PTs sell and count against. `kiosk` = cm_kiosks.id.
  */
-export async function loadCmZones(db: SupabaseClient, opts: { test?: boolean } = {}): Promise<CmZone[]> {
+export async function loadCmZones(db: SupabaseClient, opts: { test?: boolean; kiosk: string }): Promise<CmZone[]> {
   const table = opts.test ? 'cm_test_stock_zones' : 'cm_stock_zones'
   const { data, error } = await db.from(table)
     .select('product_id, display_qty, back_qty, par_display, active, products(id, sku, name, selling_price, image_url, barcode, category, is_active)')
+    .eq('kiosk_id', opts.kiosk)
   if (error) throw new Error(error.message)
   return ((data ?? []) as unknown as ZoneJoinRow[])
     .filter((z) => z.products)
@@ -57,7 +58,7 @@ export async function loadCmZones(db: SupabaseClient, opts: { test?: boolean } =
 }
 
 /** The POS tiles: active CM SKUs with their DISPLAY quantity, plus the patch tiles. */
-export async function loadCmCatalog(db: SupabaseClient, opts: { test?: boolean } = {}): Promise<{ tiles: PosProduct[]; zones: CmZone[] }> {
+export async function loadCmCatalog(db: SupabaseClient, opts: { test?: boolean; kiosk: string }): Promise<{ tiles: PosProduct[]; zones: CmZone[] }> {
   const [zones, patch] = await Promise.all([
     loadCmZones(db, opts),
     db.from('products')

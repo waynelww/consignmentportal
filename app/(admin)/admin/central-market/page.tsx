@@ -4,8 +4,7 @@ import Link from 'next/link'
 import { AlertTriangle } from 'lucide-react'
 import { TillLinkCard } from '@/components/admin/central-market/till-link-card'
 import {
-  Card, CmNav, CsvLink, Empty, ErrorBanner, Stat, TABLE_WRAP, TD, TH, fmtDay, fmtTime, rm, useCmData,
-} from '@/components/admin/central-market/ui'
+  Card, CmNav, CsvLink, Empty, ErrorBanner, Stat, TABLE_WRAP, TD, TH, fmtDay, fmtTime, rm, useCmData, KLink } from '@/components/admin/central-market/ui'
 import { ResponsiveTable } from '@/components/shared/mobile'
 
 interface Overview {
@@ -42,7 +41,7 @@ export default function CentralMarketOverviewPage() {
           <div>
             <p className="font-medium">{data.parked_open} parked sync item{data.parked_open === 1 ? '' : 's'} need{data.parked_open === 1 ? 's' : ''} you.</p>
             <p className="mt-1">A phone could not send {data.parked_open === 1 ? 'it' : 'them'} to {data.parked_open === 1 ? 'its' : 'their'} shift (it had closed, or the PT had left it).{' '}
-              <Link href="/admin/central-market/parked" className="font-semibold underline">Apply or discard</Link></p>
+              <KLink href="/admin/central-market/parked" className="font-semibold underline">Apply or discard</KLink></p>
           </div>
         </div>
       )}
@@ -55,7 +54,7 @@ export default function CentralMarketOverviewPage() {
               Till not live — opening count in progress{data.opening ? ` (${data.opening.counted}/${data.opening.total})` : ''}
             </p>
             <p className="mt-1">PTs cannot sell until the opening count is confirmed on the till (or here).{' '}
-              <Link href="/admin/central-market/settings?tab=opening" className="underline font-medium">Go to Settings → Opening count</Link>
+              <KLink href="/admin/central-market/settings?tab=opening" className="underline font-medium">Go to Settings → Go-live opening count</KLink>
             </p>
           </div>
         </div>
@@ -76,7 +75,7 @@ export default function CentralMarketOverviewPage() {
               sub={`${data.today.card_voucher_count} sale${data.today.card_voucher_count === 1 ? '' : 's'} · discount given`} />
             <Stat label="Open flags" value={data.flags_open}
               tone={data.flags_open > 0 ? 'bad' : undefined}
-              sub={<Link href="/admin/central-market/settings?tab=flags" className="underline tap">Review offline shortfalls</Link>} />
+              sub={<KLink href="/admin/central-market/settings?tab=flags" className="underline tap">Review offline shortfalls</KLink>} />
           </div>
 
           <Card title="Takings today by payment method">

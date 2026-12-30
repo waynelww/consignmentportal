@@ -1,5 +1,5 @@
 import { type NextRequest } from 'next/server'
-import { requireCmAdmin } from '@/lib/cm/auth'
+import { requireCmAdminKiosk } from '@/lib/cm/auth'
 import { dbError, json } from '@/lib/cm/admin-http'
 import { cmScope } from '@/lib/cm/scope'
 import { breakdownSen } from '@/lib/cm/handover-rules'
@@ -24,9 +24,9 @@ const cashSen = (c: Cash): number | null => {
 }
 
 export async function GET(request: NextRequest) {
-  const auth = await requireCmAdmin()
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db } = auth
+  const { db, kiosk } = auth
 
   const sp = request.nextUrl.searchParams
   const shiftId = sp.get('shift_id')
@@ -35,6 +35,7 @@ export async function GET(request: NextRequest) {
 
   let q = db.from('cm_handover_tokens')
     .select('id, shift_id, new_shift_id, outgoing_staff_id, incoming_staff_id, created_at, expires_at, used_at, cancelled_at, is_test, outgoing:cm_staff!outgoing_staff_id(name), incoming:cm_staff!incoming_staff_id(name)')
+    .eq('kiosk_id', kiosk.id)
     .order('created_at', { ascending: false })
     .limit(100)
   q = shiftId ? q.eq('shift_id', shiftId) : q.eq('is_test', test)

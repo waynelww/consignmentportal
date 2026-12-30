@@ -24,6 +24,7 @@ export interface OutgoingPayload {
 }
 export interface HandoverRow {
   id: string
+  kiosk_id: string
   short_code: string
   shift_id: string
   outgoing_staff_id: string
@@ -53,7 +54,7 @@ export interface RoundRow {
   result: 'open' | 'match' | 'mismatch'
 }
 
-const HANDOVER_COLS = 'id, short_code, shift_id, outgoing_staff_id, outgoing_payload, incoming_staff_id, new_shift_id, round_no, recount_skus, recount_cash, ttl_minutes, expires_at, used_at, cancelled_at, is_test'
+const HANDOVER_COLS = 'id, kiosk_id, short_code, shift_id, outgoing_staff_id, outgoing_payload, incoming_staff_id, new_shift_id, round_no, recount_skus, recount_cash, ttl_minutes, expires_at, used_at, cancelled_at, is_test'
 const ROUND_COLS = 'id, handover_id, round, kind, picked_skus, cash_recount, incoming_counts, incoming_cash, outgoing_counts, outgoing_cash, result'
 
 export async function handoverSettings(db: SupabaseClient) {
@@ -62,21 +63,22 @@ export async function handoverSettings(db: SupabaseClient) {
   return readHandoverSettings((data ?? []) as { key: string; value: string | null }[])
 }
 
-export async function loadHandoverByTokenHash(db: SupabaseClient, token: string): Promise<HandoverRow | null> {
-  const { data } = await db.from('cm_handover_tokens').select(HANDOVER_COLS).eq('token_hash', hashHandoverToken(token)).maybeSingle()
+// Every load is for one kiosk (cm_kiosks.id): a Sunway QR or code never opens a CM handover.
+export async function loadHandoverByTokenHash(db: SupabaseClient, kiosk: string, token: string): Promise<HandoverRow | null> {
+  const { data } = await db.from('cm_handover_tokens').select(HANDOVER_COLS).eq('kiosk_id', kiosk).eq('token_hash', hashHandoverToken(token)).maybeSingle()
   return (data as unknown as HandoverRow | null) ?? null
 }
 
 /** The open handover with this typed code (not used, not cancelled). Expiry is checked by the caller. */
-export async function loadOpenHandoverByCode(db: SupabaseClient, code: string): Promise<HandoverRow | null> {
+export async function loadOpenHandoverByCode(db: SupabaseClient, kiosk: string, code: string): Promise<HandoverRow | null> {
   const { data } = await db.from('cm_handover_tokens').select(HANDOVER_COLS)
-    .eq('short_code', code).is('used_at', null).is('cancelled_at', null)
+    .eq('kiosk_id', kiosk).eq('short_code', code).is('used_at', null).is('cancelled_at', null)
     .order('created_at', { ascending: false }).limit(1).maybeSingle()
   return (data as unknown as HandoverRow | null) ?? null
 }
 
-export async function loadHandoverById(db: SupabaseClient, id: string): Promise<HandoverRow | null> {
-  const { data } = await db.from('cm_handover_tokens').select(HANDOVER_COLS).eq('id', id).maybeSingle()
+export async function loadHandoverById(db: SupabaseClient, kiosk: string, id: string): Promise<HandoverRow | null> {
+  const { data } = await db.from('cm_handover_tokens').select(HANDOVER_COLS).eq('kiosk_id', kiosk).eq('id', id).maybeSingle()
   return (data as unknown as HandoverRow | null) ?? null
 }
 
@@ -96,12 +98,12 @@ export async function staffName(db: SupabaseClient, staffId: string | null): Pro
   return data?.name ?? null
 }
 
-/** The live zone rows for a mode: active, eligible SKUs. Expected quantities stay on the server. */
-export async function activeZoneRows(db: SupabaseClient, isTest: boolean) {
+/** The live zone rows of a kiosk for a mode: active, eligible SKUs. Expected quantities stay on the server. */
+export async function activeZoneRows(db: SupabaseClient, kiosk: string, isTest: boolean) {
   const table = isTest ? 'cm_test_stock_zones' : 'cm_stock_zones'
   const { data } = await db.from(table)
     .select('product_id, display_qty, active, products!inner(sku, name, category, image_url, is_active)')
-    .eq('active', true)
+    .eq('kiosk_id', kiosk).eq('active', true)
   type Row = { product_id: string; display_qty: number; products: { sku: string; name: string; category: string | null; image_url: string | null; is_active: boolean } }
   return ((data ?? []) as unknown as Row[])
     .filter((r) => r.products.is_active && isCmEligible(r.products.name, r.products.sku))
@@ -127,8 +129,8 @@ export function stateOf(h: HandoverRow, round: RoundRow | null): HandoverState {
 }
 
 /** Lines of a round as PT-facing rows: SKU, name, photo. No counts. */
-export async function linesFor(db: SupabaseClient, isTest: boolean, ids: string[]): Promise<HandoverLine[]> {
-  const rows = await activeZoneRows(db, isTest)
+export async function linesFor(db: SupabaseClient, kiosk: string, isTest: boolean, ids: string[]): Promise<HandoverLine[]> {
+  const rows = await activeZoneRows(db, kiosk, isTest)
   return handoverLines(rows.map((r) => ({ product_id: r.product_id, sku: r.sku, name: r.name, category: r.category, image_url: r.image_url })), ids)
 }
 
@@ -167,7 +169,7 @@ export async function decideRound(db: SupabaseClient, h: HandoverRow, round: Rou
 
   if (mismatch.length === 0 && cashOk) {
     const { error } = await db.rpc('cm_handover_complete', {
-      p_handover_id: h.id, p_round: round.round, p_incoming_staff_id: h.incoming_staff_id,
+      p_kiosk: h.kiosk_id, p_handover_id: h.id, p_round: round.round, p_incoming_staff_id: h.incoming_staff_id,
     })
     if (error) return { outcome: 'waiting', error: error.message }
     return { outcome: 'done' }
@@ -177,7 +179,7 @@ export async function decideRound(db: SupabaseClient, h: HandoverRow, round: Rou
   const nextSkus = round.kind === 'spot' ? mismatch : picked
   const nextCash = round.kind === 'spot' ? !cashOk : round.cash_recount
   const { error } = await db.rpc('cm_handover_mismatch', {
-    p_handover_id: h.id, p_round: round.round, p_skus: nextSkus, p_cash: nextCash,
+    p_kiosk: h.kiosk_id, p_handover_id: h.id, p_round: round.round, p_skus: nextSkus, p_cash: nextCash,
   })
   if (error) return { outcome: 'waiting', error: error.message }
   return { outcome: 'recount' }
@@ -221,8 +223,8 @@ export async function closingResult(db: SupabaseClient, shiftId: string, ptName:
 }
 
 /** Maps a RPC error to the status and text a PT reads. */
-export function rpcError(message: string) {
-  return cmDbError(message)
+export function rpcError(message: string, kiosk?: string) {
+  return cmDbError(message, kiosk)
 }
 
 /** The codes that mean "the state moved under you": re-read the handover rather than fail. */

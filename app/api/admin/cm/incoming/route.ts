@@ -1,5 +1,5 @@
 import { type NextRequest } from 'next/server'
-import { requireCmAdmin } from '@/lib/cm/auth'
+import { requireCmAdminKiosk } from '@/lib/cm/auth'
 import { fetchAll } from '@/lib/cm/fetch-all'
 import { csvDownload, dbError, json, wantsCsv } from '@/lib/cm/admin-http'
 import { parseRange } from '@/lib/cm/range'
@@ -20,9 +20,9 @@ const voiderOf = (v: Voider) => (Array.isArray(v) ? v[0]?.full_name : v?.full_na
  * "From Office / an event" is a label only: no Office or event stock was moved.
  */
 export async function GET(request: NextRequest) {
-  const auth = await requireCmAdmin()
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db } = auth
+  const { db, kiosk } = auth
 
   const sp = request.nextUrl.searchParams
   const test = cmScope(sp)
@@ -34,6 +34,7 @@ export async function GET(request: NextRequest) {
     const raw = await fetchAll<Record<string, unknown>>((a, b) => {
       let q = db.from('cm_incoming')
         .select('id, created_at, business_day, shift_id, staff_id, source, event_id, event_name, note, photo_path, total_pairs, voided_at, void_reason, staff:cm_staff!staff_id(name), voider:profiles!voided_by(full_name), items:cm_incoming_items(product_id, sku, name, qty)')
+        .eq('kiosk_id', kiosk.id)
         .eq('mode', test ? 'test' : 'real')
       if (shiftId) q = q.eq('shift_id', shiftId)
       else if (!('error' in range)) q = q.gte('business_day', range.from).lte('business_day', range.to)
@@ -66,7 +67,7 @@ export async function GET(request: NextRequest) {
         voided_at: (r.voided_at as string | null) ?? null,
         void_reason: (r.void_reason as string | null) ?? null,
         voided_by: voiderOf(r.voider as Voider),
-        message: buildRestockMessage({ businessDay: r.business_day as string, source, eventName, note, lines: items, ptName: staff, test }),
+        message: buildRestockMessage({ businessDay: r.business_day as string, source, eventName, note, lines: items, ptName: staff, kioskName: kiosk.name, test }),
       }
     })
 

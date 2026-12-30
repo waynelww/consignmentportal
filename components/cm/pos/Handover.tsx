@@ -10,6 +10,7 @@
 //      it differed) again, separately. Both must agree before the handover completes.
 //   4. Done: the closing result opens. You are logged out after it if you chose to.
 // Start, status, recount and cancel are online only and never queued.
+import { useKiosk } from './kiosk'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import QRCode from 'react-qr-code'
 import { toast } from 'sonner'
@@ -45,6 +46,7 @@ export function Handover({ state, shift, zones, online, started, onStarted, onBa
   /** Called once the handover completes. `logoutStaffId` is set when the outgoing PT chose to log out. */
   onDone: (res: EndResponse | null, logoutStaffId: string | null) => Promise<void>
 }) {
+  const kiosk = useKiosk()
   const [stage, setStage] = useState<Stage>(started ? 'share' : 'count')
   const [display, setDisplay] = useState<Record<string, string>>({})
   const [cash, setCash] = useState<CashBreakdown>(() => emptyBreakdown())
@@ -207,7 +209,7 @@ export function Handover({ state, shift, zones, online, started, onStarted, onBa
             </Banner>
           )}
           <Banner tone="info">{shift.staff_name} counts. Type the real count in every DISPLAY box. The grey "target" is a hint only.</Banner>
-          {zones.length === 0 && <Banner tone="warn">No SKUs on the Central Market list. Ask an admin.</Banner>}
+          {zones.length === 0 && <Banner tone="warn">No SKUs on the {kiosk.name} list. Ask an admin.</Banner>}
 
           {groups.map(([cat, list]) => (
             <QtyGroup key={cat || 'none'} title={categoryLabel(cat)}>
@@ -254,7 +256,7 @@ export function Handover({ state, shift, zones, online, started, onStarted, onBa
       {stage === 'share' && started && (
         <div className="p-3 space-y-3 pb-40">
           {!online && <Banner tone="warn">Connection lost. The code still works; the screen updates when you are back online.</Banner>}
-          <Banner tone="info">Ask the incoming PT to scan this QR code with their phone, or to type the short code on the Central Market sign-in screen.</Banner>
+          <Banner tone="info">Ask the incoming PT to scan this QR code with their phone, or to type the short code on the {kiosk.name} sign-in screen.</Banner>
           <section className="rounded-xl bg-white border border-gray-200 p-4 flex flex-col items-center gap-3">
             <div className="bg-white p-3 rounded-lg">
               <QRCode value={qrLink} size={220} />

@@ -12,7 +12,7 @@ const lines = [
   { product_id: 'a', name: 'Ankle - Pinkish', qty: 12 },
   { product_id: 'b', name: 'Half - Classic Black', qty: 6 },
 ]
-assert.equal(buildRestockMessage({ businessDay: '2026-12-16', source: 'event', eventName: 'KL Bike', note: null, lines, ptName: 'Aina' }), [
+assert.equal(buildRestockMessage({ businessDay: '2026-12-16', source: 'event', eventName: 'KL Bike', note: null, lines, ptName: 'Aina', kioskName: 'Central Market' }), [
   '*Restock count*',
   'Central Market',
   '_16/12/2026_',
@@ -23,13 +23,15 @@ assert.equal(buildRestockMessage({ businessDay: '2026-12-16', source: 'event', e
   'Received by Aina',
 ].join('\n'))
 
+// Another kiosk: its name on the second line.
+assert.equal(buildRestockMessage({ businessDay: '2027-01-02', source: 'office', eventName: null, note: null, lines, ptName: 'Aina', kioskName: 'Sunway Pyramid' }).split('\n')[1], 'Sunway Pyramid')
 assert.equal(sourceLabel('office', null, null), 'Office')
 assert.equal(sourceLabel('other', null, '  courier from supplier '), 'Other: courier from supplier')
 assert.equal(sourceLabel('event', null, null), 'Past event, not sure which')
-assert.match(buildRestockMessage({ businessDay: '2026-01-05', source: 'office', eventName: null, note: null, lines: [lines[0]], ptName: 'A' }), /_5\/1\/2026_\nFrom: Office\n/)
-assert.match(buildRestockMessage({ businessDay: '2026-01-05', source: 'office', eventName: null, note: null, lines: [{ product_id: 'x', name: 'Crew - Red', qty: 1 }], ptName: 'A' }), /Total = 1 pair\n/)
+assert.match(buildRestockMessage({ businessDay: '2026-01-05', source: 'office', eventName: null, note: null, lines: [lines[0]], ptName: 'A', kioskName: 'Central Market' }), /_5\/1\/2026_\nFrom: Office\n/)
+assert.match(buildRestockMessage({ businessDay: '2026-01-05', source: 'office', eventName: null, note: null, lines: [{ product_id: 'x', name: 'Crew - Red', qty: 1 }], ptName: 'A', kioskName: 'Central Market' }), /Total = 1 pair\n/)
 // Test mode says so first.
-assert.ok(buildRestockMessage({ businessDay: '2026-12-16', source: 'office', eventName: null, note: null, lines, ptName: 'A', test: true }).startsWith('TEST — nothing is real\n*Restock count*'))
+assert.ok(buildRestockMessage({ businessDay: '2026-12-16', source: 'office', eventName: null, note: null, lines, ptName: 'A', kioskName: 'Central Market', test: true }).startsWith('TEST — nothing is real\n*Restock count*'))
 // Plain text only in the real message apart from the dash in the not-listed notice.
 assert.equal(lineName('Kids - Blue - Small'), 'Kids Blue Small')
 

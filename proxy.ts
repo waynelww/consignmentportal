@@ -1,5 +1,6 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+import { isTillPath } from '@/lib/cm/kiosks'
 
 const OFFLINE_SALES_PATH = '/admin/offline-sales'
 
@@ -67,7 +68,8 @@ export async function proxy(request: NextRequest) {
   // Central Market PIN POS — its own public route (not the event POS). The PT
   // screens use the xcms_cm PIN cookie checked by /api/cm/* (lib/cm/session.ts).
   // /api/admin/cm/* is NOT public: admin pages run the normal session + role check.
-  if (path === '/cm' || path.startsWith('/cm/')) {
+  // Kiosk tills: /cm (Central Market), /sunway (Sunway Pyramid) and any kiosk in lib/cm/kiosks.ts.
+  if (isTillPath(path)) {
     return NextResponse.next()
   }
 

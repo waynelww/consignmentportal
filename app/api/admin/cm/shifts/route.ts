@@ -1,5 +1,5 @@
 import { type NextRequest } from 'next/server'
-import { requireCmAdmin } from '@/lib/cm/auth'
+import { requireCmAdminKiosk } from '@/lib/cm/auth'
 import { fetchAll } from '@/lib/cm/fetch-all'
 import { csvDownload, dbError, json, wantsCsv } from '@/lib/cm/admin-http'
 import { parseRange } from '@/lib/cm/range'
@@ -12,9 +12,9 @@ type Member = { name: string; role: 'owner' | 'helper'; joined_at: string; left_
 const staffName = (s: StaffEmbed) => (Array.isArray(s) ? s[0]?.name ?? '' : s?.name ?? '')
 
 export async function GET(request: NextRequest) {
-  const auth = await requireCmAdmin()
+  const auth = await requireCmAdminKiosk(request)
   if ('error' in auth) return auth.error
-  const { db } = auth
+  const { db, kiosk } = auth
 
   const sp = request.nextUrl.searchParams
   const range = parseRange(sp)
@@ -26,6 +26,7 @@ export async function GET(request: NextRequest) {
     const shifts = await fetchAll<Record<string, unknown>>((a, b) =>
       db.from('cm_shifts')
         .select('id, business_day, status, started_at, ended_at, closing_day, first_of_day, opening_float, cash_expected, cash_counted, card_expected, card_terminal_total, qr_total, handover_flags, cm_staff!staff_id(name)')
+        .eq('kiosk_id', kiosk.id)
         .eq('is_test', test)
         .gte('business_day', from)
         .lte('business_day', to)
@@ -36,6 +37,7 @@ export async function GET(request: NextRequest) {
     const sales = await fetchAll<Record<string, unknown>>((a, b) =>
       db.from('cm_sales')
         .select('id, shift_id, total, voided_at, discount_label, discount_amount, cm_sale_items(qty, is_pair)')
+        .eq('kiosk_id', kiosk.id)
         .eq('is_test', test)
         .gte('business_day', from)
         .lte('business_day', to)
@@ -45,8 +47,9 @@ export async function GET(request: NextRequest) {
 
     const counts = await fetchAll<Record<string, unknown>>((a, b) =>
       db.from('cm_shift_counts')
-        .select('shift_id, product_id, zone, expected, counted, variance, products(sku, category), cm_shifts!inner(business_day, is_test)')
+        .select('shift_id, product_id, zone, expected, counted, variance, products(sku, category), cm_shifts!inner(business_day, is_test, kiosk_id)')
         .eq('is_test', test)
+        .eq('cm_shifts.kiosk_id', kiosk.id)
         .eq('cm_shifts.is_test', test)
         .gte('cm_shifts.business_day', from)
         .lte('cm_shifts.business_day', to)
@@ -57,7 +60,8 @@ export async function GET(request: NextRequest) {
 
     const memberRows = await fetchAll<Record<string, unknown>>((a, b) =>
       db.from('cm_shift_staff')
-        .select('shift_id, staff_id, role, joined_at, left_at, cm_staff(name), cm_shifts!inner(business_day, is_test)')
+        .select('shift_id, staff_id, role, joined_at, left_at, cm_staff(name), cm_shifts!inner(business_day, is_test, kiosk_id)')
+        .eq('cm_shifts.kiosk_id', kiosk.id)
         .eq('cm_shifts.is_test', test)
         .gte('cm_shifts.business_day', from)
         .lte('cm_shifts.business_day', to)
