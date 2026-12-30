@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import Link from 'next/link'
 import {
   DollarSign,
   ShoppingBag,
@@ -392,6 +393,11 @@ export default function PerformancePage() {
           </button>
         </div>
       </div>
+
+      <p className="text-sm text-gray-600">
+        XCMS till sales (Central Market from 29 Dec 2026, and events) are not in these figures.{' '}
+        <Link href="/admin/offline-sales" className="tap font-medium text-gray-900 underline">Open Offline sales</Link>
+      </p>
 
       {/* KPI row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

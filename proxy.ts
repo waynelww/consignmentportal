@@ -1,6 +1,8 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 
+const OFFLINE_SALES_PATH = '/admin/offline-sales'
+
 // Shared-credentials Basic Auth gate. Used for tools we want to share with
 // the team (and external partners) without giving them an XCMS account.
 function basicAuthGate(request: NextRequest, realm: string, userEnv: string, passEnv: string) {
@@ -141,7 +143,10 @@ export async function proxy(request: NextRequest) {
   const isResetPage = path === '/reset-password' || path === '/reset-password/'
 
   if (!user && !isAuthPage && !isResetPage) {
-    return NextResponse.redirect(new URL('/login', request.url))
+    const login = new URL('/login', request.url)
+    // The home-screen app opens on this page: after signing in, go back to it (login page reads ?next=).
+    if (path === OFFLINE_SALES_PATH) login.searchParams.set('next', OFFLINE_SALES_PATH)
+    return NextResponse.redirect(login)
   }
 
   // Role lookup with cookie cache — saves a DB query on every page
@@ -195,5 +200,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|manifest.json|icon-|.*\\.(?:png|jpg|jpeg|svg|webp|ico)$).*)'],
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|manifest.json|manifest-sales.json|icon-|.*\\.(?:png|jpg|jpeg|svg|webp|ico)$).*)'],
 }

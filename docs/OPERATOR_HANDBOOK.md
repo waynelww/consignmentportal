@@ -140,6 +140,32 @@ A GitHub Action (`sync-shopify-orders.yml`) calls
 migration, it must be pasted into the Supabase SQL editor before the
 feature (or the cron) works.
 
+## Offline sales (`/admin/offline-sales`)
+
+One phone-first page for every offline sale: tills, counters, events and consignment stores. Admins only
+(super_admin, ops_manager). Read-only; no migration. API `/api/admin/offline-sales`, rules in
+`lib/offline-sales/` (`facts.ts` sources and counting, `periods.ts` compare periods, `summary.ts`
+totals, `load.ts` reads). Tests: `npx tsx scripts/test-offline-sales.ts`.
+
+- **Counted once: one source per place and day.** Central Market is Shopify POS before `CM_TILL_START`
+  (`lib/cm/pt-pay-config.ts`) and `cm_sales` from it. An event day with Event POS sales counts the
+  Event POS only. Sales in the other source on such a day are shown as a warning, never added.
+- **Left out:** voided sales, test tills, test events, test stores, cancelled and test Shopify orders.
+- **Amounts:** after discounts, less refunds (Shopify: the lower of current total and original less
+  refunds, as in PT pay). Stores = what shoppers paid (commission still inside). A sale's amount is shared
+  over its items, so items, places, hours, part-timers and payments each add up to the total.
+- **Names of Shopify events:** `events.shopify_location_id` + dates, then `event_history` mappings, else
+  "Event A / B (Shopify, not named)".
+- **Compared with:** one day = same weekday last week; month so far = same days of last month; else the
+  days straight before. When the period ends today, the earlier one stops at the same time of day.
+- **Not in the data:** part-timers and payment type on Shopify days (payment is read live from Shopify,
+  last 60 days), time of store sales, Isetan, what outright stores sell on.
+- **Sunway Pyramid:** an XCMS event whose name contains "Sunway Pyramid" (or "Isetan") shows with the counters.
+- **Home-screen app:** `public/manifest-sales.json` (linked from this page only) opens on this page. The
+  login page returns here after signing in (`?next=`, this one address only). `icon-192.png` and
+  `icon-512.png` are the icons both manifests name.
+- `/admin/performance` does not read `cm_sales` or `pos_sales`; use this page for offline figures.
+
 ## Restock Calculator (Wayne's method)
 
 `/admin/restock-calculator` (super_admin + ops_manager), one store at a
