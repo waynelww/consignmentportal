@@ -3,8 +3,9 @@
 // go-live count, till start); this list holds only what the routes and the sidebar need.
 //
 // Adding a kiosk = one cm_kiosks row (with its stock location and zones) + one entry here.
-// The till route is /<till>, the admin pages are /admin/<admin>/..., both served by the
-// same code as Central Market. 'cm' is the default everywhere a kiosk is not given
+// The entry is all the code needs: the till at /<till> (app/[till]), the admin pages at
+// /admin/<admin>/... (app/(admin)/admin/[kiosk]), the sidebar section and the public path in
+// proxy.ts all come from this list, served by the same code as Central Market. 'cm' is the default everywhere a kiosk is not given
 // (old till links, old offline items, admin URLs without ?kiosk=).
 
 export interface KioskConfig {
@@ -53,6 +54,17 @@ export function kioskFromTillPath(path: string): string {
   const seg = path.split('/').filter(Boolean)[0] ?? ''
   return KIOSKS.find((k) => k.till === seg)?.code ?? DEFAULT_KIOSK
 }
+
+/** True for a kiosk till page (/cm, /sunway/handover/x): public, PIN login is the gate (proxy.ts). */
+export function isTillPath(path: string): boolean {
+  const seg = path.split('/').filter(Boolean)[0] ?? ''
+  return KIOSKS.some((k) => k.till === seg)
+}
+
+/** The kiosk served by the shared dynamic routes (app/[till], app/(admin)/admin/[kiosk]): any
+ *  kiosk except Central Market, which keeps its own /cm and /admin/central-market routes. */
+export const routedKioskByTill = (seg: string) => KIOSKS.find((k) => k.code !== DEFAULT_KIOSK && k.till === seg) ?? null
+export const routedKioskByAdmin = (seg: string) => KIOSKS.find((k) => k.code !== DEFAULT_KIOSK && k.admin === seg) ?? null
 
 /** Which kiosk an admin page belongs to, from its path (/admin/sunway/shifts -> sunway). Null if none. */
 export function kioskFromAdminPath(path: string): string | null {

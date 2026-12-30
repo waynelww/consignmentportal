@@ -170,7 +170,8 @@ BEGIN
   INSERT INTO ids VALUES ('sw_shift', (r->>'shift_id')::uuid);
   PERFORM pg_temp.eq(r->>'first_of_day', 'true', 'Sunway first of day (per kiosk)');
   PERFORM pg_temp.expect_error(format('SELECT public.cm_open_shift(%L, gen_random_uuid(), %L, 200)', pg_temp.kid('sunway'), pg_temp.id('C')), 'CM:SHIFT_OPEN');
-  PERFORM pg_temp.expect_error(format('SELECT public.cm_open_shift(%L, gen_random_uuid(), %L, 200)', pg_temp.kid('cm'), pg_temp.id('B')), 'CM:SHIFT_OPEN');
+  -- Ben is on Sunway and CM has a shift too: he is told about his own shift first.
+  PERFORM pg_temp.expect_error(format('SELECT public.cm_open_shift(%L, gen_random_uuid(), %L, 200)', pg_temp.kid('cm'), pg_temp.id('B')), 'CM:OPEN_AT_OTHER_KIOSK:Sunway Pyramid');
   -- The same client_id replayed at the other kiosk is refused, not returned.
   PERFORM pg_temp.expect_error(format('SELECT public.cm_open_shift(%L, (SELECT client_id FROM public.cm_shifts WHERE id = %L), %L, 200)',
     pg_temp.kid('sunway'), pg_temp.id('cm_shift'), pg_temp.id('A')), 'CM:KIOSK_MISMATCH');

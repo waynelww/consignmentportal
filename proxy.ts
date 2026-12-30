@@ -1,5 +1,6 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+import { isTillPath } from '@/lib/cm/kiosks'
 
 // Shared-credentials Basic Auth gate. Used for tools we want to share with
 // the team (and external partners) without giving them an XCMS account.
@@ -65,8 +66,8 @@ export async function proxy(request: NextRequest) {
   // Central Market PIN POS — its own public route (not the event POS). The PT
   // screens use the xcms_cm PIN cookie checked by /api/cm/* (lib/cm/session.ts).
   // /api/admin/cm/* is NOT public: admin pages run the normal session + role check.
-  // Kiosk tills: /cm (Central Market) and /sunway (Sunway Pyramid), same code and same rules.
-  if (path === '/cm' || path.startsWith('/cm/') || path === '/sunway' || path.startsWith('/sunway/')) {
+  // Kiosk tills: /cm (Central Market), /sunway (Sunway Pyramid) and any kiosk in lib/cm/kiosks.ts.
+  if (isTillPath(path)) {
     return NextResponse.next()
   }
 

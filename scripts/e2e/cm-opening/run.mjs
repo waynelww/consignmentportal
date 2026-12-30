@@ -67,11 +67,11 @@ function resetLocal() {
   psql(`select set_config('xcms.cm_internal', 'on', true);
         delete from public.cm_shift_staff where shift_id in (select id from public.cm_shifts where staff_id in ${MINE});
         delete from public.cm_shifts where staff_id in ${MINE};
-        update public.cm_settings set baseline_at = null, baseline_by_staff = null, baseline_by_user = null, test_baseline_at = null, test_baseline_by_staff = null where id = 1;
+        update public.cm_kiosks set baseline_at = null, baseline_by_staff = null, baseline_by_user = null, test_baseline_at = null, test_baseline_by_staff = null where code = 'cm';
         delete from public.cm_opening_draft_lines where true; delete from public.cm_test_opening_draft_lines where true;
         delete from public.cm_adjustments where kind = 'opening';
         delete from public.stock_transfers where reason like 'CM opening count adjustment%';
-        update public.cm_stock_zones z set display_qty = s.display_qty, back_qty = s.back_qty, active = s.active from public._e2e_opening_zones s where s.product_id = z.product_id;
+        update public.cm_stock_zones z set display_qty = s.display_qty, back_qty = s.back_qty, active = s.active from public._e2e_opening_zones s where s.kiosk_id = z.kiosk_id and s.product_id = z.product_id;
         update public.location_stock l set quantity = s.quantity from public._e2e_opening_ls s where s.location_id = l.location_id and s.product_id = l.product_id;
         delete from public.cm_staff_pins where staff_id in ${MINE};
         delete from public.cm_staff where name like 'Test PT Opening E2E %';`)
@@ -157,7 +157,7 @@ async function runAt(browser, width) {
   const vp = { width, height: width === 390 ? 844 : 900 }
   resetLocal()
   const ids = await makePts()
-  const list = (await db.from('cm_stock_zones').select('product_id, display_qty, back_qty, products!inner(sku)').eq('active', true)).data
+  const list = (await db.from('cm_stock_zones').select('product_id, display_qty, back_qty, products!inner(sku), cm_kiosks!inner(code)').eq('cm_kiosks.code', 'cm').eq('active', true)).data
   const skus = list.map((z) => z.products.sku).sort()
   const N = skus.length
   ok(N >= 6, 'the local DB lists CM SKUs')
@@ -241,11 +241,11 @@ async function runAt(browser, width) {
     // The screen saves as the PT types (debounced): wait for the server draft to catch up.
     let n = 0
     for (let i = 0; i < 40 && n !== half.length; i++) {
-      n = Number(psql(`select count(*) from public.cm_opening_draft_lines where display is not null and back is not null and confirmed_at is null`))
+      n = Number(psql(`select count(*) from public.cm_opening_draft_lines where kiosk_id = (select id from public.cm_kiosks where code = 'cm') and display is not null and back is not null and confirmed_at is null`))
       if (n !== half.length) await sleep(250)
     }
     ok(n === half.length, `server draft has ${n} complete lines`)
-    ok(psql(`select count(*) from public.cm_opening_draft_lines where counted_by_staff is distinct from '${ids[NAME_A]}' or counted_at is null`) === '0', 'each line keeps who counted it and when')
+    ok(psql(`select count(*) from public.cm_opening_draft_lines where kiosk_id = (select id from public.cm_kiosks where code = 'cm') and (counted_by_staff is distinct from '${ids[NAME_A]}' or counted_at is null)`) === '0', 'each line keeps who counted it and when')
   })
 
   await check(S, 'till A: "Not counted yet" filter on shows the rest, off shows all', async () => {
@@ -347,11 +347,11 @@ async function runAt(browser, width) {
     wB.expect.push(400)
     await pressPin(pB, '0000')
     await pB.getByText(/wrong pin|incorrect|not right/i).first().waitFor({ timeout: 10000 })
-    ok(psql('select baseline_at is null from public.cm_settings where id = 1') === 't', 'wrong PIN changed nothing')
+    ok(psql("select baseline_at is null from public.cm_kiosks where code = 'cm'") === 't', 'wrong PIN changed nothing')
     await pressPin(pB, PIN_B)
     await pB.getByTestId('opening-live').waitFor({ timeout: 20000 })
     ok((await pB.getByTestId('opening-live').innerText()) === 'The till is live', 'live')
-    ok(psql(`select baseline_by_staff = '${ids[NAME_B]}' from public.cm_settings where id = 1`) === 't', 'baseline by B')
+    ok(psql(`select baseline_by_staff = '${ids[NAME_B]}' from public.cm_kiosks where code = 'cm'`) === 't', 'baseline by B')
   })
   await check(S, 'till B: Start shift → the normal start-shift screen', async () => {
     await tap(pB.getByTestId('opening-start-shift'))
@@ -375,7 +375,7 @@ async function runAt(browser, width) {
   await check(S, 'database: stock moved once, opening adjustments for the differences, Office untouched', async () => {
     let wantAdj = 0
     for (const s of skus) {
-      const z = psql(`select z.display_qty || ':' || z.back_qty from public.cm_stock_zones z join public.products p on p.id = z.product_id where p.sku = '${s}'`)
+      const z = psql(`select z.display_qty || ':' || z.back_qty from public.cm_stock_zones z join public.products p on p.id = z.product_id where z.kiosk_id = (select id from public.cm_kiosks where code = 'cm') and p.sku = '${s}'`)
       ok(z === `${typed.get(s).d}:${typed.get(s).b}`, `${s} zones ${z}`)
       if (typed.get(s).d + typed.get(s).b !== prevTotal.get(s)) wantAdj++
     }

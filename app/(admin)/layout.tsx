@@ -87,19 +87,12 @@ const NAV_SECTIONS = [
       { label: 'Parts', href: '/admin/parts', icon: Boxes },
     ],
   },
-  {
-    section: 'Central Market',
-    items: [
-      { label: 'Central Market', href: '/admin/central-market', icon: ShoppingBasket },
-    ],
-  },
-  {
-    // Same pages as Central Market (one code path); the URL picks the kiosk.
-    section: 'Sunway Pyramid',
-    items: [
-      { label: 'Sunway Pyramid', href: '/admin/sunway', icon: ShoppingBasket },
-    ],
-  },
+  // One section per kiosk (Central Market, Sunway Pyramid, ...) from lib/cm/kiosks.ts: same
+  // pages for every kiosk (one code path); the URL picks the kiosk.
+  ...KIOSKS.map((k) => ({
+    section: k.name,
+    items: [{ label: k.name, href: adminBase(k.code), icon: ShoppingBasket }],
+  })),
   {
     section: 'Xocks Card',
     items: [
@@ -176,8 +169,7 @@ function getPageTitle(pathname: string): string {
     [/^\/admin\/stores\/new$/, 'New store'],
     [/^\/admin\/stores\/[^/]+$/, 'Store'],
     [/^\/admin\/products\/import$/, 'Import products'],
-    [/^\/admin\/central-market\/shifts\/[^/]+$/, 'Central Market · Shift'],
-    [/^\/admin\/sunway\/shifts\/[^/]+$/, 'Sunway Pyramid · Shift'],
+    ...KIOSKS.map((k): [RegExp, string] => [new RegExp(`^/admin/${k.admin}/shifts/[^/]+$`), `${k.name} · Shift`]),
     [/^\/admin\/whatsapp\/onboard$/, 'WhatsApp · Onboard'],
     [/^\/admin\/orders\/[^/]+$/, 'Order'],
     [/^\/admin\/shopee\/settings$/, 'Shopee orders · Settings'],
@@ -222,6 +214,7 @@ function getPageTitle(pathname: string): string {
     '/admin/central-market/stock': 'Central Market · Stock',
     '/admin/central-market/settings': 'Central Market · Settings',
     '/admin/central-market/test-activity': 'Central Market · Test activity',
+    '/admin/central-market/restock': 'Central Market · Restock counts',
     '/admin/central-market': 'Central Market',
     '/admin/crm': 'Xocks Card',
     '/admin/fixtures': 'Fixtures',
@@ -241,13 +234,16 @@ function getPageTitle(pathname: string): string {
     '/admin/settings': 'Settings',
     '/admin/profile': 'My Profile',
   }
-  // Kiosk pages other than Central Market share its pages: same titles, the kiosk's name.
+  // Every kiosk shares Central Market's pages: same titles with the kiosk's name. The longest
+  // matching page wins (so /pt-pay/week is "PT pay week", not "PT roster").
   for (const k of KIOSKS) {
     const base = adminBase(k.code)
-    if (k.code === DEFAULT_KIOSK || !(pathname === base || pathname.startsWith(`${base}/`))) continue
+    if (!(pathname === base || pathname.startsWith(`${base}/`))) continue
     const cmPath = `/admin/central-market${pathname.slice(base.length)}`
-    const cmTitle = Object.entries(map).find(([key]) => key.startsWith('/admin/central-market') && cmPath.includes(key))?.[1]
-    return cmTitle ? cmTitle.replace('Central Market', k.name) : k.name
+    const key = Object.keys(map).filter((x) => x.startsWith('/admin/central-market') && (cmPath === x || cmPath.startsWith(`${x}/`)))
+      .sort((a, b) => b.length - a.length)[0]
+    const cmTitle = key ? map[key] : 'Central Market'
+    return k.code === DEFAULT_KIOSK ? cmTitle : cmTitle.replace('Central Market', k.name)
   }
   for (const [key, val] of Object.entries(map)) {
     if (pathname.includes(key)) return val

@@ -316,10 +316,11 @@ BEGIN
 
   v_k := public.cm_kiosk_lock(p_kiosk);
   IF NOT v_test AND v_k.baseline_at IS NULL THEN RAISE EXCEPTION 'CM:NOT_LIVE:'; END IF;
+  -- The PT's own shift at another kiosk first: it is the more useful message for them.
+  PERFORM public.cm_assert_not_elsewhere(p_kiosk, p_staff_id);
   IF EXISTS (SELECT 1 FROM public.cm_shifts WHERE kiosk_id = p_kiosk AND status = 'open' AND is_test = v_test) THEN
     RAISE EXCEPTION 'CM:SHIFT_OPEN:';
   END IF;
-  PERFORM public.cm_assert_not_elsewhere(p_kiosk, p_staff_id);
   IF p_opening_float IS NULL OR p_opening_float < 0 THEN RAISE EXCEPTION 'CM:FLOAT_REQUIRED:'; END IF;
 
   v_first := NOT EXISTS (SELECT 1 FROM public.cm_shifts WHERE kiosk_id = p_kiosk AND business_day = v_today AND is_test = v_test);

@@ -2547,7 +2547,12 @@ never from Shopify stock. Migration: `supabase/migrations/20261127_event_pos.sql
     `WRITEOFF_NOT_FOUND`, `WRITEOFF_VOIDED`. Pure rules in `lib/pos/writeoffs.ts`,
     pinned in `scripts/test-pos.ts`.
 
-## Central Market (CM kiosk)
+## Kiosks (Central Market, Sunway Pyramid)
+
+The kiosk module (code name **CM**, from Central Market, its first kiosk) runs every kiosk on
+the XCMS till: Central Market (live 29 Dec 2026) and Sunway Pyramid (pushcart, from 1 Jan
+2027). See "Kiosks: one code path" below for what is shared and what is per kiosk. The rest of
+this section describes Central Market; the same holds for every kiosk unless it says otherwise.
 
 Central Market is its **own module**. It shares nothing with events except the
 stock location machinery. Nothing lives under Events. Event reports, targets,
@@ -2577,6 +2582,83 @@ bonuses and products-sold never read CM data, and CM never reads event data.
   `cm_handover`, `cm_leave_shift`, `cm_apply_counts`, `cm_record_sale`,
   `cm_void_sale`, `cm_refill`, `cm_admin_adjust`, `cm_confirm_opening`), each one
   transaction with row locks, and idempotent on `client_id`.
+
+### Kiosks: one code path for Central Market, Sunway Pyramid and any later kiosk
+
+Since `20261231_cm_kiosks.sql`, the CM module runs **every** XCMS-till kiosk. There is one
+code path: a fix lands once for all kiosks. "CM" in table and function names means the module,
+not only Central Market.
+
+| Kiosk | `cm_kiosks.code` | Till | Admin | Stock location | Till start (PT pay) |
+|---|---|---|---|---|---|
+| Central Market | `cm` | `/cm` | `/admin/central-market` | the CM location (`204fd1da-…`) | `CM_TILL_START` 2026-12-29 (Shopify POS before) |
+| Sunway Pyramid (pushcart) | `sunway` | `/sunway` | `/admin/sunway` | new "Sunway Pyramid (Pushcart)" | 2027-01-01 (XCMS till only, no Shopify) |
+
+- **Shared by every kiosk** (no `kiosk_id`): PTs and PINs (`cm_staff`, `cm_staff_pins`; one
+  PIN works at any kiosk), prices, discounts (`cm_discounts`) and the Xocks Card, the SKU
+  eligibility rule (`cm_is_eligible`), the PT pay rules (RM10/h, the shifts, tiers, Thu–Wed
+  week) and the pay week itself (`cm_pay_weeks`: one payout per PT per week). The two flag
+  thresholds stay in `cm_settings`.
+- **Per kiosk** (`kiosk_id NOT NULL`, backfilled to `cm`): stock location, zones and test
+  zones, float, par, go-live opening count, test baseline, till start (all in `cm_kiosks`), and
+  every record: shifts, sales, voids, refills, write-offs, exchanges, restock counts,
+  adjustments, flags, handovers/QR tokens, start checks, shift counts, parked items and opening
+  drafts. Reports, shift reports, WhatsApp texts ("Closing Sunway Pyramid", "Handover Sunway
+  Pyramid") and CSVs are per kiosk. "One open shift" and "first shift of the day" are per kiosk.
+- **On-list SKUs:** Sunway started as a copy of CM's active list at 0 stock with CM's default
+  par. After that each kiosk turns SKUs on and off on its own.
+- **`cm_settings`** is left in place and is no longer read for location, float, par or the
+  baseline (they moved to `cm_kiosks`). Don't edit those columns: they change nothing.
+- **SQL:** every `cm_` till function takes the kiosk (`p_kiosk UUID`, first argument) or reads it
+  from its shift or row, and raises `CM:KIOSK_MISMATCH` when a shift, sale, token or record
+  belongs to another kiosk. A PT can't be on an open shift at two kiosks at once:
+  `cm_open_shift`, `cm_handover` and `cm_handover_join` (the incoming PT) raise
+  `CM:OPEN_AT_OTHER_KIOSK:<kiosk name>`, shown on the till in BM and
+  EN ("still on a shift at Central Market"). `cm_location_sync` maps a change on **any** kiosk
+  location to that kiosk's BACK. `cm_test_reset()` resets the test data of **all** kiosks.
+  `transfer-stock` "BACK only" applies to every kiosk location. Unchanged signatures:
+  `cm_test_reset()`, `cm_pay_save_week`.
+- **Picking the kiosk (server):** the till sends header `x-cm-kiosk: <code>` with every
+  `/api/cm/*` call; admin pages call `/api/admin/cm/*?kiosk=<code>`. `?kiosk=` wins over the
+  header. **Neither given = `cm`**, so old phones, old links and old offline items keep working
+  as Central Market. An unknown code is refused (404 "Unknown kiosk."), never treated as `cm`. `lib/cm/kiosk-db.ts`
+  resolves it to the `cm_kiosks` row.
+- **Per kiosk on the phone:** cookie `xcms_cm` (Central Market, unchanged) or `xcms_cm_<code>`
+  (`xcms_cm_sunway`), and IndexedDB `xcms-cm-pos` (unchanged) or `xcms-cm-pos-<code>`. Each
+  offline item carries its kiosk; an item queued before kiosks existed has none and syncs as `cm`.
+  So CM phones need nothing after the deploy.
+- **PT pay:** each kiosk's lines come from its own till (CM: Shopify before 29 Dec, XCMS after;
+  Sunway: XCMS only). A PT's week holds lines from both kiosks, each labelled `CM` / `Sunway`;
+  one payout per PT. The roster is per kiosk; approving a week approves both. Flag
+  `two_kiosks` = a PT rostered at two kiosks on the same shift. The Faiz sheet keeps the one CM
+  PT tab: Sunway shifts go below the weekly summary in O–R as `Sunway · Thu 1/1 · Morning`, and
+  the PT's summary R adds them (`lib/cm/pt-pay-sheet.ts`). The cron is unchanged (it only drafts).
+- **Sunway go-live opening:** a PT does the blind count at `/sunway`, or an admin uses
+  Sunway Pyramid → Settings → **Go-live opening count**: paste SKU + qty into Display or Back
+  (every other listed SKU is set to 0), Preview, then Confirm. Runs once, same rules as CM.
+- **Not for kiosks:** no Shopify POS at Sunway; kiosks never touch event POS or event tables,
+  Office (HQ) stock, or customer messages.
+- **Routes:** `/cm` and `/admin/central-market` are Central Market's own routes. Every other
+  kiosk is served by the shared dynamic routes `app/[till]` (till, QR handover) and
+  `app/(admin)/admin/[kiosk]` (each page re-exports the Central Market page); both 404 for a
+  segment that isn't a kiosk. The admin sidebar has one section per kiosk and the titles read
+  "Sunway Pyramid · Shifts" etc. `proxy.ts` makes every kiosk till path public (`isTillPath`).
+
+**Adding a third kiosk** (no new code path):
+1. A migration that inserts its `stock_locations` row and its `cm_kiosks` row (code, name,
+   location, float, par, `till_start`) and its zones and test zones (copy the pattern in
+   `20261231_cm_kiosks.sql` step 2–3: CM's active list at 0 stock). Operator's OK, after hours.
+2. One entry in `KIOSKS` in `lib/cm/kiosks.ts` (code, name, short label, till and admin
+   segments). The till route, admin pages, sidebar section, titles and public path follow from it.
+3. Run the kiosk tests below. If the PT pay sheet needs it, the new kiosk's lines already go
+   below the summary with its short label.
+
+**Tests for kiosk changes:** `npx tsx scripts/test-cm-kiosks.ts` (unit),
+`scripts/test-cm-kiosks-migration.sh` (applies the migration to a scratch copy and checks CM is
+unchanged), `scripts/test-cm-sql-scenarios.sh`, `npx tsx scripts/test-cm-opening-db.ts`,
+`npx tsx scripts/test-cm-kiosks-http.ts` (isolation over HTTP), and the E2E
+`scripts/e2e/cm-kiosks/run.mjs` (both tills, cross-kiosk refusal, offline at `/sunway`, every
+admin page of both kiosks at 1280 and 390). All run on the local stack only.
 
 ### Stock zones and the location total
 
@@ -4081,7 +4163,8 @@ The whole admin works on a phone (checked at 390×844 and 360×800). Desktop
   labelled sections after the Ankle / Half / Crew lines, which keep their order).
 - `lib/pos/` — Event POS: catalogue, discount and bonus rules (pure), session,
   loaders, write-off rules (`writeoffs.ts`); SQL in `20261127_event_pos.sql` and `20261209_event_pos_writeoffs.sql` (see "Event POS and Event Targets").
-- `lib/cm/` — Central Market (own module, see "Central Market"): money (sen), errors, PIN session (multi-PT device list), admin guard, catalogue + zones, pricing (server-side), variance classification, CSV, WhatsApp text, eligibility, write-off/exchange rules (`writeoffs.ts`). Pinned by `npx tsx scripts/test-cm.ts`; SQL in `20261208_central_market.sql` and `20261209_cm_writeoffs_exchanges.sql`.
+- `lib/cm/kiosks.ts` — the kiosk list (`KIOSKS`: code, name, short, till and admin segments), `DEFAULT_KIOSK` (`cm`), `tillPath`, `adminBase`, `withKiosk`, `isTillPath`. Client-safe. `lib/cm/kiosk-db.ts` — the request's kiosk (`?kiosk=`, then header `x-cm-kiosk`, default `cm`) and its `cm_kiosks` row. `lib/cm/client-kiosk.ts` + `components/cm/pos/kiosk.tsx` — the till page's kiosk on the phone (header, cookie and IndexedDB names). Routes: `app/[till]` (till of every kiosk but CM) and `app/(admin)/admin/[kiosk]` (admin pages re-exporting the CM pages). SQL: `20261231_cm_kiosks.sql`. E2E: `scripts/e2e/cm-kiosks/run.mjs`. See "Kiosks".
+- `lib/cm/` — kiosk module (Central Market, Sunway Pyramid; see "Kiosks"): money (sen), errors, PIN session (multi-PT device list), admin guard, catalogue + zones, pricing (server-side), variance classification, CSV, WhatsApp text, eligibility, write-off/exchange rules (`writeoffs.ts`). Pinned by `npx tsx scripts/test-cm.ts`; SQL in `20261208_central_market.sql` and `20261209_cm_writeoffs_exchanges.sql`.
 - `lib/photos/` — PT photos: `compress.ts` (browser, JPEG ≤1280 px) and `server.ts` (decode + type sniff + size cap, upload, remove, signed URLs). Used by CM and event write-offs; buckets `cm-pos-photos` and `pos-event-photos` are private.
 - `lib/inventory/transfer-stock.ts` — shared transfer write path; checks CM BACK stock before a CM → elsewhere move.
 - `lib/events/target-calc.ts` — Event Target Calculator maths (single source
