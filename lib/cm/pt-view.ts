@@ -39,6 +39,17 @@ export function ptTiles(tiles: PosProduct[]): PtTile[] {
   return tiles.map(({ left, ...t }) => ({ ...t, in_stock: t.unlimited || left > 0 }))
 }
 
+/**
+ * Sell-screen tiles for this kiosk: only SKUs the kiosk actually holds (Display + Back > 0) and
+ * unlimited items (patches). A listed SKU with no stock at all is left off the sell screen and
+ * comes back by itself once stock for it lands (restock count, add stock). Display 0 with Back
+ * stock still shows (greyed, needs a refill). Zones (counts, refills, restock) are unchanged.
+ */
+export function ptSellTiles(tiles: PosProduct[], zones: CmZone[]): PtTile[] {
+  const held = new Map(zones.map((z) => [z.product_id, z.display + z.back]))
+  return ptTiles(tiles.filter((t) => t.unlimited || (held.get(t.product_id) ?? 0) > 0))
+}
+
 export function ptZones(zones: CmZone[]): PtZone[] {
   return zones.map(({ display: _d, back: _b, ...z }) => z)
 }
