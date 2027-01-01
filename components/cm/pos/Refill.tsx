@@ -44,7 +44,7 @@ export function Refill({ belowPar, online, onBack, onSubmit }: {
         {error && <Banner tone="bad">{error}</Banner>}
 
         {rows.length === 0 ? (
-          <p className="text-center text-sm text-gray-400 py-16">Nothing is below par. No refill needed.</p>
+          <p className="text-center text-sm text-gray-400 py-16">Nothing to refill: every colour with back stock is at par. A colour that isn't here yet comes in through Restock count first.</p>
         ) : (
           <>
             <p className="text-sm text-gray-600 px-1">Enter how many pairs you moved from BACK to DISPLAY.</p>

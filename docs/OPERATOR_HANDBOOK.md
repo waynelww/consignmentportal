@@ -2686,7 +2686,7 @@ unchanged), `scripts/test-cm-sql-scenarios.sh`, `npx tsx scripts/test-cm-opening
 `scripts/e2e/cm-kiosks/run.mjs` (both tills, cross-kiosk refusal, offline at `/sunway`, every
 admin page of both kiosks at 1280 and 390). All run on the local stack only.
 
-**Sell screen shows only what the kiosk holds (1 Jan 2027).** The till's sell tiles are the kiosk's on-list SKUs with Display + Back > 0, plus patches (`ptSellTiles` in `lib/cm/pt-view.ts`, used by `/api/cm/catalog`). A listed SKU at 0/0 is left off the sell screen (and off scan matches) and comes back by itself once stock lands (restock count, Add stock). Display 0 with Back stock still shows, greyed (needs a refill). Counts, refills, restock and the SKU list still use every on-list SKU.
+**Sell screen shows only what the kiosk holds (1 Jan 2027).** The till's sell tiles are the kiosk's on-list SKUs with Display + Back > 0, plus patches (`ptSellTiles` in `lib/cm/pt-view.ts`, used by `/api/cm/catalog`). A listed SKU at 0/0 is left off the sell screen (and off scan matches) and comes back by itself once stock lands (restock count, Add stock). Display 0 with Back stock still shows, greyed (needs a refill). Counts, restock and the SKU list still use every on-list SKU. The Refill screen lists only SKUs below par that have pairs in BACK to move; a colour at 0/0 that is physically there comes in through Restock count (source Other) first.
 
 ### Gift set (Sunway)
 
