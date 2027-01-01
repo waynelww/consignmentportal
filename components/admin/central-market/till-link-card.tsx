@@ -31,7 +31,7 @@ export function TillLinkCard() {
       <div className="space-y-3">
         <p className="font-mono text-sm break-all rounded-lg bg-gray-50 border border-gray-200 px-3 py-2">{link}</p>
         <div className="flex items-center gap-2 flex-wrap">
-          <a href="/cm" target="_blank" rel="noopener noreferrer"
+          <a href={path} target="_blank" rel="noopener noreferrer"
             className="px-3 py-2 border border-gray-200 rounded-lg text-sm font-medium hover:bg-gray-50">Open till</a>
           <button type="button" onClick={() => copy(link)}
             className="px-3 py-2 border border-gray-200 rounded-lg text-sm font-medium hover:bg-gray-50">Copy link</button>
