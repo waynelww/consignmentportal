@@ -4,7 +4,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { kioskFor, giftSetConfigOf } from '@/lib/cm/kiosk-db'
 import { cmDevicePts } from '@/lib/cm/session'
 import { loadCmCatalog } from '@/lib/cm/catalog'
-import { ptBelowPar, ptTiles, ptZones } from '@/lib/cm/pt-view'
+import { ptBelowPar, ptSellTiles, ptZones } from '@/lib/cm/pt-view'
 import { pickReturnable } from '@/lib/cm/returnable'
 import { fetchAll } from '@/lib/cm/fetch-all'
 import type { PosDiscount } from '@/lib/pos/discounts'
@@ -33,7 +33,8 @@ export async function GET(req: NextRequest) {
   ])
   const listed = zones.filter((z) => z.active)
   return Response.json({
-    tiles: ptTiles(tiles),
+    // Only SKUs this kiosk holds (plus patches): empty colours stay off the sell screen.
+    tiles: ptSellTiles(tiles, listed),
     zones: ptZones(listed),
     below_par: ptBelowPar(listed),
     returnable: pickReturnable(products, new Set(zones.filter((z) => z.active).map((z) => z.product_id)))
