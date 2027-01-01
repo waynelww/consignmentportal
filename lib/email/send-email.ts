@@ -279,6 +279,23 @@ export async function sendLowStockSummaryEmail(params: {
   }
 }
 
+/** Weekly stock KPI report; subject and body come from lib/stock-kpi/report.ts. */
+export async function sendStockKpiEmail(params: {
+  to: string
+  cc: string | null
+  subject: string
+  body: string
+}): Promise<void> {
+  const { error } = await getResend().emails.send({
+    from: FROM,
+    to: params.to,
+    ...(params.cc ? { cc: params.cc } : {}),
+    subject: params.subject,
+    html: emailWrapper(`${params.body}${ctaButton('Open Restock Calculator', 'https://xcms.xocks.co/admin/restock-calculator')}`),
+  })
+  if (error) throw new Error(`stock KPI email failed: ${error.message}`)
+}
+
 export async function sendRestockRequestEmail(params: {
   to: string
   storeName: string

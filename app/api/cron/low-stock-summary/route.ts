@@ -10,7 +10,11 @@
  */
 import { type NextRequest } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { sendLowStockSummaryEmail, type LowStockSummaryStore } from '@/lib/email/send-email'
+import { sendLowStockSummaryEmail, sendStockKpiEmail, type LowStockSummaryStore } from '@/lib/email/send-email'
+import { lastCompletedWeek } from '@/lib/stock-kpi/evaluate'
+import { loadKpiSettings } from '@/lib/stock-kpi/settings'
+import { recordDailySnapshot } from '@/lib/stock-kpi/snapshot'
+import { buildWeeklyReport, renderWeeklyReport } from '@/lib/stock-kpi/report'
 import { recalcStockPlan, loadStockSnapshot } from '@/lib/restock/low-stock-data'
 import { loadLowStockSettings } from '@/lib/restock/low-stock-settings'
 import { malaysiaToday } from '@/lib/restock/wayne-calc'
@@ -40,6 +44,17 @@ export async function GET(request: NextRequest) {
   const snapshot = await loadStockSnapshot(db, settings)
   const needing = snapshot.filter((s) => s.summary.needs_restock)
 
+  // Weekly stock KPI history: record today before the email, so a failed
+  // send (and the workflow's retry) never loses the day.
+  const kpiSettings = await loadKpiSettings(db)
+  let kpiSnapshot: unknown
+  try {
+    kpiSnapshot = await recordDailySnapshot(db, kpiSettings)
+  } catch (err) {
+    console.error('[cron low-stock-summary] stock KPI snapshot failed:', err)
+    kpiSnapshot = { error: err instanceof Error ? err.message : String(err) }
+  }
+
   const stores: LowStockSummaryStore[] = needing.map((s) => ({
     store_name: s.store_name,
     store_code: s.store_code,
@@ -63,10 +78,26 @@ export async function GET(request: NextRequest) {
     storesChecked: snapshot.length,
   })
 
+  // Mondays: the weekly stock KPI report for the Mon–Sun week just ended.
+  let kpiReport: unknown = null
+  if (new Date(`${date}T00:00:00Z`).getUTCDay() === 1) {
+    try {
+      const { start, end } = lastCompletedWeek(date)
+      const week = await buildWeeklyReport(db, kpiSettings, start, end)
+      const email = renderWeeklyReport(week, kpiSettings)
+      await sendStockKpiEmail({ to: kpiSettings.reportEmail, cc: kpiSettings.ccEmail, ...email })
+      kpiReport = { sent: true, subject: email.subject }
+    } catch (err) {
+      console.error('[cron low-stock-summary] stock KPI report failed:', err)
+      kpiReport = { error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
   return Response.json({
     ok: true,
     date,
     plan,
+    stock_kpi: { snapshot: kpiSnapshot, weekly_report: kpiReport },
     stores_checked: snapshot.length,
     stores_needing_restock: needing.length,
     lines: needing.map((s) => `${s.store_code} ${s.store_name}: ${formatStoreStock(s.summary)}`),
