@@ -1,24 +1,20 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import Link from 'next/link'
 import { CmNav, useAdminKiosk } from '@/components/admin/central-market/ui'
-import { DEFAULT_KIOSK, KIOSKS } from '@/lib/cm/kiosks'
+import { KIOSKS } from '@/lib/cm/kiosks'
 import { DiscountsTab, FlagsTab, GiftSetTab, OpeningTab, ParTab, SkusTab, StaffTab } from '@/components/admin/central-market/settings-tabs'
 import { cn } from '@/lib/utils'
 
-// Staff & PINs and Discounts are shared by every kiosk: they live on the Central Market page,
-// and the other kiosks' Settings link there.
-function Shared({ what, tab }: { what: string; tab: string }) {
+// Staff & PINs and Discounts are shared by every kiosk: every kiosk's Settings shows the same
+// list (one copy in the database), with a note saying so.
+function SharedNote({ what }: { what: string }) {
   return (
-    <div className="rounded-lg border border-gray-200 bg-white text-sm px-4 py-3" data-testid={`shared-${tab}`}>
-      <p className="text-gray-700">{what} are shared by every kiosk ({KIOSKS.map((k) => k.name).join(', ')}). One PIN works at every kiosk.</p>
-      <Link href={`/admin/central-market/settings?tab=${tab}`} className="underline font-medium mt-1 inline-block">Open {what.toLowerCase()}</Link>
-    </div>
+    <p className="rounded-lg border border-gray-200 bg-white text-sm text-gray-700 px-4 py-3" data-testid="shared-note">
+      {what} are shared by every kiosk ({KIOSKS.map((k) => k.name).join(', ')}). Changes here apply to all of them. One PIN works at every kiosk.
+    </p>
   )
 }
-const SharedStaff = () => <Shared what="Staff & PINs" tab="staff" />
-const SharedDiscounts = () => <Shared what="Discounts" tab="discounts" />
 
 const TABS = [
   { key: 'opening', label: 'Go-live opening count', view: OpeningTab },
@@ -42,8 +38,8 @@ export default function CentralMarketSettingsPage() {
     if (TABS.some((t) => t.key === wanted)) setTab(wanted as TabKey)
   }, [])
 
-  const shared = kiosk.code !== DEFAULT_KIOSK
-  const Active = shared && tab === 'staff' ? SharedStaff : shared && tab === 'discounts' ? SharedDiscounts : TABS.find((t) => t.key === tab)!.view
+  const Active = TABS.find((t) => t.key === tab)!.view
+  const sharedWhat = tab === 'staff' ? 'Staff & PINs' : tab === 'discounts' ? 'Discounts' : null
 
   return (
     <div className="space-y-6">
@@ -57,7 +53,8 @@ export default function CentralMarketSettingsPage() {
           </button>
         ))}
       </div>
-      <Active />
+      {sharedWhat && <SharedNote what={sharedWhat} />}
+      <Active key={kiosk.code} />
     </div>
   )
 }
