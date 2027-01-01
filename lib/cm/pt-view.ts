@@ -56,7 +56,8 @@ export function ptZones(zones: CmZone[]): PtZone[] {
 
 export function ptBelowPar(zones: CmZone[]): PtBelowPar[] {
   return zones
-    .filter((z) => z.active && z.par > 0 && z.display < z.par)
+    // Only SKUs with pairs in BACK to move (a 0/0 colour comes in through Restock count first).
+    .filter((z) => z.active && z.par > 0 && z.display < z.par && z.back > 0)
     .map((z) => ({ product_id: z.product_id, sku: z.sku, name: z.name, image_url: z.image_url, par: z.par }))
     .sort((a, b) => a.sku.localeCompare(b.sku))
 }
