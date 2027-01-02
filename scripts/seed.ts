@@ -8,6 +8,13 @@ const supabase = createClient(
   process.env.SUPABASE_SERVICE_ROLE_KEY!
 )
 
+// Seed passwords come from .env.local, never from this file (the repo is public).
+function requiredEnv(name: string): string {
+  const v = process.env[name]
+  if (!v) throw new Error(`Set ${name} in .env.local before running the seed script.`)
+  return v
+}
+
 // ── Types ────────────────────────────────────────────────────────────────────
 
 interface SeedUser {
@@ -33,14 +40,14 @@ interface SeedProduct {
 const USERS: SeedUser[] = [
   {
     email: 'wayne@xocks.co',
-    password: 'Xocks@Admin2024!',
+    password: requiredEnv('SEED_ADMIN_PASSWORD'),
     full_name: 'Wayne',
     phone: '',
     role: 'super_admin',
   },
   {
     email: 'roshaan@xocks.co',
-    password: 'Xocks@Ops2024!',
+    password: requiredEnv('SEED_OPS_PASSWORD'),
     full_name: 'Roshaan',
     phone: '',
     role: 'ops_manager',
